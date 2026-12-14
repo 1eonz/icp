@@ -1,0 +1,29 @@
+!.gitignore
+node_modules
+.vscode
+
+JS_SDK/index.html
+JS_SDK/config.js
+JS_SDK/jquery.min.js
+
+# JS_DEV 下的构建产物和本地临时文件,不提交 git
+# 不整体忽略 JS_DEV: demo 自身的页面和脚本入库,新增的源文件需要能出现在 git status 里
+JS_DEV/*.zip
+JS_DEV/ump/
+JS_DEV/Multi-Window/adiag-*
+JS_DEV/Multi-Window/logs/*
+JS_DEV/Multi-Window/html/js/huaweiSDK/
+JS_DEV/Multi-Window/html/js/worker/
+JS_DEV/Multi-Window/html/js/ICPSDK_Dispatch_NoPlugin.js
+JS_DEV/Multi-Window/html/js/msp-plugin.js
+JS_DEV/Multi-Window/html/js/amrnb.min.js
+JS_DEV/Multi-Window/html/js/__tmp_*
+JS_DEV/Multi-Window/html/ump/
+log/
+
+# build_ump.bat 拼接生成的中间产物,不提交 git
+JS_SDK/Interface_ICPSDK_ALL.js
+JS_SDK/worker.js
+
+# msp-plugin 本地 vite 构建环境与产物目录,不提交 git
+WEB_PLAYER/jssdk_media_wasm-player/node_modules_tmp/
