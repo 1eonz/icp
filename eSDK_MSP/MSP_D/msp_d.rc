@@ -1,0 +1,8 @@
+// Microsoft Visual C++ generated resource script.
+//
+#include "resource.h"
+
+
+IDI_ICON1               ICON                    "icon\\msp_d_connected.ico"
+IDI_ICON2               ICON                    "icon\\camera.ico"
+IDI_ICON3               ICON                    "icon\\msp_d_disconnected.ico"

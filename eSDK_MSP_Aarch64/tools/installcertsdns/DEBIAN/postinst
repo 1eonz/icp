@@ -1,0 +1,267 @@
+#!/bin/sh
+CUR_PATH=/opt/JssdkCertsInstall
+LOCAL_IP=""
+MDC_IP=""
+LOCAL_USER=""
+CURTIME=""
+
+ 
+# 函数用于验证IP地址的合法性
+validate_ip() {
+    local ip_address=$1
+	if echo "$ip_address" | awk -F'.' '
+		NF==4 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ &&
+		$1>=0 && $1<=255 && $2>=0 && $2<=255 && $3>=0 && $3<=255 && $4>=0 && $4<=255 { exit 0 } { exit 1 }
+		'; then
+		return 0
+	else
+		return 1
+	fi
+}
+
+EnterMDCIp()
+{
+	read -p "Enter the MDC IP address: " mdcIp
+	if validate_ip "$mdcIp";then
+		read -p "Are you sure you entered the right mdcip ip: $mdcIp.Y/N?" mdcIpFlag
+		if [ 'Y' = "$mdcIpFlag" ] || [ 'y' = "$mdcIpFlag" ];then
+			MDC_IP=$mdcIp
+		else
+			EnterMDCIp
+		fi
+	else
+		echo "$mdcIp is not a valid IP address"
+		EnterMDCIp
+	fi
+}
+
+EnterBDCIp()
+{
+    read -p "Enter the BDC IP address (can be multiple, separated by commas): " bdcIp
+    # 验证每个IP地址
+    valid_ips=""
+    # 手动分割字符串
+    IFS=',' 
+    set -- $bdcIp
+    for ip in "$@"; do
+        # 去除空格
+        clean_ip=$(echo "$ip" | sed 's/ //g')
+        if validate_ip "$clean_ip"; then
+            if [ -z "$valid_ips" ]; then
+                valid_ips="$clean_ip"
+            else
+                valid_ips="$valid_ips,$clean_ip"
+            fi
+        else
+            echo "$clean_ip is not a valid IP address"
+            EnterBDCIp
+            return
+        fi
+    done
+
+    read -p "Are you sure you entered the right bdcip ip: $valid_ips.Y/N?" bdcIpFlag
+    if [ 'Y' = "$bdcIpFlag" ] || [ 'y' = "$bdcIpFlag" ];then
+        BDC_IP=$valid_ips
+    else
+        EnterBDCIp
+    fi
+}
+
+
+EnterLocalUser()
+{
+	read -p "Enter the local User name: " userName
+	id $userName > /dev/null
+	if [ $? != "0" ];then
+		echo "Please enter a valid user name!"
+		EnterLocalUser
+	else
+		read -p "Are you sure you entered the right local User name : $userName.Y/N?" userNameFlag
+		if [ 'Y' = "$userNameFlag" ] || [ 'y' = "$userNameFlag" ];then
+			LOCAL_USER=$userName
+		else
+			EnterLocalUser
+		fi
+	fi
+}
+
+CheckCertutil()
+{
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+	if command -v certutil >/dev/null 2>&1; then
+		echo "[${CURTIME}] certutil is exist." >> ${CUR_PATH}/install.log 2>&1	
+	else
+		echo "[${CURTIME}] certutil not find, need install." >> ${CUR_PATH}/install.log 2>&1
+#		[ -d /tmp/InstallJssdkCerts ] || mkdir -p /tmp/InstallJssdkCerts
+#		sudo mv ${CUR_PATH}/libnss3-tools_3.42.1-1+deb10u5_arm64.deb /tmp/InstallJssdkCerts	
+		echo "[${CURTIME}] wait dpkg libnss3." >> ${CUR_PATH}/install.log 2>&1 
+		nohup sh -c "sleep 2 && sudo /opt/JssdkCertsInstall/installcerts.sh" > /dev/null 2>&1 &
+		CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+		echo "[${CURTIME}] install cert, configure sdkserver dns, over !" >> ${CUR_PATH}/install.log
+		exit
+#		rm -rf /tmp/InstallJssdkCerts
+	fi
+}
+
+InstallCerts()
+{
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+	echo "[${CURTIME}] InstallCerts now." >> ${CUR_PATH}/install.log 2>&1	
+	
+	
+	echo "[${CURTIME}] Install certs for system start." >> ${CUR_PATH}/install.log 2>&1
+	sudo cp -f ${CUR_PATH}/eAPP610.cer /usr/local/share/ca-certificates/eAPP610.crt
+	sudo cp -f ${CUR_PATH}/Huawei_Equipment_Root_CA.der /usr/local/share/ca-certificates/Huawei_Equipment_Root_CA.crt
+	sudo cp -f ${CUR_PATH}/Huawei_IT_Product_CA.cer /usr/local/share/ca-certificates/Huawei_IT_Product_CA.crt
+	sudo cp -f ${CUR_PATH}/TD_Tech_Equipment_Root_CA.der /usr/local/share/ca-certificates/TD_Tech_Equipment_Root_CA.crt	
+	sudo update-ca-certificates
+	sudo ls -la /etc/ssl/certs/ | egrep 'eAPP610|Huawei' >> ${CUR_PATH}/install.log 2>&1
+	echo "[${CURTIME}] Install certs for system end." >> ${CUR_PATH}/install.log 2>&1
+	
+	
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+	echo "[${CURTIME}] Install certs for brower start." >> ${CUR_PATH}/install.log 2>&1
+	WHOAMI=$(who|sed -n '1p'|awk '{print $1}')
+	[ -d /home/$WHOAMI/.pki/nssdb ] || ( mkdir -p /home/$WHOAMI/.pki/nssdb && certutil -N -d sql:/home/$WHOAMI/.pki/nssdb --empty-password )
+	
+	Cert_Object=`openssl x509 -subject -noout -in ${CUR_PATH}/eAPP610.cer`
+	Cert_Info=`certutil -L -n "$Cert_Object" -d /home/$WHOAMI/.pki/nssdb`
+	if [ -n "$Cert_Info" ];then
+		echo "[${CURTIME}] $Cert_Object, 证书已经安装." >> ${CUR_PATH}/install.log 2>&1
+	else
+		Cert_Res=`certutil -A -n "$Cert_Object" -t "CT,C,c" -i ${CUR_PATH}/eAPP610.cer -d sql:/home/$WHOAMI/.pki/nssdb`
+		if [ 0 -ne $? ];then
+			echo "[${CURTIME}] $Cert_Object, 证书安装失败" >> ${CUR_PATH}/install.log 2>&1
+		else
+			echo "[${CURTIME}] $Cert_Object, 证书安装成功" >> ${CUR_PATH}/install.log 2>&1
+		fi
+	fi
+	
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+	Cert_Object=`openssl x509 -subject -noout -in ${CUR_PATH}/Huawei_Equipment_Root_CA.der`
+	Cert_Info=`certutil -L -n "$Cert_Object" -d /home/$WHOAMI/.pki/nssdb`
+	if [ -n "$Cert_Info" ];then
+		echo "[${CURTIME}] $Cert_Object, 证书已经安装." >> ${CUR_PATH}/install.log 2>&1
+	else
+		Cert_Res=`certutil -A -n "$Cert_Object" -t "CT,C,c" -i ${CUR_PATH}/Huawei_Equipment_Root_CA.der -d sql:/home/$WHOAMI/.pki/nssdb`
+		if [ 0 -ne $? ];then
+			echo "[${CURTIME}] $Cert_Object, 证书安装失败" >> ${CUR_PATH}/install.log 2>&1
+		else
+			echo "[${CURTIME}] $Cert_Object, 证书安装成功" >> ${CUR_PATH}/install.log 2>&1
+		fi
+	fi
+
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+	Cert_Object=`openssl x509 -subject -noout -in ${CUR_PATH}/TD_Tech_Equipment_Root_CA.der`
+	Cert_Info=`certutil -L -n "$Cert_Object" -d /home/$WHOAMI/.pki/nssdb`
+	if [ -n "$Cert_Info" ];then
+		echo "[${CURTIME}] $Cert_Object, 证书已经安装." >> ${CUR_PATH}/install.log 2>&1
+	else
+		Cert_Res=`certutil -A -n "$Cert_Object" -t "CT,C,c" -i ${CUR_PATH}/TD_Tech_Equipment_Root_CA.der -d sql:/home/$WHOAMI/.pki/nssdb`
+		if [ 0 -ne $? ];then
+			echo "[${CURTIME}] $Cert_Object, 证书安装失败" >> ${CUR_PATH}/install.log 2>&1
+		else
+			echo "[${CURTIME}] $Cert_Object, 证书安装成功" >> ${CUR_PATH}/install.log 2>&1
+		fi
+	fi
+	
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+	Cert_Object=`openssl x509 -subject -noout -in ${CUR_PATH}/Huawei_IT_Product_CA.cer`
+	Cert_Info=`certutil -L -n "$Cert_Object" -d /home/$WHOAMI/.pki/nssdb`
+	if [ -n "$Cert_Info" ];then
+		echo "[${CURTIME}] $Cert_Object, 证书已经安装." >> ${CUR_PATH}/install.log 2>&1
+	else
+		Cert_Res=`certutil -A -n "$Cert_Object" -t "CT,C,c" -i ${CUR_PATH}/Huawei_IT_Product_CA.cer -d sql:/home/$WHOAMI/.pki/nssdb`
+		if [ 0 -ne $? ];then
+			echo "[${CURTIME}] $Cert_Object, 证书安装失败" >> ${CUR_PATH}/install.log 2>&1
+		else
+			echo "[${CURTIME}] $Cert_Object, 证书安装成功" >> ${CUR_PATH}/install.log 2>&1
+		fi
+	fi	
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+	echo "[${CURTIME}] Install certs for brower end." >> ${CUR_PATH}/install.log 2>&1
+	
+	
+	echo "[${CURTIME}] InstallCerts end." >> ${CUR_PATH}/install.log 2>&1
+}
+
+ConfigureSdkserverDNS()
+{
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+
+	echo "[${CURTIME}] configure sdkserver dns start." >> ${CUR_PATH}/install.log 2>&1
+	echo "[${CURTIME}] current directory=${CUR_PATH}" >> ${CUR_PATH}/install.log 2>&1
+
+	sed -i '/localhost.cloudicp.huawei.com/d' /etc/hosts
+	sed -i '/sdkserver.cloudicp.huawei.com/d' /etc/hosts
+	sed -i '/eapp610.huawei.com/d' /etc/hosts
+	echo "127.0.0.1 localhost.cloudicp.huawei.com" >> /etc/hosts
+	echo "$MDC_IP sdkserver.cloudicp.huawei.com" >> /etc/hosts
+	echo "$MDC_IP eapp610.huawei.com" >> /etc/hosts
+
+	# 如果有BDC IP，添加BDC记录
+	if [ -n "$BDC_IP" ]; then
+		# 用于存储已处理的IP，实现去重
+		processed_ips=""
+		# 使用IFS和for循环来分割字符串
+		saveIFS=$IFS
+		IFS=,
+		for ip in $BDC_IP; do
+			IFS=$saveIFS  # 恢复IFS
+			ip=$(echo "$ip" | sed 's/ //g')  # 删除空格
+			# 检查IP是否已处理过（去重）
+			is_duplicate=false
+			for processed_ip in $processed_ips; do
+				if [ "$processed_ip" = "$ip" ]; then
+					is_duplicate=true
+					break
+				fi
+			done
+			if [ "$is_duplicate" = "false" ]; then
+				# 生成BDC域名
+				bdc_domain="bdc$(echo $ip | sed 's/\.//g').eapp610.huawei.com"
+				echo "$ip $bdc_domain" >> /etc/hosts
+				# 添加到已处理列表
+				if [ -z "$processed_ips" ]; then
+					processed_ips="$ip"
+				else
+					processed_ips="$processed_ips $ip"
+				fi
+			fi
+		done
+		IFS=$saveIFS  # 恢复IFS
+	fi
+	GET_HOSTS=`cat /etc/hosts |grep "sdkserver.cloudicp.huawei.com"`
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+	if [ -z "$GET_HOSTS" ]; then
+		echo "[${CURTIME}] configure sdkserver dns failure !" >> ${CUR_PATH}/install.log 2>&1
+		exit 1;
+	fi
+
+	echo "[${CURTIME}] configure sdkserver dns success !" >> ${CUR_PATH}/install.log 2>&1
+}
+
+init()
+{
+	CURUSERNAME="$LOCAL_USER"
+	CURUSERGROUP=`groups |grep ${CURUSERNAME} |sed 's/ .*//g'`
+	chown -R ${CURUSERNAME}:${CURUSERGROUP} $CUR_PATH
+	chown -R ${CURUSERNAME}:${CURUSERGROUP} /etc/hosts*
+	ConfigureSdkserverDNS
+	CheckCertutil
+	InstallCerts
+}
+
+main()
+{
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+	echo "[${CURTIME}] install cert, configure sdkserver dns, start !" >> ${CUR_PATH}/install.log 
+	EnterLocalUser
+	EnterMDCIp
+	EnterBDCIp
+	init
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+	echo "[${CURTIME}] install cert, configure sdkserver dns, over !" >> ${CUR_PATH}/install.log
+}
+
+main

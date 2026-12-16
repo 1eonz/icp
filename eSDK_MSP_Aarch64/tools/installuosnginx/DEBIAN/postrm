@@ -1,0 +1,25 @@
+#!/bin/sh
+
+CUR_PATH=/opt/NginxUosInstall
+CURTIME=""
+
+InstallJssdkDemo()
+{
+	if [ -d "${CUR_PATH}/JS_DEV" ]; then
+		CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+		echo "[${CURTIME}][postrm] install jssdk and demo success !" >> ${CUR_PATH}/install.log 
+		sudo rm -rf /var/www/html/*
+		sudo cp -rf "${CUR_PATH}/JS_DEV/*" "/var/www/html"
+	else 
+		CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+		echo "[${CURTIME}][postrm] install jssdk and demo failure !" >> ${CUR_PATH}/install.log
+	fi
+}
+
+main()
+{
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+	echo "[${CURTIME}] postrm exe start !" >> ${CUR_PATH}/install.log	
+}
+
+main

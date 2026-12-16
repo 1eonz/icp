@@ -1,0 +1,7 @@
+Package: jssdkcertdnsinstall
+Version: 1.0.0
+Section: utils
+Architecture: arm64
+Maintainer: Td-tech
+Priority: optional
+Description: arm64 jssdkcertdnsinstall

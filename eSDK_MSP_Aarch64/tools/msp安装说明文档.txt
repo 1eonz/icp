@@ -1,0 +1,18 @@
+麒麟/统信系统版本MSP安装说明：
+1. 具体操作为：
+	1. arm版deb安装包安装指导
+		1.安装
+			使用sudo dpkg -i mspxxx.deb  进行安装arm版本的msp.安装过程中需要填写当前登录的用户名;能跟mdc通信的本地IP地址;EAPP侧MDC服务端IP地址;
+		2.卸载
+			通过 sudo dpkg  -P  msp  删除msp 同时删除配置 或者 通过 sudo dpkg -r msp 删除msp 不会删除配置
+		3. 运行MSP插件（使用普通用户运行， 非root用户）：
+			使用普通用户在终端窗口任何目录下执行start_msp.sh 即可。
+			可以在终端窗口查看执行结果: “MSP_S is runnig.”——MSP插件运行中；“MSP_S is stop.”——MSP插件未运行。
+		4. 停止MSP插件：
+			在终端窗口任何目录下执行stop_msp.sh 即可。
+			同样可以通过使用执行打印日志判断插件是否停止运行。
+		5. 安装证书
+			打开浏览器，依次选择“设置” -> “隐私和安全“ -> “管理证书” -> “授权机构” -> “导入”，选择导入安装包中cert路径下，Huawei_Equipment_Root_CA.der；Huawei_IT_Product_CA.cer两个证书，导入时全选信任该证书。
+		6. demo测试
+			使用JS_DEV中demo测试jssdk功能。
+	

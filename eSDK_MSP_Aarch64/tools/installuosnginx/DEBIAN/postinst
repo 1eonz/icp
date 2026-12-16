@@ -1,0 +1,65 @@
+#!/bin/sh
+CUR_PATH=/opt/NginxUosInstall
+CURTIME=""
+NginxConfigDefault="/etc/nginx/sites-available/default"
+NeedInstall=false
+
+init()
+{
+	# 如果arm系统环境上没有nginx，重新安装nginx
+	if command -v nginx >/dev/null 2>&1; then
+		echo "[${CURTIME}] nginx is exist." >> ${CUR_PATH}/install.log 2>&1	
+		if [ -f "${NginxConfigDefault}" ]; then
+			if grep -q "9981" "${NginxConfigDefault}" ; then
+				echo "[${CURTIME}] ${NginxConfigDefault} is exist, 9981 port is used." >> ${CUR_PATH}/install.log 2>&1
+			else
+				echo "[${CURTIME}] ${NginxConfigDefault} is exist, but not use 9981 port." >> ${CUR_PATH}/install.log 2>&1	
+				sudo cat "${CUR_PATH}/default" >> "${NginxConfigDefault}"
+			fi			
+		else
+			echo "[${CURTIME}] ${NginxConfigDefault} is not exist." >> ${CUR_PATH}/install.log 2>&1	
+			sudo cp -f "${CUR_PATH}/default" "${NginxConfigDefault}"
+		fi
+		sudo service nginx reload
+	else
+		NeedInstall=true
+	fi		
+}
+
+InstallNginx()
+{
+	if [ "$NeedInstall" = "true" ]; then
+		CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+		echo "[${CURTIME}] nginx not find, need install." >> ${CUR_PATH}/install.log 2>&1
+		sudo nohup bash -c 'sleep 5; date +"%Y-%m-%d %H:%M:%S" >> /opt/NginxUosInstall/install.log; sudo dpkg -i /opt/NginxUosInstall/*.deb; cp -f /opt/NginxUosInstall/default /etc/nginx/sites-available/default; service nginx start' >> ${CUR_PATH}/install.log 2>&1 &
+	fi	
+}
+
+InstallJssdkDemo()
+{
+	if [ -d "${CUR_PATH}/JS_DEV" ]; then
+		CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+		echo "[${CURTIME}] install jssdk and demo success !" >> ${CUR_PATH}/install.log 
+		sudo rm -rf /var/www/html/*
+		sudo cp -rf "${CUR_PATH}/JS_DEV/assets" /var/www/html
+		sudo cp -rf "${CUR_PATH}/JS_DEV/css" /var/www/html
+		sudo cp -rf "${CUR_PATH}/JS_DEV/js" /var/www/html
+		sudo cp -rf "${CUR_PATH}/JS_DEV/index.html" /var/www/html
+	else 
+		CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+		echo "[${CURTIME}] install jssdk and demo failure !" >> ${CUR_PATH}/install.log
+	fi
+}
+
+main()
+{
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+	echo "[${CURTIME}] install uos nginx 1.14.2.1, start !" >> ${CUR_PATH}/install.log 
+	init
+	InstallJssdkDemo
+	InstallNginx
+	CURTIME=`date +"%Y-%m-%d %H:%M:%S"`
+	echo "[${CURTIME}] install uos nginx 1.14.2.1, over !" >> ${CUR_PATH}/install.log
+}
+
+main

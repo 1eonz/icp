@@ -1,0 +1,37 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio 15
+VisualStudioVersion = 15.0.27004.2010
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "MSP", "MSP.vcxproj", "{B19DE0AC-6346-46B0-BAEA-D238D2A38DF9}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Win32 = Debug|Win32
+		Debug|x64 = Debug|x64
+		Debug|x86 = Debug|x86
+		Release|Win32 = Release|Win32
+		Release|x64 = Release|x64
+		Release|x86 = Release|x86
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B19DE0AC-6346-46B0-BAEA-D238D2A38DF9}.Debug|Win32.ActiveCfg = Debug|Win32
+		{B19DE0AC-6346-46B0-BAEA-D238D2A38DF9}.Debug|Win32.Build.0 = Debug|Win32
+		{B19DE0AC-6346-46B0-BAEA-D238D2A38DF9}.Debug|x64.ActiveCfg = Debug|x64
+		{B19DE0AC-6346-46B0-BAEA-D238D2A38DF9}.Debug|x64.Build.0 = Debug|x64
+		{B19DE0AC-6346-46B0-BAEA-D238D2A38DF9}.Debug|x86.ActiveCfg = Debug|Win32
+		{B19DE0AC-6346-46B0-BAEA-D238D2A38DF9}.Debug|x86.Build.0 = Debug|Win32
+		{B19DE0AC-6346-46B0-BAEA-D238D2A38DF9}.Release|Win32.ActiveCfg = Release|Win32
+		{B19DE0AC-6346-46B0-BAEA-D238D2A38DF9}.Release|Win32.Build.0 = Release|Win32
+		{B19DE0AC-6346-46B0-BAEA-D238D2A38DF9}.Release|x64.ActiveCfg = Release|x64
+		{B19DE0AC-6346-46B0-BAEA-D238D2A38DF9}.Release|x64.Build.0 = Release|x64
+		{B19DE0AC-6346-46B0-BAEA-D238D2A38DF9}.Release|x86.ActiveCfg = Release|Win32
+		{B19DE0AC-6346-46B0-BAEA-D238D2A38DF9}.Release|x86.Build.0 = Release|Win32
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {373EC2C5-7EB9-4E03-872F-AE8473E684F7}
+	EndGlobalSection
+EndGlobal

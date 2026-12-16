@@ -1,0 +1,216 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="15.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{8BCAB44C-43D5-4D70-9230-EF08A722EB32}</ProjectGuid>
+    <Keyword>Win32Proj</Keyword>
+    <RootNamespace>recordtest</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0.17763.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v141</PlatformToolset>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v140</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v141</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v140</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="Shared">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <LinkIncremental>true</LinkIncremental>
+    <IncludePath>./;..\..\..\Platform\TD\security-c\include;..\..\..\Platform\TD\ffmpeg\include;mp4v2\include;obj_pool;include;D:\local\include\boost-1_68;$(IncludePath)</IncludePath>
+    <LibraryPath>D:\vsproject\recordtest\recordtest\lib;D:\local\lib;D:\vsproject\recordtest\recordtest\security-c\lib_r;D:\vsproject\recordtest\recordtest\mp4v2\lib_r;D:\vsproject\recordtest\recordtest\ffmpeg\lib_r;$(LibraryPath)</LibraryPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <LinkIncremental>true</LinkIncremental>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <LinkIncremental>false</LinkIncremental>
+    <IncludePath>./;D:\local\include\boost-1_68;include;obj_pool;mp4v2\include;..\..\..\Platform\TD\ffmpeg\include;..\..\..\Platform\TD\security-c\include;$(IncludePath)</IncludePath>
+    <LibraryWPath>$(LibraryWPath)</LibraryWPath>
+    <LibraryPath>..\..\..\Platform\TD\ffmpeg\lib_r;mp4v2\lib_r;..\..\..\Platform\TD\security-c\lib_r;lib;D:\local\lib;$(LibraryPath)</LibraryPath>
+    <TargetName>RecSDK</TargetName>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <LinkIncremental>false</LinkIncremental>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <ClCompile>
+      <PrecompiledHeader>
+      </PrecompiledHeader>
+      <WarningLevel>Level3</WarningLevel>
+      <Optimization>Disabled</Optimization>
+      <PreprocessorDefinitions>WIN32;_DEBUG;_WINDOWS;_USRDLL;RECORDTEST_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>ACE.lib;ACE_SSL.lib;avcodec.lib;avdevice.lib;avfilter.lib;avformat.lib;avutil.lib;swresample.lib;swscale.lib;libmp4v2.lib;securec.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <PrecompiledHeader>
+      </PrecompiledHeader>
+      <WarningLevel>Level3</WarningLevel>
+      <Optimization>Disabled</Optimization>
+      <PreprocessorDefinitions>_DEBUG;_WINDOWS;_USRDLL;RECORDTEST_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <PrecompiledHeader>
+      </PrecompiledHeader>
+      <Optimization>Disabled</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>FFMPEG_UPDATE_5_X_X;WIN32;NDEBUG;_WINDOWS;_USRDLL;RECORDTEST_EXPORTS;THREAD_EXPORT;SCA_EXPORT;MEDIA_BUILD_DLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>D:\caohui\src\Project\SDK\boost\boost_1_68_0_140;$(ProjectDir)\include;$(ProjectDir)\..\..\..\Platform\TD\security-c\include;$(ProjectDir)\..\..\..\Platform\TD\ffmpeg\include;$(ProjectDir)\mp4v2\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>securec.lib;ACE.lib;ACE_SSL.lib;ACEd.lib;avcodec.lib;avdevice.lib;avfilter.lib;avformat.lib;avutil.lib;swresample.lib;swscale.lib;libmp4v2.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>D:\caohui\src\Project\SDK\boost\boost_1_68_0_140\lib32-msvc-14.0;$(ProjectDir)\lib;$(ProjectDir)\..\..\..\Platform\TD\security-c\lib_r;$(ProjectDir)\..\..\..\Platform\TD\ffmpeg\lib;$(ProjectDir)\mp4v2\lib</AdditionalLibraryDirectories>
+      <IgnoreAllDefaultLibraries>
+      </IgnoreAllDefaultLibraries>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <PrecompiledHeader>
+      </PrecompiledHeader>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <PreprocessorDefinitions>NDEBUG;_WINDOWS;_USRDLL;RECORDTEST_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>D:\caohui\src\Project\SDK\boost\boost_1_68_0_140;$(ProjectDir)\include;$(ProjectDir)\..\..\..\Platform\TD\security-c\include;$(ProjectDir)\..\..\..\Platform\TD\ffmpeg\include;$(ProjectDir)\mp4v2\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>securec.lib;ACE.lib;ACE_SSL.lib;ACEd.lib;avcodec.lib;avdevice.lib;avfilter.lib;avformat.lib;avutil.lib;swresample.lib;swscale.lib;libmp4v2.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>D:\caohui\src\Project\SDK\boost\boost_1_68_0_140\lib32-msvc-14.0;$(ProjectDir)\lib;$(ProjectDir)\..\..\..\Platform\TD\security-c\lib_r;$(ProjectDir)\..\..\..\Platform\TD\ffmpeg\lib;$(ProjectDir)\mp4v2\lib</AdditionalLibraryDirectories>
+      <IgnoreAllDefaultLibraries>
+      </IgnoreAllDefaultLibraries>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="bdc_time_util.cpp" />
+    <ClCompile Include="leader_follower.cpp" />
+    <ClCompile Include="media_framework\avcodec\ffmpeg_wrapper.cpp" />
+    <ClCompile Include="media_framework\avcodec\nalu_wrapper.cpp" />
+    <ClCompile Include="media_framework\cng\comfort_noise_generator.cpp" />
+    <ClCompile Include="media_framework\file\amr_file_source.cpp" />
+    <ClCompile Include="media_framework\file\file_sinker.cpp" />
+    <ClCompile Include="media_framework\file\mp4_file_sinker.cpp" />
+    <ClCompile Include="media_framework\framework\media_frame.cpp" />
+    <ClCompile Include="media_framework\framework\media_process_unit_itf.cpp" />
+    <ClCompile Include="media_framework\framework\media_sinker.cpp" />
+    <ClCompile Include="media_framework\pool\media_frame_pool.cpp" />
+    <ClCompile Include="media_framework\pool\media_frame_wrapper.cpp" />
+    <ClCompile Include="media_framework\test\mrs_test_context.cpp" />
+    <ClCompile Include="media_frame_wrapper.cpp" />
+    <ClCompile Include="RecordAPI.cpp" />
+    <ClCompile Include="rec\rec_context_imp.cpp" />
+    <ClCompile Include="rec\rec_process_unit.cpp" />
+    <ClCompile Include="threadpool_impl.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="base_obj_pool.hpp" />
+    <ClInclude Include="base_poolable_obj_factory.hpp" />
+    <ClInclude Include="error_module.hpp" />
+    <ClInclude Include="frame_system.hpp" />
+    <ClInclude Include="leader_follower.hpp" />
+    <ClInclude Include="media_export.h" />
+    <ClInclude Include="media_framework\avcodec\ffmpeg_wrapper.hpp" />
+    <ClInclude Include="media_framework\common\media_macro.hpp" />
+    <ClInclude Include="media_framework\file\file_sinker.hpp" />
+    <ClInclude Include="media_framework\file\mp4_file_sinker.hpp" />
+    <ClInclude Include="media_framework\framework\media_frame.hpp" />
+    <ClInclude Include="media_framework\framework\media_process_unit_itf.hpp" />
+    <ClInclude Include="media_framework\framework\media_sinker.hpp" />
+    <ClInclude Include="media_framework\test\mrs_test_context.hpp" />
+    <ClInclude Include="media_frame_wrapper.hpp" />
+    <ClInclude Include="module.hpp" />
+    <ClInclude Include="module_base.hpp" />
+    <ClInclude Include="module_context.hpp" />
+    <ClInclude Include="module_export.hpp" />
+    <ClInclude Include="obj_pool_itf.hpp" />
+    <ClInclude Include="poolable_obj_factory_itf.hpp" />
+    <ClInclude Include="RecordAPI.h" />
+    <ClInclude Include="rec\rec_context_imp.h" />
+    <ClInclude Include="rec\rec_process_unit.h" />
+    <ClInclude Include="rec_context_itf.h" />
+    <ClInclude Include="threadpool_impl.hpp" />
+    <ClInclude Include="thread_def.hpp" />
+    <ClInclude Include="ubp_error.hpp" />
+    <ClInclude Include="ubp_threadpool.hpp" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

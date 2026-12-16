@@ -1,0 +1,35 @@
+Microsoft Visual Studio Solution File, Format Version 11.00
+# Visual Studio 2010
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "media_sdk", "media_sdk.vcxproj", "{AE7F73D0-4EC5-45B1-BF8E-CA0D78018EC3}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "test", "..\test\test.vcxproj", "{DECF30CF-D075-42BC-979F-714DF3D1C0F7}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Win32 = Debug|Win32
+		MinSizeRel|Win32 = MinSizeRel|Win32
+		Release|Win32 = Release|Win32
+		RelWithDebInfo|Win32 = RelWithDebInfo|Win32
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{AE7F73D0-4EC5-45B1-BF8E-CA0D78018EC3}.Debug|Win32.ActiveCfg = Debug|Win32
+		{AE7F73D0-4EC5-45B1-BF8E-CA0D78018EC3}.Debug|Win32.Build.0 = Debug|Win32
+		{AE7F73D0-4EC5-45B1-BF8E-CA0D78018EC3}.MinSizeRel|Win32.ActiveCfg = MinSizeRel|Win32
+		{AE7F73D0-4EC5-45B1-BF8E-CA0D78018EC3}.MinSizeRel|Win32.Build.0 = MinSizeRel|Win32
+		{AE7F73D0-4EC5-45B1-BF8E-CA0D78018EC3}.Release|Win32.ActiveCfg = Release|Win32
+		{AE7F73D0-4EC5-45B1-BF8E-CA0D78018EC3}.Release|Win32.Build.0 = Release|Win32
+		{AE7F73D0-4EC5-45B1-BF8E-CA0D78018EC3}.RelWithDebInfo|Win32.ActiveCfg = RelWithDebInfo|Win32
+		{AE7F73D0-4EC5-45B1-BF8E-CA0D78018EC3}.RelWithDebInfo|Win32.Build.0 = RelWithDebInfo|Win32
+		{DECF30CF-D075-42BC-979F-714DF3D1C0F7}.Debug|Win32.ActiveCfg = Debug|Win32
+		{DECF30CF-D075-42BC-979F-714DF3D1C0F7}.Debug|Win32.Build.0 = Debug|Win32
+		{DECF30CF-D075-42BC-979F-714DF3D1C0F7}.MinSizeRel|Win32.ActiveCfg = Release|Win32
+		{DECF30CF-D075-42BC-979F-714DF3D1C0F7}.MinSizeRel|Win32.Build.0 = Release|Win32
+		{DECF30CF-D075-42BC-979F-714DF3D1C0F7}.Release|Win32.ActiveCfg = Release|Win32
+		{DECF30CF-D075-42BC-979F-714DF3D1C0F7}.Release|Win32.Build.0 = Release|Win32
+		{DECF30CF-D075-42BC-979F-714DF3D1C0F7}.RelWithDebInfo|Win32.ActiveCfg = Release|Win32
+		{DECF30CF-D075-42BC-979F-714DF3D1C0F7}.RelWithDebInfo|Win32.Build.0 = Release|Win32
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+EndGlobal

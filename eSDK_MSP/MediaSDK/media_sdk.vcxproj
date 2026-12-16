@@ -1,0 +1,315 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|Win32">
+      <Configuration>Debug</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|Win32">
+      <Configuration>Release</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="MinSizeRel|Win32">
+      <Configuration>MinSizeRel</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="RelWithDebInfo|Win32">
+      <Configuration>RelWithDebInfo</Configuration>
+      <Platform>Win32</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <ProjectGUID>{AE7F73D0-4EC5-45B1-BF8E-CA0D78018EC3}</ProjectGUID>
+    <Keyword>Win32Proj</Keyword>
+    <Platform>Win32</Platform>
+    <ProjectName>media_sdk</ProjectName>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseOfMfc>false</UseOfMfc>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseOfMfc>false</UseOfMfc>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseOfMfc>false</UseOfMfc>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|Win32'" Label="Configuration">
+    <ConfigurationType>DynamicLibrary</ConfigurationType>
+    <UseOfMfc>false</UseOfMfc>
+    <CharacterSet>MultiByte</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup>
+    <_ProjectFileVersion>10.0.20506.1</_ProjectFileVersion>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">D:\svn\ICP\build_icp\ide\vs\src\media_sdk\Debug\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">media_sdk.dir\Debug\</IntDir>
+    <TargetName Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">media_sdk</TargetName>
+    <TargetExt Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">.dll</TargetExt>
+    <LinkIncremental Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">true</LinkIncremental>
+    <GenerateManifest Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">true</GenerateManifest>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">.\Release\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">media_sdk.dir\Release\</IntDir>
+    <TargetName Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">media_sdk</TargetName>
+    <TargetExt Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">.dll</TargetExt>
+    <LinkIncremental Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">false</LinkIncremental>
+    <GenerateManifest Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">true</GenerateManifest>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|Win32'">D:\svn\ICP\build_icp\ide\vs\src\media_sdk\MinSizeRel\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|Win32'">media_sdk.dir\MinSizeRel\</IntDir>
+    <TargetName Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|Win32'">media_sdk</TargetName>
+    <TargetExt Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|Win32'">.dll</TargetExt>
+    <LinkIncremental Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|Win32'">false</LinkIncremental>
+    <GenerateManifest Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|Win32'">true</GenerateManifest>
+    <OutDir Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|Win32'">D:\svn\ICP\build_icp\ide\vs\src\media_sdk\RelWithDebInfo\</OutDir>
+    <IntDir Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|Win32'">media_sdk.dir\RelWithDebInfo\</IntDir>
+    <TargetName Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|Win32'">media_sdk</TargetName>
+    <TargetExt Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|Win32'">.dll</TargetExt>
+    <LinkIncremental Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|Win32'">true</LinkIncremental>
+    <GenerateManifest Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|Win32'">true</GenerateManifest>
+  </PropertyGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
+    <ClCompile>
+      <AdditionalOptions> /Zm1000 -o2 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/srtp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/dc2;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/security-c/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/media_sdk/rec;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/obj_pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/cng;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/analyse;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/test;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/file;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/common;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/framework;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mediastreamer2/include;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ortp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/media_sdk;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/protobuf/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mp4v2/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/zeromq/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/log4cxx/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/boost/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ACE_wrappers/include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <BasicRuntimeChecks>EnableFastChecks</BasicRuntimeChecks>
+      <BufferSecurityCheck>true</BufferSecurityCheck>
+      <CompileAs>CompileAsCpp</CompileAs>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <DisableSpecificWarnings>4068</DisableSpecificWarnings>
+      <ExceptionHandling>Async</ExceptionHandling>
+      <InlineFunctionExpansion>Disabled</InlineFunctionExpansion>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <Optimization>Disabled</Optimization>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <RuntimeTypeInfo>true</RuntimeTypeInfo>
+      <SuppressStartupBanner>
+      </SuppressStartupBanner>
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;EAPP_DEVELOP;ACE_BUILD_SVC_DLL;__ACE_INLINE__;BOOST_ALL_DYN_LINK;PROTOBUF_USE_DLLS;_AFXDLL;UBP_WIN32;NDEBUG;MEDIA_BUILD_DLL;CODE51;CMAKE_INTDIR="Debug";media_sdk_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AssemblerListingLocation>Debug</AssemblerListingLocation>
+      <ObjectFileName>$(IntDir)</ObjectFileName>
+      <ProgramDataBaseFileName>D:/svn/ICP/build_icp/ide/vs/src/media_sdk/Debug/media_sdk.pdb</ProgramDataBaseFileName>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;EAPP_DEVELOP;ACE_BUILD_SVC_DLL;__ACE_INLINE__;BOOST_ALL_DYN_LINK;PROTOBUF_USE_DLLS;_AFXDLL;UBP_WIN32;NDEBUG;MEDIA_BUILD_DLL;CODE51;CMAKE_INTDIR=\"Debug\";media_sdk_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/srtp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/dc2;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/security-c/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/media_sdk/rec;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/obj_pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/cng;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/analyse;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/test;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/file;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/common;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/framework;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mediastreamer2/include;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ortp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/media_sdk;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/protobuf/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mp4v2/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/zeromq/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/log4cxx/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/boost/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ACE_wrappers/include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Midl>
+      <AdditionalIncludeDirectories>D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/srtp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/dc2;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/security-c/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/media_sdk/rec;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/obj_pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/cng;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/analyse;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/test;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/file;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/common;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/framework;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mediastreamer2/include;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ortp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/media_sdk;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/protobuf/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mp4v2/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/zeromq/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/log4cxx/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/boost/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ACE_wrappers/include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+    <Link>
+      <AdditionalOptions> /machine:X86 /debug %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\ACE_wrappers\lib_r\ACE.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_date_time-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_filesystem-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_system-vc100-mt-1_62.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\..\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\ortp\lib_r\oRTP.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\..\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\mediastreamer2\lib_r\mediastreamer2.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\mp4v2\lib_r\libmp4v2.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\log4cxx\lib_r\log4cxx.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\security-c\lib_r\securec.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_mq.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_sca.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_util.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_trace.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_timer.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_error.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_lmproxy.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_threadpool.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_lic_man_proxy.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\mrs\mrs_media\lib_r\ubp_media.lib;..\dc2\km\Debug\ubp_sdk_km.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\ACE_wrappers\lib_r\ACE.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\ACE_wrappers\lib_r\ACE_SSL.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_date_time-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_regex-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_system-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_thread-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_chrono-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\log4cxx\lib_r\log4cxx.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\openssl\lib_r\ssleay32.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\openssl\lib_r\libeay32.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\pthread\lib_r\pthreadVC2.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_fmproxy.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_mq.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_security.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_sca.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_util.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_trace.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_timer.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_svcmgr.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_frame.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\bdcframework\lib_r\bdc_framework.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\security-c\lib_r\securec.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <ImageHasSafeExceptionHandlers>true</ImageHasSafeExceptionHandlers>
+      <ImportLibrary>D:/svn/ICP/build_icp/ide/vs/src/media_sdk/Debug/media_sdk.lib</ImportLibrary>
+      <LinkIncremental>true</LinkIncremental>
+      <ProgramDataBaseFileName>D:/svn/ICP/build_icp/ide/vs/src/media_sdk/Debug/media_sdk.pdb</ProgramDataBaseFileName>
+      <StackReserveSize>10000000</StackReserveSize>
+      <SubSystem>Console</SubSystem>
+      <Version>
+      </Version>
+    </Link>
+    <ProjectReference>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
+    <ClCompile>
+      <AdditionalOptions> /Zm1000 -o2 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>./include;./3rdparty/srtp/include;./3rdparty/mediastreamer2/include;./3rdparty/ortp/include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <BufferSecurityCheck>true</BufferSecurityCheck>
+      <CompileAs>CompileAsCpp</CompileAs>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <DisableSpecificWarnings>4068</DisableSpecificWarnings>
+      <ExceptionHandling>Async</ExceptionHandling>
+      <InlineFunctionExpansion>AnySuitable</InlineFunctionExpansion>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <Optimization>MaxSpeed</Optimization>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <RuntimeTypeInfo>true</RuntimeTypeInfo>
+      <SuppressStartupBanner>
+      </SuppressStartupBanner>
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;EAPP_DEVELOP;ACE_BUILD_SVC_DLL;__ACE_INLINE__;BOOST_ALL_DYN_LINK;PROTOBUF_USE_DLLS;_AFXDLL;UBP_WIN32;NDEBUG;MEDIA_BUILD_DLL;CODE51;CMAKE_INTDIR="Release";media_sdk_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AssemblerListingLocation>Release</AssemblerListingLocation>
+      <ObjectFileName>$(IntDir)</ObjectFileName>
+      <ProgramDataBaseFileName>./Release/media_sdk.pdb</ProgramDataBaseFileName>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;EAPP_DEVELOP;ACE_BUILD_SVC_DLL;__ACE_INLINE__;BOOST_ALL_DYN_LINK;PROTOBUF_USE_DLLS;_AFXDLL;UBP_WIN32;NDEBUG;MEDIA_BUILD_DLL;CODE51;CMAKE_INTDIR=\"Release\";media_sdk_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/srtp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/dc2;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/security-c/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/media_sdk/rec;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/obj_pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/cng;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/analyse;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/test;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/file;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/common;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/framework;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mediastreamer2/include;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ortp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/media_sdk;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/protobuf/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mp4v2/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/zeromq/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/log4cxx/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/boost/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ACE_wrappers/include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Midl>
+      <AdditionalIncludeDirectories>D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/srtp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/dc2;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/security-c/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/media_sdk/rec;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/obj_pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/cng;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/analyse;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/test;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/file;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/common;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/framework;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mediastreamer2/include;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ortp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/media_sdk;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/protobuf/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mp4v2/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/zeromq/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/log4cxx/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/boost/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ACE_wrappers/include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+    <Link>
+      <AdditionalOptions> /machine:X86 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib;.\3rdparty\ortp\lib_r\oRTP.lib;.\3rdparty\mediastreamer2\lib_r\mediastreamer2.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <ImageHasSafeExceptionHandlers>true</ImageHasSafeExceptionHandlers>
+      <ImportLibrary>./Release/media_sdk.lib</ImportLibrary>
+      <OptimizeReferences>true</OptimizeReferences>
+      <ProgramDataBaseFileName>D:/svn/ICP/build_icp/ide/vs/src/media_sdk/Release/media_sdk.pdb</ProgramDataBaseFileName>
+      <StackReserveSize>10000000</StackReserveSize>
+      <SubSystem>Console</SubSystem>
+      <Version>
+      </Version>
+    </Link>
+    <ProjectReference>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='MinSizeRel|Win32'">
+    <ClCompile>
+      <AdditionalOptions> /Zm1000 -o2 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/srtp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/dc2;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/security-c/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/media_sdk/rec;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/obj_pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/cng;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/analyse;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/test;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/file;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/common;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/framework;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mediastreamer2/include;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ortp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/media_sdk;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/protobuf/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mp4v2/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/zeromq/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/log4cxx/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/boost/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ACE_wrappers/include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <BufferSecurityCheck>true</BufferSecurityCheck>
+      <CompileAs>CompileAsCpp</CompileAs>
+      <DisableSpecificWarnings>4068</DisableSpecificWarnings>
+      <ExceptionHandling>Async</ExceptionHandling>
+      <InlineFunctionExpansion>OnlyExplicitInline</InlineFunctionExpansion>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <Optimization>MinSpace</Optimization>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <RuntimeTypeInfo>true</RuntimeTypeInfo>
+      <SuppressStartupBanner>
+      </SuppressStartupBanner>
+      <WarningLevel>Level3</WarningLevel>
+      <DebugInformationFormat>
+      </DebugInformationFormat>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;EAPP_DEVELOP;ACE_BUILD_SVC_DLL;__ACE_INLINE__;BOOST_ALL_DYN_LINK;PROTOBUF_USE_DLLS;_AFXDLL;UBP_WIN32;NDEBUG;MEDIA_BUILD_DLL;CODE51;CMAKE_INTDIR="MinSizeRel";media_sdk_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AssemblerListingLocation>MinSizeRel</AssemblerListingLocation>
+      <ObjectFileName>$(IntDir)</ObjectFileName>
+      <ProgramDataBaseFileName>D:/svn/ICP/build_icp/ide/vs/src/media_sdk/MinSizeRel/media_sdk.pdb</ProgramDataBaseFileName>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;EAPP_DEVELOP;ACE_BUILD_SVC_DLL;__ACE_INLINE__;BOOST_ALL_DYN_LINK;PROTOBUF_USE_DLLS;_AFXDLL;UBP_WIN32;NDEBUG;MEDIA_BUILD_DLL;CODE51;CMAKE_INTDIR=\"MinSizeRel\";media_sdk_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/srtp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/dc2;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/security-c/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/media_sdk/rec;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/obj_pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/cng;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/analyse;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/test;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/file;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/common;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/framework;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mediastreamer2/include;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ortp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/media_sdk;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/protobuf/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mp4v2/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/zeromq/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/log4cxx/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/boost/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ACE_wrappers/include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Midl>
+      <AdditionalIncludeDirectories>D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/srtp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/dc2;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/security-c/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/media_sdk/rec;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/obj_pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/cng;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/analyse;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/test;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/file;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/common;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/framework;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mediastreamer2/include;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ortp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/media_sdk;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/protobuf/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mp4v2/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/zeromq/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/log4cxx/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/boost/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ACE_wrappers/include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+    <Link>
+      <AdditionalOptions> /machine:X86 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\ACE_wrappers\lib_r\ACE.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_date_time-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_filesystem-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_system-vc100-mt-1_62.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\..\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\ortp\lib_r\oRTP.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\..\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\mediastreamer2\lib_r\mediastreamer2.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\mp4v2\lib_r\libmp4v2.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\log4cxx\lib_r\log4cxx.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\security-c\lib_r\securec.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_mq.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_sca.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_util.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_trace.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_timer.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_error.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_lmproxy.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_threadpool.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_lic_man_proxy.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\mrs\mrs_media\lib_r\ubp_media.lib;..\dc2\km\MinSizeRel\ubp_sdk_km.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\ACE_wrappers\lib_r\ACE.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\ACE_wrappers\lib_r\ACE_SSL.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_date_time-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_regex-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_system-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_thread-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_chrono-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\log4cxx\lib_r\log4cxx.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\openssl\lib_r\ssleay32.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\openssl\lib_r\libeay32.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\pthread\lib_r\pthreadVC2.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_fmproxy.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_mq.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_security.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_sca.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_util.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_trace.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_timer.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_svcmgr.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_frame.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\bdcframework\lib_r\bdc_framework.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\security-c\lib_r\securec.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <GenerateDebugInformation>false</GenerateDebugInformation>
+      <ImageHasSafeExceptionHandlers>true</ImageHasSafeExceptionHandlers>
+      <ImportLibrary>D:/svn/ICP/build_icp/ide/vs/src/media_sdk/MinSizeRel/media_sdk.lib</ImportLibrary>
+      <ProgramDataBaseFileName>D:/svn/ICP/build_icp/ide/vs/src/media_sdk/MinSizeRel/media_sdk.pdb</ProgramDataBaseFileName>
+      <StackReserveSize>10000000</StackReserveSize>
+      <SubSystem>Console</SubSystem>
+      <Version>
+      </Version>
+    </Link>
+    <ProjectReference>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='RelWithDebInfo|Win32'">
+    <ClCompile>
+      <AdditionalOptions> /Zm1000 -o2 %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalIncludeDirectories>D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/srtp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/dc2;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/security-c/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/media_sdk/rec;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/obj_pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/cng;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/analyse;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/test;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/file;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/common;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/framework;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mediastreamer2/include;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ortp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/media_sdk;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/protobuf/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mp4v2/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/zeromq/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/log4cxx/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/boost/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ACE_wrappers/include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <BufferSecurityCheck>true</BufferSecurityCheck>
+      <CompileAs>CompileAsCpp</CompileAs>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+      <DisableSpecificWarnings>4068</DisableSpecificWarnings>
+      <ExceptionHandling>Async</ExceptionHandling>
+      <InlineFunctionExpansion>OnlyExplicitInline</InlineFunctionExpansion>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <Optimization>MaxSpeed</Optimization>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <RuntimeTypeInfo>true</RuntimeTypeInfo>
+      <SuppressStartupBanner>
+      </SuppressStartupBanner>
+      <WarningLevel>Level3</WarningLevel>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;EAPP_DEVELOP;ACE_BUILD_SVC_DLL;__ACE_INLINE__;BOOST_ALL_DYN_LINK;PROTOBUF_USE_DLLS;_AFXDLL;UBP_WIN32;NDEBUG;MEDIA_BUILD_DLL;CODE51;CMAKE_INTDIR="RelWithDebInfo";media_sdk_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AssemblerListingLocation>RelWithDebInfo</AssemblerListingLocation>
+      <ObjectFileName>$(IntDir)</ObjectFileName>
+      <ProgramDataBaseFileName>D:/svn/ICP/build_icp/ide/vs/src/media_sdk/RelWithDebInfo/media_sdk.pdb</ProgramDataBaseFileName>
+    </ClCompile>
+    <ResourceCompile>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;EAPP_DEVELOP;ACE_BUILD_SVC_DLL;__ACE_INLINE__;BOOST_ALL_DYN_LINK;PROTOBUF_USE_DLLS;_AFXDLL;UBP_WIN32;NDEBUG;MEDIA_BUILD_DLL;CODE51;CMAKE_INTDIR=\"RelWithDebInfo\";media_sdk_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/srtp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/dc2;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/security-c/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/media_sdk/rec;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/obj_pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/cng;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/analyse;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/test;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/file;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/common;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/framework;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mediastreamer2/include;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ortp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/media_sdk;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/protobuf/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mp4v2/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/zeromq/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/log4cxx/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/boost/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ACE_wrappers/include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <Midl>
+      <AdditionalIncludeDirectories>D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/srtp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/dc2;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/security-c/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src/media_sdk/rec;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/obj_pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/cng;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/analyse;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/test;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/pool;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/file;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/common;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/mrs/media_framework/framework;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/platform;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mediastreamer2/include;D:/svn/ICP/WN_eSDK_CODE_VOB/../WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ortp/include;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51/media_sdk;D:/svn/ICP/WN_eSDK_CODE_VOB/itf_51;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/protobuf/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/mp4v2/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/zeromq/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/log4cxx/include;D:/svn/ICP/WN_eSDK_CODE_VOB/code/src;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/boost/include;D:/svn/ICP/WN_3RDPARTY_VOB/3rdparty_51/x86_windows/ACE_wrappers/include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <OutputDirectory>$(IntDir)</OutputDirectory>
+      <HeaderFileName>%(Filename).h</HeaderFileName>
+      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>
+      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>
+      <ProxyFileName>%(Filename)_p.c</ProxyFileName>
+    </Midl>
+    <Link>
+      <AdditionalOptions> /machine:X86 /debug %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalDependencies>kernel32.lib;user32.lib;gdi32.lib;winspool.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;comdlg32.lib;advapi32.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\ACE_wrappers\lib_r\ACE.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_date_time-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_filesystem-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_system-vc100-mt-1_62.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\..\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\ortp\lib_r\oRTP.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\..\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\mediastreamer2\lib_r\mediastreamer2.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\mp4v2\lib_r\libmp4v2.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\log4cxx\lib_r\log4cxx.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\security-c\lib_r\securec.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_mq.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_sca.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_util.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_trace.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_timer.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_error.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_lmproxy.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_threadpool.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_lic_man_proxy.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\mrs\mrs_media\lib_r\ubp_media.lib;..\dc2\km\RelWithDebInfo\ubp_sdk_km.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\ACE_wrappers\lib_r\ACE.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\ACE_wrappers\lib_r\ACE_SSL.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_date_time-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_regex-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_system-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_thread-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\boost\lib_r\boost_chrono-vc100-mt-1_62.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\log4cxx\lib_r\log4cxx.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\openssl\lib_r\ssleay32.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\openssl\lib_r\libeay32.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\pthread\lib_r\pthreadVC2.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_fmproxy.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_mq.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_security.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_sca.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_util.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_trace.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_timer.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_svcmgr.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\platform\lib_r\ubp_frame.lib;D:\svn\ICP\WN_eSDK_CODE_VOB\itf_51\bdcframework\lib_r\bdc_framework.lib;D:\svn\ICP\WN_3RDPARTY_VOB\3rdparty_51\x86_windows\security-c\lib_r\securec.lib</AdditionalDependencies>
+      <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <ImageHasSafeExceptionHandlers>true</ImageHasSafeExceptionHandlers>
+      <ImportLibrary>D:/svn/ICP/build_icp/ide/vs/src/media_sdk/RelWithDebInfo/media_sdk.lib</ImportLibrary>
+      <LinkIncremental>true</LinkIncremental>
+      <ProgramDataBaseFileName>D:/svn/ICP/build_icp/ide/vs/src/media_sdk/RelWithDebInfo/media_sdk.pdb</ProgramDataBaseFileName>
+      <StackReserveSize>10000000</StackReserveSize>
+      <SubSystem>Console</SubSystem>
+      <Version>
+      </Version>
+    </Link>
+    <ProjectReference>
+      <LinkLibraryDependencies>false</LinkLibraryDependencies>
+    </ProjectReference>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include=".\src\media_util.cpp" />
+    <ClCompile Include=".\src\lpconfig.cpp" />
+    <ClCompile Include=".\src\videochannel_ms2.cpp" />
+    <ClCompile Include=".\src\voicechannel_ms2.cpp" />
+    <ClCompile Include=".\src\ring_stream_imp.cpp" />
+    <ClCompile Include=".\src\ring_stream_mgr.cpp" />
+    <ClInclude Include=".\include\mediamanager.h" />
+    <ClInclude Include=".\include\lpconfig.h" />
+    <ClInclude Include=".\include\media_log.h" />
+    <ClInclude Include=".\include\ring_stream_mgr.hpp" />
+    <ClInclude Include=".\include\ring_stream_imp.hpp" />
+    <ClInclude Include=".\include\media_common.h" />
+    <ClInclude Include=".\include\media_export.h" />
+    <ClInclude Include=".\include\media_util.h" />
+    <ClInclude Include=".\include\mediachannel_ms2.h" />
+    <ClInclude Include=".\include\voicechannel_ms2.h" />
+    <ClInclude Include=".\include\ring_stream_itf.h" />
+    <ClInclude Include="src\mutex_lock.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>

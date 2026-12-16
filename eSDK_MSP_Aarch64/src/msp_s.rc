@@ -1,0 +1,4 @@
+#include "resource.h"
+
+IDI_ICON1               ICON                    "icon\\msp_s.ico"
+IDI_ICON2               ICON                    "icon\\sxt.ico"

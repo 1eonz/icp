@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=MSP
+GenericName=MSP Protocol Handler
+Exec=/opt/MSP_SDK/start.sh %u
+Icon=/opt/MSP_SDK/msp_d.ico
+MimeType=x-scheme-handler/myapp;
+Terminal=true
+

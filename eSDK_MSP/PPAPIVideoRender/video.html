@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Video Render Demo</title>
+  
+ 
+</head>
+
+<body>
+
+
+ <embed id="plugin" type="application/x-ppapi-render"  width="640" height="480" /> 
+   <div class="urlInput">
+    <input id="isdn" type="text" class="form-control" placeholder="ISDN:" required>
+  </div
+  <div class="controls">
+    <button onclick="startPlay()">开始</button>
+	 <button onclick="fullscreen()">全屏</button>
+    <button onclick="stopPlay()">停止</button>
+  </div>
+   <div>
+   <embed id="plugin1" type="application/x-ppapi-render"  width="640" height="480" /> 
+       </div
+   <div class="urlInput">
+    <input id="isdn1" type="text" class="form-control" placeholder="ISDN:" required>
+  </div
+  <div class="controls">
+    <button onclick="startPlay1()">开始</button>
+	 <button onclick="fullscreen1()">全屏</button>
+    <button onclick="stopPlay1()">停止</button>
+  </div>
+  
+    <script type="text/javascript">
+    var plugin;
+	var plugin1;
+	
+    function handleMessage(message) {
+		console.log(message);
+	}
+	
+	function getPeerUser() {
+	   var loc = location.href;
+       console.log("url: "+loc);
+       var n1 = loc.length;
+       var n2 = loc.indexOf("?");
+       var parameter = decodeURI(loc.substr(n2+1, n1-n2));
+       var parameters  = parameter.split("&");
+       console.log("param "+parameters);
+	   var value = "";
+	   
+       for (var i = 0; i < parameters.length; i++) {
+           var m1 = parameters[i].length;
+           var m2 = parameters[i].indexOf("=");
+		   var key = parameters[i].substr(0, m2);
+           if (key == "peeruser") {
+		      value = parameters[i].substr(m2+1, m1-m2);
+			  break;
+		   }
+       }
+	   
+	   console.log("value "+value);
+	   return value;
+	}
+	
+    function initialize() {
+	    console.log("initialize start+++++++++++++++++++");
+		plugin = document.getElementById('plugin');
+		plugin.addEventListener('message', handleMessage, false);
+		plugin.postMessage({command: 'init'});
+		//plugin.postMessage({command:'play', isdn: getPeerUser()});
+    }
+	
+	function initialize1() {
+	   console.log("initialize1 start++++++++++++++++");
+		plugin1 = document.getElementById('plugin1');
+		plugin1.addEventListener('message', handleMessage, false);
+		plugin1.postMessage({command: 'init'});
+		//plugin1.postMessage({command:'play', isdn: getPeerUser()});
+    }
+	
+	function fullscreen() {
+	     plugin = document.getElementById('plugin');
+		  if (plugin.requestFullscreen) {
+                plugin.requestFullscreen();
+            } else if (plugin.webkitRequestFullScreen) {
+                plugin.webkitRequestFullScreen();
+            } else if (plugin.mozRequestFullScreen) {
+                plugin.mozRequestFullScreen();
+            } else if (plugin.msRequestFullScreen) {
+                plugin.msRequestFullScreen();
+            }
+    }
+	
+	function fullscreen1() {
+	     plugin1 = document.getElementById('plugin1');
+		  if (plugin1.requestFullscreen) {
+                plugin1.requestFullscreen();
+            } else if (plugin1.webkitRequestFullScreen) {
+                plugin1.webkitRequestFullScreen();
+            } else if (plugin1.mozRequestFullScreen) {
+                plugin1.mozRequestFullScreen();
+            } else if (plugin1.msRequestFullScreen) {
+                plugin1.msRequestFullScreen();
+            }
+    }
+	
+	function startPlay() {
+		var isdnName = document.getElementById("isdn").value;
+		plugin.postMessage({command:'play', isdn: isdnName});
+    }
+	
+	function startPlay1() {
+		var isdnName = document.getElementById("isdn1").value;
+		plugin1.postMessage({command:'play', isdn: isdnName});
+    }
+	
+	function stopPlay() {
+		plugin.postMessage({command:'stop'});
+    }
+	
+	function stopPlay1() {
+		plugin1.postMessage({command:'stop'});
+    }
+	
+	function allInitialize()
+	{
+	   initialize();
+	   initialize1();
+	}
+	
+    document.addEventListener('DOMContentLoaded', allInitialize, false);
+
+  </script>
+  
+</body>
+</html>

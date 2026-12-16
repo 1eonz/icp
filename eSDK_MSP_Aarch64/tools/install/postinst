@@ -1,0 +1,102 @@
+#!/bin/sh
+CUR_PATH=/opt/MSP_SDK
+LOCAL_IP=""
+MDC_IP=""
+LOCAL_USER=""
+
+ 
+# 函数用于验证IP地址的合法性
+validate_ip() {
+    local ip_address=$1
+	if echo "$ip_address" | awk -F'.' '
+		NF==4 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ &&
+		$1>=0 && $1<=255 && $2>=0 && $2<=255 && $3>=0 && $3<=255 && $4>=0 && $4<=255 { exit 0 } { exit 1 }
+		'; then
+		return 0
+	else
+		return 1
+	fi
+}
+
+EnterLocalIp()
+{
+	read -p "Enter the local IP address: " localIp
+	if validate_ip "$localIp";then
+		read -p "Are you sure you entered the right local ip: $localIp.Y/N?" localIpFlag
+		if [ 'Y' = "$localIpFlag" ] || [ 'y' = "$localIpFlag" ];then
+			LOCAL_IP=$localIp
+		else
+			EnterLocalIp
+		fi
+	else
+		echo "$localIp is not a valid IP address"
+		EnterLocalIp
+	fi
+}
+
+EnterMDCIp()
+{
+	read -p "Enter the MDC IP address: " mdcIp
+	if validate_ip "$mdcIp";then
+		read -p "Are you sure you entered the right mdcip ip: $mdcIp.Y/N?" mdcIpFlag
+		if [ 'Y' = "$mdcIpFlag" ] || [ 'y' = "$mdcIpFlag" ];then
+			MDC_IP=$mdcIp
+		else
+			EnterMDCIp
+		fi
+	else
+		echo "$mdcIp is not a valid IP address"
+		EnterMDCIp
+	fi
+}
+
+EnterLocalUser()
+{
+
+	read -p "Enter the local User name: " userName
+	id $userName > /dev/null
+	if [ $? != "0" ];then
+		echo "Please enter a valid user name!"
+		EnterLocalUser
+	else
+		read -p "Are you sure you entered the right local User name : $userName.Y/N?" userNameFlag
+		if [ 'Y' = "$userNameFlag" ] || [ 'y' = "$userNameFlag" ];then
+			LOCAL_USER=$userName
+		else
+			EnterLocalUser
+		fi
+	fi
+}
+
+init()
+{
+	CURUSERNAME="$LOCAL_USER"
+	CURUSERGROUP=`groups |grep ${CURUSERNAME} |sed 's/ .*//g'`
+	chown -R ${CURUSERNAME}:${CURUSERGROUP} $CUR_PATH
+	sed -i "s/localIP=.*/localIP=$LOCAL_IP/g" "${CUR_PATH}"/MSP_Config.ini
+	chown -R ${CURUSERNAME}:${CURUSERGROUP} /etc/hosts*
+	"${CUR_PATH}"/modifyMdcIp.sh $MDC_IP "${CUR_PATH}" >> "${CUR_PATH}"/install.log 2>&1
+	chown -R ${CURUSERNAME}:${CURUSERGROUP} "${CUR_PATH}"/install.log
+	rm -f /lib/aarch64-linux-gnu/msp
+	ln -s "${CUR_PATH}"/lib /lib/aarch64-linux-gnu/msp
+	cp -rvf "${CUR_PATH}"/msp.desktop /home/${CURUSERNAME}/.local/share/applications
+	if [ -d "/home/${CURUSERNAME}/Desktop" ]; then
+		cp -rvf "${CUR_PATH}"/msp.desktop "/home/${CURUSERNAME}/Desktop"
+	fi
+	if [ -d "/home/${CURUSERNAME}/桌面" ]; then
+		cp -rvf "${CUR_PATH}"/msp.desktop "/home/${CURUSERNAME}/桌面"
+	fi
+	xdg-mime default msp.desktop x-scheme-handler/myapp
+	update-desktop-database
+}
+
+main()
+{
+	echo "Start initializing settings msp"
+	EnterLocalUser
+	EnterLocalIp
+	EnterMDCIp
+	init
+	echo "initializing success!"
+}
+main
