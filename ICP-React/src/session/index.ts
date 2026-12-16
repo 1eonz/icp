@@ -1,0 +1,321 @@
+/**
+ * 页面会话独立于 React 持有。所有回调、跨标签状态和媒体观测都在这里合并，
+ * UI 拿到的是低频不可变快照。每次调用预先登记，避免同步拒绝比页面更新来得更早。
+ */
+import type { ApiEntry, DemoProfile } from '@/contracts/mock';
+import {
+  fields,
+  initialState,
+  type Action,
+  type Fields,
+  type Runtime,
+  type RuntimeState,
+  type Source,
+  type Trace,
+  type Update,
+} from '@/contracts/runtime';
+import { appendLog, stringifyForDisplay, type LogEntry } from '@/diagnostics/safe-log';
+
+export interface Camera {
+  target: string;
+  name: string;
+}
+export type CallStatus = 'calling' | 'accepted' | 'connected' | 'stopping' | 'released' | 'failed';
+export interface Monitor {
+  id: string;
+  target: string;
+  container: string;
+  cid: string;
+  status: CallStatus;
+  scenario: Action['scenario'];
+  started: number;
+  connected?: number;
+  firstDraw?: number;
+  stopId?: string;
+  stopRequested?: boolean;
+}
+export interface Snapshot extends RuntimeState {
+  logs: LogEntry[];
+  cameras: Camera[];
+  total: number;
+  /** 刷新时列表仍可查看，但自动演示必须等这一轮查询真正结束。 */
+  queryStatus: 'idle' | 'loading' | 'complete' | 'failed';
+  calls: Monitor[];
+  error: string;
+  authBusy: boolean;
+}
+export const isActive = (call: Monitor) => call.status !== 'released' && call.status !== 'failed';
+
+/** 服务通过一次操作描述调用运行时，事件与回执各自保留原始到达次序。 */
+export class PageSession {
+  private snapshot: Snapshot;
+  private readonly runtime: Runtime;
+  private readonly listeners = new Set<() => void>();
+  private nextId = 0;
+  private sequence = 0;
+  private queryId = '';
+  private authTimer?: ReturnType<typeof setTimeout>;
+  private authId = '';
+  private disposed = false;
+  private started = false;
+  // 仅存未拿到通话号的释放意图，以操作号隔离同一容器的两代呼叫，绝不缓存认证或媒体载荷。
+  private readonly pendingStops = new Map<string, ApiEntry>();
+
+  constructor(profile: DemoProfile, source: Source, runtime: Runtime) {
+    this.runtime = runtime;
+    this.snapshot = {
+      ...initialState(profile, source),
+      logs: [],
+      cameras: [],
+      total: 0,
+      queryStatus: 'idle',
+      calls: [],
+      error: '',
+      authBusy: false,
+    };
+  }
+
+  /** 仅由页面启动函数调用。Hooks 的反复挂载不会再开一个端口。 */
+  start() {
+    if (this.started || this.disposed) return;
+    this.started = true;
+    this.runtime.start(this.receive);
+  }
+  /** 外部订阅者拿同一个不可变快照，避免 React 在没有实际更新时反复渲染。 */
+  getSnapshot = () => this.snapshot;
+  /** 返回的取消函数只移除这一位观察者，原 SDK 注册在整个页面存活期间保留。 */
+  subscribe = (listener: () => void) => {
+    if (this.disposed) return () => undefined;
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+  /** 批量替换本次变化的字段，关闭后丢弃迟到的回调。 */
+  private update(changes: Partial<Snapshot>) {
+    if (this.disposed) return;
+    this.snapshot = { ...this.snapshot, ...changes };
+    for (const listener of this.listeners) listener();
+  }
+
+  /** 先写入脱敏时间线，再按回调或持续事件分别推进业务，保留原到达顺序。 */
+  private receive = (message: Update) => {
+    if (this.disposed) return;
+    if (message.kind === 'state') {
+      const ended = this.snapshot.isLoggedIn && !message.state.isLoggedIn;
+      if (ended) {
+        this.queryId = '';
+        this.pendingStops.clear();
+      }
+      this.update({
+        ...message.state,
+        ...(ended ? { cameras: [], total: 0, calls: [], queryStatus: 'idle' as const } : {}),
+      });
+      return;
+    }
+    const { phase, method, id, data, eventName } = message;
+    const title = eventName ?? method;
+    const real = this.snapshot.source === 'original';
+    const content = stringifyForDisplay(data, real && phase !== 'error');
+    const logs = appendLog(this.snapshot.logs, { key: ++this.sequence, id, phase, title, content });
+    this.update({ logs });
+    if (phase === 'callback' || phase === 'error') {
+      // 过期请求仍可在时间线检查，不能覆盖最新的设备明细或把旧失败显示为当前错误。
+      const cameraQuery = method === 'query.queryCameras';
+      if (cameraQuery && id !== this.queryId) return;
+      if (this.authId === id) {
+        clearTimeout(this.authTimer);
+        this.update({ authBusy: false });
+      }
+      const reply = fields(data);
+      const bad =
+        phase === 'error' || (reply.rsp !== undefined && String(reply.rsp) !== '0') || Number(reply.httpStatus) >= 400;
+      if (bad) {
+        if (cameraQuery) this.update({ queryStatus: 'failed' });
+        this.pendingStops.delete(id);
+        const detail =
+          phase === 'error'
+            ? String(data)
+            : String(reply.rsp ?? reply.httpStatus) +
+              ' ' +
+              (!real && reply.desc ? String(reply.desc) : '调用失败，请检查参数与会话状态');
+        this.update({ error: method + ' · ' + detail });
+        this.mapCalls((call) => {
+          if (call.id === id && isActive(call) && call.connected === undefined) return { ...call, status: 'failed' };
+          if (call.stopId === id && isActive(call))
+            return {
+              ...call,
+              status: call.connected !== undefined ? 'connected' : 'accepted',
+              stopId: undefined,
+              stopRequested: false,
+            };
+          return call;
+        });
+        return;
+      }
+      if (cameraQuery) this.setCameras(reply);
+      if (method === 'video.monitorVideo')
+        this.mapCalls((call) => (call.id === id && call.status === 'calling' ? { ...call, status: 'accepted' } : call));
+    }
+    if (phase === 'event') this.applyEvent(message);
+  };
+
+  /** list 是本次真正返回的明细。_listTotal 是服务端总量，不能拿它生成不存在的设备。 */
+  private setCameras(reply: Fields) {
+    const cameras: Camera[] = [];
+    if (Array.isArray(reply.list)) {
+      for (const item of reply.list) {
+        const row = fields(item);
+        if (row.isdn == null || String(row.isdn) === '') continue;
+        cameras.push({ target: String(row.isdn), name: String(row.name || row.alias || '未命名设备') });
+      }
+    }
+    this.update({ cameras, total: Number(reply._listTotal) || cameras.length, queryStatus: 'complete' });
+  }
+
+  /** 只在有匹配通话发生变化时通知 UI，跳过其他标签、语音或已结束呼叫。 */
+  private mapCalls(transform: (call: Monitor) => Monitor) {
+    const calls = this.snapshot.calls.map(transform);
+    if (calls.some((c, i) => c !== this.snapshot.calls[i])) this.update({ calls });
+  }
+
+  /** 离线优先匹配请求代次，原 SDK 用 cid 或首次呼出时的目标号。已释放的旧呼叫不能复活。 */
+  private applyEvent(event: Trace) {
+    const value = fields(fields(event.data).value);
+    const cid = String(value.cid ?? '');
+    const target = String(value.callee ?? value.to ?? '');
+    const { id, eventName } = event;
+    const ended = eventName === 'OnCallRelease' || eventName === 'OnDialOutFailure';
+    if (!ended && !['OnCallConnect', 'OnDialOutProceeding', 'OnDialOutRinging'].includes(eventName ?? '')) return;
+    if (value.calltype && value.calltype !== 'monitor') return;
+    let ready: ApiEntry | undefined;
+    this.mapCalls((call) => {
+      if (!isActive(call)) return call;
+      const match =
+        this.snapshot.source === 'mock'
+          ? call.id === id || call.stopId === id
+          : call.cid
+            ? cid === call.cid
+            : call.target === target;
+      if (!match) return call;
+      if (ended) {
+        this.pendingStops.delete(call.id);
+        return { ...call, status: eventName === 'OnCallRelease' ? 'released' : 'failed' };
+      }
+      if (call.stopRequested && !call.stopId && cid) {
+        ready = this.pendingStops.get(call.id);
+        this.pendingStops.delete(call.id);
+      }
+      const connected = eventName === 'OnCallConnect' ? (call.connected ?? performance.now()) : call.connected;
+      const status = call.stopRequested ? 'stopping' : connected !== undefined ? 'connected' : 'accepted';
+      return { ...call, cid: cid || call.cid, connected, status };
+    });
+    // 先提交 cid 和状态，再允许原方法同步拒绝。相反的顺序会让拒绝结果被本次更新覆盖。
+    if (ready) this.invoke(ready, { cid });
+  }
+
+  /** 只有播放器完成首次可观察绘制后才更新首帧，不能用 OnCallConnect 或 ACK 代替。 */
+  noteFirstDraw = (id: string, time: number) => {
+    this.mapCalls((call) =>
+      call.id === id && call.status === 'connected' && call.firstDraw === undefined
+        ? { ...call, firstDraw: time }
+        : call,
+    );
+  };
+
+  /** 释放提早到达时记录意图，收到 cid 再向原接口发出一次真实释放，防止挂错通话。 */
+  stop(selected: Monitor, release: ApiEntry) {
+    // 连续点击可能带着上一轮渲染的旧对象，必须重新取当前状态才知道是否已经请求过释放。
+    const call = this.snapshot.calls.find((current) => current.id === selected.id);
+    if (this.disposed || !call || !isActive(call) || call.stopRequested) return;
+    if (call.cid) {
+      this.invoke(release, { cid: call.cid });
+      return;
+    }
+    this.pendingStops.set(call.id, release);
+    this.mapCalls((item) => (item.id === call.id ? { ...item, status: 'stopping', stopRequested: true } : item));
+  }
+
+  /** 调用参数只进入一次性请求，不把登录对象或完整原始事件保存在快照里。 */
+  invoke(entry: ApiEntry, input: Fields, scenario: Action['scenario'] = 'normal') {
+    if (this.disposed) return;
+    const method = entry.domain + '.' + entry.method;
+    const id = 'op-' + ++this.nextId;
+    this.update({ error: '' });
+    if (method === 'auth.unifiedLogin' || method === 'auth.unifiedLogout') {
+      if (this.snapshot.authBusy) return;
+      this.authId = id;
+      this.update({ authBusy: true });
+      this.authTimer = setTimeout(
+        () => this.update({ authBusy: false, error: '未收到认证回执，请确认主标签和 SDK 状态。未自动重试。' }),
+        65000,
+      );
+    }
+    if (method === 'query.queryCameras') {
+      this.queryId = id;
+      this.update({ queryStatus: 'loading' });
+    }
+    if (method === 'video.monitorVideo') {
+      const container = String(input.playerContainerID ?? '');
+      const conflict = this.snapshot.calls.some((c) => c.container === container && isActive(c));
+      // 同步拒绝时保留原窗口的画面，离线请求也要让用户看到 -2。
+      if (conflict) {
+        if (this.snapshot.source === 'mock') {
+          this.receive({ kind: 'trace', phase: 'callback', method, id, data: { rsp: '-2', desc: '该容器已在使用' } });
+        } else {
+          // 真机页的 UI 占用检查不能伪造 SDK 回执。此处没有向下层发出任何命令。
+          this.receive({
+            kind: 'trace',
+            phase: 'error',
+            method,
+            id,
+            data: '所选窗口正在使用，请先释放或选择空闲窗口。',
+          });
+        }
+        return;
+      }
+      const old = this.snapshot.calls.find((call) => call.container === container);
+      if (old) this.pendingStops.delete(old.id);
+      const call: Monitor = {
+        id,
+        container,
+        target: String(input.to ?? ''),
+        cid: '',
+        status: 'calling',
+        scenario,
+        started: performance.now(),
+      };
+      const calls = this.snapshot.calls.filter((item) => item.container !== container);
+      this.update({ calls: [...calls, call] });
+    }
+    if (method === 'video.release' && input.cid) {
+      this.mapCalls((call) =>
+        call.cid === String(input.cid) && isActive(call)
+          ? { ...call, stopId: id, stopRequested: true, status: 'stopping' }
+          : call,
+      );
+    }
+    try {
+      this.runtime.invoke({ entry, input, id, scenario });
+    } catch {
+      this.receive({
+        kind: 'trace',
+        phase: 'error',
+        method,
+        id,
+        data: '该调用在当前运行时不可用，请核对登录状态、方法和参数。',
+      });
+    }
+  }
+  clear = () => this.update({ logs: [], error: '' });
+  dismiss = () => this.update({ error: '' });
+  /** 反复关闭无副作用。页面离开只释放本页资源，不向其他标签广播登出。 */
+  close() {
+    if (this.disposed) return;
+    this.disposed = true;
+    clearTimeout(this.authTimer);
+    this.pendingStops.clear();
+    this.listeners.clear();
+    this.runtime.close();
+  }
+}

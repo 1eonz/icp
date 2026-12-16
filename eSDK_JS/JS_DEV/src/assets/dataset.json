@@ -1,0 +1,41 @@
+{
+    "models": {
+        "launch": {
+            "interfaces": {
+                "unifiedlogin": {
+                    "header": "UnifiedLogin(string userName, string password, Dictionary<string, string> settings, callback:Function)",
+                    "params": {
+                        "username": "t001",
+                        "password": "****",
+                        "settings": {
+                        }
+                    }
+                },
+                "unifiedlogout": {
+                    "header": "UnifiedLogout(callback:Function)",
+                    "params": {
+                    }
+                }
+            }
+        },
+        "phone": {
+            "interfaces": {
+                "phonedial": {
+                    "header": "PhoneDial(calleeNumber:String,isVideo:bool,videoParam:VideoParam,callback:Function)",
+                    "params": {
+                        "calleeNumber": "7855",
+                        "isVideo": true,
+                        "videoParam": {
+                        }
+                    }
+                },
+                "phonerelease": {
+                    "header": "PhoneRelease( info:String, callback:Function)",
+                    "params": {
+                        "info": "nothing"
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,127 @@
+/* 首页只承载入口选择。右侧校准图与实际测试源对应，窄屏优先保留入口与使用说明。 */
+.page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 0 42px;
+  color: #183649;
+  header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 25px 0;
+    border-bottom: 1px solid #d7e2e2;
+    font-size: 19px;
+    span {
+      margin-left: auto;
+      color: #46736a;
+      font-size: 13px;
+    }
+  }
+  footer {
+    padding: 28px 0;
+    color: #526970;
+    font-size: 13px;
+  }
+  p {
+    margin: 0;
+    line-height: 1.9;
+    color: #536b76;
+  }
+  a {
+    text-decoration: none;
+  }
+}
+.hero {
+  display: grid;
+  grid-template-columns: 1fr 46%;
+  align-items: center;
+  gap: 7%;
+  padding: 64px 0 52px;
+  h1 {
+    font-size: clamp(34px, 4vw, 54px);
+    margin: 0 0 18px;
+    letter-spacing: -0.04em;
+  }
+  p {
+    font-size: 16px;
+    max-width: 430px;
+  }
+}
+.chart {
+  width: 100%;
+  border-radius: 10px;
+  box-shadow: 0 12px 24px #1439441c;
+}
+.start {
+  display: inline-flex;
+  align-items: center;
+  gap: 20px;
+  background: #0b7166;
+  color: white;
+  margin-top: 30px;
+  padding: 13px 22px;
+  border-radius: 7px;
+  font-weight: 600;
+  &:hover {
+    background: #09594f;
+  }
+}
+.entries {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 18px;
+  a {
+    padding: 26px;
+    background: white;
+    border: 1px solid #d5e0e3;
+    border-radius: 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    &:hover {
+      border-color: #368675;
+    }
+    > span {
+      display: flex;
+      gap: 10px;
+      color: #0b7166;
+      font-weight: 600;
+      align-items: center;
+      margin-top: auto;
+      padding-top: 14px;
+    }
+  }
+  h2 {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    font-size: 19px;
+    color: #163747;
+    margin: 0;
+  }
+}
+@media (max-width: 760px) {
+  .page {
+    padding: 0 18px;
+  }
+  .hero {
+    grid-template-columns: 1fr;
+    gap: 22px;
+    padding: 28px 0;
+  }
+  .hero p {
+    font-size: 14px;
+  }
+  .chart {
+    max-height: 210px;
+    background: #122832;
+  }
+  .entries {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .entries a {
+    padding: 18px;
+    gap: 7px;
+  }
+}

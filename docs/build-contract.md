@@ -1,0 +1,130 @@
+# ICP 构建与交付规范
+
+2026-12-16 · 配套[工程架构决策](architecture.md) · 下列命令、清单与输出目录为规划，尚未创建
+
+**默认构建只生成独立 React Demo。** 原 SDK、原 Demo 和业务接入文件按入口整套保留。源码恢复、样本复用、重新编译与正式交付分别记录结果。下文路径以 `eSDK_JS/` 为根。
+
+## 一、先分清构建输入
+
+本次可核对的基线为 `ICP-D` 分支备份，记录的提交为 `3196ed7d3a7c9513cdca04694dcd906c58c39f7e`。还原树包含 1,392 个文件和 123 个空目录。备份未包含 `JS_DEV/JS_DEV.zip` 和 Git 历史，无法据此证明线上归档的目录层级、文件内容或压缩参数。
+
+| 清单标识（拟定） | 现有样本入口 | 当前判断 | 用法 |
+| --- | --- | --- | --- |
+| `sdk-multi` | [JS_DEV/Multi-Window/html/](../eSDK_JS/JS_DEV/Multi-Window/html/index.html) | 页端 SDK `026.100.090`，含独立的 `ump/` 子目录 | 新多窗口 Demo 首选对照组，子目录按另一清单管理 |
+| `ump-standalone` | [JS_DEV/ump/](../eSDK_JS/JS_DEV/ump/index.html) | 页端 SDK `026.100.090`，和多窗口页存在内容差异 | 新 UMP Demo 首选对照组 |
+| `ump-nested` | [JS_DEV/Multi-Window/html/ump/](../eSDK_JS/JS_DEV/Multi-Window/html/ump/index.html) | 页端 SDK `026.100.070`，Worker、播放器等也有差异 | 保留原嵌入路径和配套文件，单独回归 |
+| `sdk-single` | [JS_DEV/src/](../eSDK_JS/JS_DEV/src/index.html) | 引用的 SDK、AMR、播放器和媒体 Worker 等配套文件不齐 | 保留原页面和 `video.html`，待找齐配套包后独立验证 |
+| `ump-template` | [JS_UMP_SDK/ump-demo/html/](../eSDK_JS/JS_UMP_SDK/ump-demo/html/index.html) | UMP 模板及资源，还缺装配后的运行依赖 | 后续验证源文件装配使用，不能直接充当交付包 |
+
+### 抽样指纹
+
+下表为本机文件 SHA-256 的前 12 位，路径相对各入口下的 `js/`。前缀只供人工识别。实际校验覆盖清单中全部文件，使用完整 64 位十六进制摘要。
+
+| 文件 | sdk-multi | ump-standalone | ump-nested |
+| --- | --- | --- | --- |
+| `huaweiSDK/ICPSDK_ALL.js` | `6f8cada74af2` | `abddde092b78` | `cd0c940c4a61` |
+| `huaweiSDK/worker.js` | `e5a60dea8e54` | `e5a60dea8e54` | `1c152422c6d8` |
+| `msp-plugin.js` | `b792168345c3` | `b792168345c3` | `5fd595400848` |
+| `worker/rtp.handle.worker.js` | `03016dba42af` | `03016dba42af` | `c54230906b86` |
+| `worker/video.play.worker.js` | `e031ddeb72eb` | `b1f2c5448b2e` | `fa8e3e985c81` |
+| `worker/webcodecs.js` | `59214c86bdf3` | `10a55d46ca37` | `10a55d46ca37` |
+| `worker/wasm/sdk.wasm` | `fbbbb9ed0e3b` | `fbbbb9ed0e3b` | `9ce653fe1619` |
+| `huaweiSDK/UMP_JS_SDK.js` | 无 | `3b0ef6add4e6` | `3eb814fafbd4` |
+
+例如两份 `.090` 的共享线程相同，但页端 SDK、解码线程与 WebCodecs 封装均不同。`JS_SDK/Interface_ICPSDK_ALL.js` 的摘要前缀又是 `d2933f818492`。不能以版本号一致或文件更新日期较新为由互相覆盖。
+
+**来源管理**采用每个入口一份清单，至少记录来源标识、实际入口、原相对路径、输出路径、文件大小、完整 SHA-256、脚本类型、加载先后、适用模式与是否交付。区分“原包完整清单”和“新 Demo 所需运行文件子集”。摘要从确认过的输入生成并独立保管，校验时禁止拿待测输出更新期望值。
+
+[现有 .gitignore](../eSDK_JS/.gitignore) 忽略了多份运行副本。实施时为这些文件准备带完整摘要的受控离线输入，登记可重取的版本和位置。干净检出时缺哪套就明确报告哪套。禁止静默换用 `NoPlugin/install` 或其他入口的同名文件。
+
+## 二、输出目录和不可变规则
+
+```text
+dist/
+├─ demo-react/                       可独立部署的新调试站点
+│  ├─ index.html                      入口选择
+│  ├─ ui/                             仅新页面的 JS、CSS 等，可使用内容 hash
+│  ├─ assets/audio/                   新调试站点的提示音，保持原相对层级
+│  ├─ sdk/multi/
+│  │  ├─ index.html                   React 多窗口调试页
+│  │  └─ js/                          sdk-multi 运行子集，原名原内容
+│  └─ ump/standalone/
+│     ├─ index.html                   React UMP 调试页
+│     ├─ css/                         对应 UMP 样式
+│     └─ js/                          ump-standalone 运行子集，原名原内容
+├─ legacy/                            隔离装配区，按确认的真实包根目录复原
+├─ experiments/                       获准后的独立媒体实验，禁止混入交付
+└─ reports/                           文件差异、测试、版本与性能记录
+```
+
+- `demo-react/` 作为一个站点部署。按实施阶段开放入口。只构建 React 代码与新资源，旧运行文件由清单逐字节复制，不经过 Vite 转译、依赖预构建、压缩、换行转换或文件名改写。开发服务器也按清单直接提供原字节。
+- `legacy/` 只作为本地暂存目录，绝不加进压缩包路径。保留旧交付物原本的文件名、大小写、层级、空目录要求、入口、脚本类型、顺序、样式和相对引用。旧 Demo 的 `index.html`、`mock-monitor.html`、`stress.html`、`ump/` 等保持原位，具体交付集合以真实样本为准。
+- 原脚本出现的 `JS_DEV.zip` 作为待核对归档名。未取得实际包之前不推断 ZIP 顶层是否含 `JS_DEV/`、是否包含单窗口或嵌套 UMP。若上级校验整包哈希，直接保留原归档。重新压缩即使文件相同也可能改变 ZIP 字节。
+- 新页面、React 运行库、诊断入口、报告、开发用 source map、测试数据、临时 ZIP、编译工具、日志及本机配置不追加到旧包。按允许清单组装，避免递归打包整个 `JS_DEV/`。若原包自带某个同名文件，以核准清单为准。
+- 任何构建只操作本次专属输出区，失败时保留上一份可用结果。Vite 清空范围限定在自身临时输出目录。禁止修改 `JS_DEV/`、原样本及备份。各组合全量校验通过后再整体切换，固定文件名采用一致的缓存更新策略，防止页面与旧 Worker 混载。
+
+## 三、资源解析与加载
+
+### 运行文件的相对关系
+
+| 相对于当前页面或模块的位置 | 加载要求 |
+| --- | --- |
+| `./js/huaweiSDK/ICPSDK_ALL.js` | 经典脚本，保留原全局对象、构造函数和方法 |
+| `./js/huaweiSDK/worker.js` | 多窗口页面用[经典 SharedWorker](../eSDK_JS/JS_DEV/Multi-Window/html/js/huaweiSDK/ICPSDK_ALL.js#L740)创建。保持文档相对 URL 稳定 |
+| `./js/msp-plugin.js`、`./js/amrnb.min.js` | 播放器是 ES 模块，AMR 按原入口加载。UMP 从自身脚本目录[动态导入 ../msp-plugin.js](../eSDK_JS/JS_DEV/ump/js/huaweiSDK/UMP_JS_SDK.js#L1084) |
+| `./js/worker/rtp.handle.worker.js`、`./js/worker/video.play.worker.js` | 前者为经典 Worker，后者为模块 Worker。[创建位置](../eSDK_JS/JS_DEV/Multi-Window/html/js/huaweiSDK/ICPSDK_ALL.js#L5324)按文档地址解析 |
+| `js/worker/constants.js`、`js/worker/webcodecs.js`、`js/worker/wasm/{sdk.js,sdk.wasm}` | 保持配套文件及模块相对路径。解码 Worker 从所在目录导入模块，胶水脚本以自身 URL 定位 `sdk.wasm` |
+| `js/worker/multi_thread_wasm/{sdk.js,sdk.wasm}` | 原样保留已有多线程资源与随附说明。是否启用按原逻辑或独立实验确定，不能自动替换单线程路径 |
+| `../../assets/audio/` | [赋给 audioElement.src 的路径](../eSDK_JS/JS_DEV/Multi-Window/html/js/huaweiSDK/ICPSDK_ALL.js#L6466)按文档基准 URL 解析。验证 `cn/`、`en/`、`In.wav`、`ringback.wav` 与 `note.wav` |
+
+新站点特意将两个页面放在根目录下两级。例如 `/icp-demo/sdk/multi/index.html` 访问 `./js/huaweiSDK/worker.js` 时应落到 `/icp-demo/sdk/multi/js/huaweiSDK/worker.js`，访问 `../../assets/audio/In.wav` 应落到 `/icp-demo/assets/audio/In.wav`。页内用 hash 或标签切换，不设置改变解析基准的 `<base>`。现有独立 UMP 样本中未见同级音频目录，新站点拟用多窗口提示音作为额外站点资源，需先核对 UMP 语言、路径和播放效果，不能回写旧包。
+
+### 分入口装配
+
+1. **多窗口 SDK。** 以[原 HTML](../eSDK_JS/JS_DEV/Multi-Window/html/index.html#L317)为加载顺序依据。核对 jQuery、语言配置、AMR、`yuv-render/msp-yuv-player.umd.js`、`yuv-render/demo.js` 和 SDK 的依赖。原模块提供 `MspPlayer`、`VideoCapture`、`loadWasm`，按原路径检查 `MSP_GLOBAL_WASM_INSTANCE` 就绪，不能只凭脚本标签顺序判断异步模块已完成。
+2. **原 Demo 的隐式依赖。** 当启用 `isDemo` 或 `isOpenEventHandle` 时，逐项核对 `registerEvent`、`Config.i18n`、`#log-area`、`#logined-user`、`yuv-player-00…`、`CREATE_PLAYER_DEMO` 等。新页只启用可配套的选项，缺失依赖明确提示，避免同时运行两套页面启动逻辑。旧页面的模板、数据集、参数、事件和检查脚本保持原样。
+3. **独立 UMP。** 按[独立 UMP 页](../eSDK_JS/JS_DEV/ump/index.html#L1059)保留样式与经典脚本相对次序，涉及 `css/ump-demo.css`、`js/huaweiSDK/UMP_JS_SDK.css`、`ICPSDK_ALL.js`、`yuv-player.js`、`UMP_JS_SDK.js`、`jquery.min.js`、`sha256.min.js`、`lang.js`、`i18n-handler.js`。准备 `#ump-demo-version`、`#langSelect` 和业务容器。保留 `pendingLoginData` 时序、`UMPSDK`、`ICPUISDK` 及 `ump.metting` 原拼写。
+4. **DOM 和样式。** SDK/UMP 所需静态节点可放在 React 根节点外，播放区只让 React 管外层稳定空容器。SDK 创建的子节点和弹层由其自行管理。验证全屏、焦点、语言切换、遮挡及销毁后重新进入，禁止全局样式覆盖旧组件。
+5. **静态服务。** 同时验证站点根路径与带子路径部署。缺失脚本返回明确的 HTTP 错误，不能回退成首页 HTML。检查 JS 模块 MIME、`application/wasm`、同源 Worker、HTTPS 或可信本地上下文、权限拒绝及设备不可用。多线程实验单独验证 `crossOriginIsolated`、COOP/COEP 与上级嵌入影响，不改现有站点全局响应头。
+
+## 四、命令与构建流程
+
+下表是实施阶段要提供的命令契约。当前仓库还没有这些根命令。日常开发、测试和构建默认不接入实际服务器或 MSP，不下载发布配置，不上传产物。
+
+| 拟定命令 | 范围 | 验收结果 |
+| --- | --- | --- |
+| `npm run dev` | 启动 Vite 多页 Demo，默认模拟调试，真实环境单独选择 | 不修改旧目录。新页面重载后可重新进入 |
+| `npm run check` | 新代码类型、ESLint、格式检查及 Vitest | 失败返回非零状态，不自动改文件 |
+| `npm run verify:runtime` | 逐入口核对原样本清单、路径、字节与类型 | 列明可用、缺失、差异和未核验项。所选入口材料不齐时失败 |
+| `npm run build` | 默认等同 `npm run build:demo`，只构建已选的新页面，复制对应原运行文件并复核 | 生成 `dist/demo-react/`，不产生旧包 |
+| `npm run test:e2e` | 对静态构建结果做路径、页面、模拟事件和多标签测试 | 生成独立测试报告。真实设备和 MSP 另列结果 |
+| `npm run stage:legacy` | 仅根据已确认的交付清单，在隔离目录还原原包结构 | 缺正式样本或来源不全时明确失败，禁止以调试样本代替 |
+| `npm run verify:legacy` | 与已确认的独立基线比较文件清单、摘要、加载关系和契约用例 | 输出逐项差异，未经允许的差异阻止进入交付 |
+| `npm run test:media` | 运行固定输入的模拟监控对照，记录环境、路数和采样时长 | 按入口、版本和实验条件分别输出统计，缺少实测项保留为空 |
+
+首期复用现成运行文件。以后需要从源码重建时，分别提供 SDK 页端、共享线程、UMP、播放器与 WASM 的独立构建目标。每个目标明确输入及顺序、工具链版本、编译参数、产物路径和验证样例，单独输出后再装配。单窗口 `ICPSDK.js` 的组合与多窗口 `JSSDK_interface`、`ICPSDK_Worker.js` 和 `ICPSDK_UMP.js` 的组合分开验证。不得用通配符将临时产物再次拼入源码。
+
+[build.bat](../eSDK_JS/JS_SDK/build.bat#L38) 含删除、打包和上传，[build_ump.bat](../eSDK_JS/JS_SDK/build_ump.bat) 会重新装配已有 Demo 目录。两份 Shell 脚本也存在拼接和复制差异。禁止把这些发布脚本挂到 `install`、`dev`、`check` 或 `build`。播放器临时构建环境与 WASM 外部依赖需要单独复原，包含 Emscripten、FFmpeg 等的版本、编译参数和许可核对。首期不重新编译。
+
+## 五、验收与回退
+
+### 根据变更范围选择验收
+
+| 变更类型 | 必须满足 | 失败怎么处理 |
+| --- | --- | --- |
+| 新 React Demo | 原文件全量摘要不变，新站点运行子集与来源逐字节相同。入口可用，旧上级无须改动 | 撤下新站点，原 Demo 继续使用 |
+| 旧包原样交付 | 真实样本已确认。文件名、路径、加载顺序、内容、归档结构及上级要求全部满足 | 保留原包，不用推断出的包上线 |
+| 获准的 SDK 或媒体内部更新 | 明确允许改变内容的文件与原因。其余摘要相同，对外协议、行为、路径、错误和回调仍需回归 | 回退整套匹配的页面、SDK、Worker、播放器和 WASM，避免混用 |
+| 性能实验 | 固定输入与设备，单变量比较，功能和稳定性通过，在目标指标上能复测收益 | 保留基线和实验报告，不进入旧交付清单 |
+
+### 最小回归清单
+
+- **上级接入。** 用原 HTML 及脱敏后的上级最小示例加载全局对象。逐项对照构造方式、`window.cloudICP`、方法参数、同步返回、回调次数与时机、事件路由、DOM 容器、样式和 UMP 历史名称。上级不导入 React。
+- **服务器与 MSP 双向数据。** 对照原 HTTP 方法、URL、请求头、字段类型与省略规则、WebSocket 命令、二进制格式、顺序、超时、重试、失败码和返回事件。保留 `type`、`operateId`、`tabPageId`、`value`、`funcId` 的含义与对应关系。动态 ID 按映射校验，不能删掉字段后只比较剩余内容。
+- **四种模式。** 单窗口按 `window`、`wssflow`、`explore_one`，多窗口按 `window`、`wssflow`、`explore_more` 分别验证。独立 UMP 优先核对原页面提供的 `wssflow` 和 `explore_more`。每种模式记录可用环境、已测路径和未覆盖项，不向其他入口推定支持范围。
+- **多标签。** 验证主页面登录、次页面继承、非主页面操作限制、目标事件分发、关闭主页面后的移交、重进与最后一个窗口退出。确认一个组件取消订阅不会导致另一个组件失去事件。
+- **监控。** 成功、同步拒绝、重复目标、重复容器、断流、重连、切换、未出首帧即关闭、释放后重开、双路互不干扰。至少能区分回执、接通、媒体和绘制，无法直接观察的阶段保留未知。
+- **日志与诊断。** 新 Demo 的日志按条数和总大小双重限制，高频媒体只留摘要。账号、设备标识、地址和鉴权数据在展示与导出前按字段处理。原运行时可能自行写控制台，导出不得收集未审核的原始控制台、媒体、配置或网络记录。
+- **升级与回退。** 模拟老标签未关闭、浏览器缓存命中和新旧版本并存。验证新页面使用同一套文件，记录仍在运行的 SharedWorker 何时退出。回退时按原会话生命周期结束并重新打开相关页面，不能只替换某一个 `worker.js`。
+
+每份报告附样本标识、完整文件摘要、工具和浏览器版本、操作与预期、实际记录、差异及未测原因。静态检查、模拟复现、浏览器测试、真机联调与正式包验证分栏记录。媒体指标和采样方法见[视频与内存优化顺序](architecture.md#五视频与内存优化顺序)。

@@ -1,0 +1,437 @@
+/* nav */
+.bd-navbar {
+    z-index: 10;
+    position: fixed;
+    top: 0;
+    width: 100%;
+    min-height: 4rem;
+    /* background-color: #439eaa; */
+    box-shadow: 0 0.5rem 1rem rgba(0,0,0,.05), inset 0 -1px 0 rgba(0,0,0,.1);
+}
+
+.checkmsp-dialog {
+	display: none;
+	position: fixed;
+	top: 0;
+	left: 0;
+	width: 100%;
+	height: 100%;
+	overflow: auto;
+	background-color: rgba(0, 0, 0, 0.4);
+}
+
+.checkmsp-content {
+	width: 800px;
+	height: 300px;
+	margin: 100px auto;
+	background-color: #fefefe;
+	border-radius: 10px;
+	box-shadow: 0 0 5px 5px darkgray;
+}
+
+.checkmsp-aclose {
+	width: 800px;
+	height: 60px;
+	text-align: center;
+}
+.checkmsp-aclose span {
+	line-height: 70px;
+	font-size: 26px;
+	font-weight: 700;
+}
+.checkmsp-contain {
+	width: 800px;
+	height: 300px;
+	font-size: 20px;
+	margin-top: 10px;
+	text-align: center;
+}
+
+.checkmsp-close {
+	color: #aaa;
+	float: right;
+	margin-right: 15px;
+	font-size: 40px;
+	font-weight: bold;
+	text-decoration: none;
+}
+
+#open-msp {
+	display: block;
+	margin: 20px auto;
+	padding: 10px 20px;
+	font-size: 16px;
+	background-color: #007bff;
+	color: #fff;
+	border: none;
+	border-radius: 4px;
+	cursor: pointer;
+}
+
+#open-msp:hover {
+	background-color: #0056b3;
+}
+
+#open-msp-result-message {
+	text-align: center-left;
+    color: #666;
+}
+
+/*left side bar*/
+#left-sider {
+    order: 0;
+    border-right: 1px solid rgba(0, 0, 0, .1)
+}
+
+.bd-search {
+    position: relative;
+    padding: 1rem 15px;
+    margin-right: -15px;
+    margin-left: -15px;
+    border-bottom: 1px solid rgba(0,0,0,.05);
+    margin-bottom: 10px;
+}
+
+.group-title {
+    color: rgba(0,0,0, 0.85);
+    display: block;
+    padding: .25rem 0rem;
+    font-weight: bold;
+}
+
+#doc-list {
+    max-height: calc(100vh - 9rem);
+    overflow-y: auto;
+}
+#doc-list uL {
+    padding: 0;
+    overflow-wrap: break-word;
+}
+
+#left-sider a{
+    text-decoration: none;
+    background-color: transparent;
+    display: block;
+    padding: .25rem 1.5rem;
+    font-size: 90%;
+    color: rgba(0,0,0,.65);
+}
+
+#left-sider a:hover {
+    color: rgba(0,0,0);
+}
+
+/*right side bar*/
+
+#right-sider {
+    position: sticky;
+    top: 4rem;
+    height: calc(100vh - 4rem);
+    overflow-y: auto;
+    order: 2;
+    padding-top: 1rem;
+    padding-bottom: 1.5rem;
+    font-size: .875rem;
+}
+
+.description {
+    border-left: 1px solid #eee;
+}
+
+.col-md-2 {
+    flex: 0 0 26.666667%;
+    max-width: 26%;
+}
+
+/*body*/
+body {
+    padding-top: 4rem;
+}
+
+.interface-title {
+    font-weight: bold;
+    margin-bottom: 2.5rem;
+}
+
+#inner-body {
+    order: 1;
+}
+
+main {
+    display: block;
+}
+
+.input-header {
+    height: 3rem;
+    padding: 0.35rem 1.25rem;
+    vertical-align: auto;
+}
+
+#login-click-btn:hover {
+    background-color: #00BCD4;
+    color: white;
+}
+
+.card-header {
+    font-weight: 600;
+}
+.editor {
+    height: 100%;
+    width: 100%;
+    font-size: 13px;
+    font-family: "dejavu sans mono", "droid sans mono", consolas, monaco, "lucida console", "courier new", courier, monospace, sans-serif;
+    line-height: 1.2;
+    background-color: #fff;
+    position: relative;
+    font: 12px/normal 'Monaco', 'Menlo', 'Ubuntu Mono', 'Consolas', 'source-code-pro', monospace;
+    direction: ltr;
+    text-align: left;
+    -webkit-tap-highlight-color: rgba(0, 0, 0, 0);
+    min-height: 11rem;
+    display: block;
+    color: #1a1a1a;
+}
+
+#login-input-block{
+    padding: 1rem;
+}
+
+#change-password-block{
+    padding: 1rem;
+}
+
+#normal-input-block{
+    margin-top: 2rem;
+}
+
+#response-card {
+    margin-top: 5%;
+}
+
+#event-card-list {
+    margin-top: 5%
+}
+
+.event-header:hover {
+    background-color: #439eaa;
+    color: #eee;
+}
+
+.clickable-div {
+    float: right;
+    display: block;
+    width: 100px;
+    height: 35px;
+    padding: auto;
+    border-radius: 5px;
+    text-align: center;
+    padding-top: 3.5px;
+    margin-left: 10px;
+}
+
+.clickable-div:hover {
+    color: white;
+    background-color: #00BCD4;
+}
+
+.col-xl-8 {
+    max-width: 56.666667%;
+}
+
+#log {
+    margin-top: 0%;
+    height: 90%;
+}
+
+/* .event-card-body {
+    display: none;
+} */
+
+textarea {
+    resize: none;
+}
+
+#reset-log {
+    background-color: Transparent;
+    background-repeat:no-repeat;
+    border: none;
+    cursor:pointer;
+    /* overflow: hidden; */
+    padding-top: 1px;
+    align-items: center; 
+    border-radius: 5px;
+    outline:none;
+}
+
+#reset-log:hover {
+    color: white;
+    background-color: #00BCD4;
+}
+
+#log-span {
+    white-space: unset;
+    display: block;
+    width: 60px;
+    padding-top: 16em
+}
+
+/* #log-resetlable {
+
+} */
+
+#logined-user {
+    color: #fff;
+    border-color: #fff;
+    opacity: unset;
+    width: max-content;
+}
+
+#silenc-mode-btn {
+    color: #fff;
+    border-color: #fff;
+    opacity: unset;
+    width: max-content;
+}
+
+#sdk-server-ip-btn {
+    color: #fff;
+    border-color: #fff;
+    opacity: unset;
+    width: max-content;
+}
+
+#check-msp-btn {
+    color: #fff;
+    border-color: #fff;
+    opacity: unset;
+    width: max-content;
+}
+
+ #lang-select-group{
+     width: 8%;
+     margin-left: 0;
+}
+
+#right-menu {
+    width: 95%;
+    display: inline-flex;
+    height: 40px;
+}
+
+#logined-user-block {
+    margin-right: 0;
+    margin-left: auto;
+}
+
+#silenc-mode-block {
+    margin-left: 0.3%;
+}
+
+#sdk-server-ip-block {
+    margin-left: 0.3%;
+}
+
+#check-msp-plugin-block {
+    margin-left: 0.3%;
+}
+
+#silenc-mode-btn:hover {
+    background-color: #00BCD4;
+}
+
+.video-box {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+}
+
+/* ===== 首行显示栏：当前时间（位于“消息太多？点击我！”与 Lang 之间，字体/白色边框/高度与“用户尚未登录”按钮一致） ===== */
+#current-time-block {
+    margin-left: 0;
+}
+
+#current-time-btn {
+    color: #fff;
+    border-color: #fff;
+    opacity: unset;
+    width: max-content;
+}
+
+/* ===== 视频悬浮播放窗口：可拖动标题栏/画面移动，右下角可缩放 ===== */
+.fw-window {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 740px;
+    height: 506px;
+    min-width: 320px;
+    min-height: 206px;
+    z-index: 1000;
+    background: #1e1e1e;
+    border: 1px solid #444;
+    border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    overflow: hidden;
+    visibility: hidden;
+    resize: both;
+    display: flex;
+    flex-direction: column;
+}
+
+.fw-window::-webkit-resizer {
+    background: #555;
+}
+
+.fw-window.fw-active {
+    visibility: visible;
+}
+
+.fw-header {
+    flex: 0 0 26px;
+    height: 26px;
+    line-height: 26px;
+    padding: 0 6px 0 10px;
+    background: #333;
+    color: #ddd;
+    font-size: 12px;
+    cursor: move;
+    user-select: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.fw-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.fw-close {
+    flex: 0 0 auto;
+    margin-left: 8px;
+    padding: 0 6px;
+    height: 20px;
+    line-height: 20px;
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+    color: #ddd;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.fw-close:hover {
+    background: #c0392b;
+    color: #fff;
+}
+
+.fw-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    position: relative;
+    line-height: 0;
+    cursor: move;
+}

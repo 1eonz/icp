@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>免插件模式 本地Mock复现台（5路1080P监控卡顿/启动时延分析）</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #17191d; color: #d8dce2; font: 14px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; padding: 12px; }
+  h1 { font-size: 18px; margin-bottom: 8px; color: #7ab7ff; }
+  .note { color: #8a919c; font-size: 12px; margin-bottom: 10px; }
+  .note b { color: #e8b64c; }
+  .panel { background: #22252b; border: 1px solid #33363d; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+  .controls { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+  .controls label { color: #9aa3ad; font-size: 13px; }
+  select, button { background: #2c3038; color: #e8ecf1; border: 1px solid #454a54; border-radius: 5px; padding: 5px 10px; font-size: 13px; cursor: pointer; }
+  select:disabled { opacity: .5; }
+  button.primary { background: #1d5fa8; border-color: #2a79c9; }
+  button.danger { background: #a83a3a; border-color: #c95a5a; }
+  button:disabled { opacity: .45; cursor: default; }
+  #progressWrap { flex: 1; min-width: 180px; display: none; }
+  #progressBar { height: 10px; background: #2c3038; border-radius: 5px; overflow: hidden; }
+  #progressFill { height: 100%; width: 0%; background: #3fa96b; transition: width .2s; }
+  #progressText { font-size: 12px; color: #9aa3ad; margin-top: 2px; }
+  .summary { display: flex; gap: 24px; flex-wrap: wrap; font-size: 13px; color: #b7c0cb; }
+  .summary b { color: #7ab7ff; font-size: 16px; }
+  .summary .warn b { color: #e8b64c; }
+  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px; margin-bottom: 10px; }
+  .card { background: #22252b; border: 1px solid #33363d; border-radius: 8px; overflow: hidden; position: relative; }
+  .card canvas { display: block; width: 100%; background: #000; aspect-ratio: 16/9; }
+  .card .overlay { position: absolute; top: 6px; left: 8px; font: 12px/1.5 Consolas, monospace; color: #fff; text-shadow: 0 0 4px #000, 0 0 2px #000; pointer-events: none; white-space: pre; }
+  .card .badge { position: absolute; top: 6px; right: 8px; font: 11px Consolas, monospace; padding: 1px 7px; border-radius: 4px; background: rgba(0,0,0,.55); }
+  .badge.ok { color: #7ee29a; } .badge.bad { color: #ff8a8a; } .badge.wait { color: #e8b64c; }
+  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 2px 8px; padding: 6px 8px; font: 11.5px/1.6 Consolas, monospace; color: #9aa3ad; background: #1b1e23; }
+  .metrics b { color: #d8dce2; font-weight: 600; }
+  .metrics b.hot { color: #ff8a8a; } .metrics b.warm { color: #e8b64c; }
+  #logPanel { background: #14161a; border: 1px solid #33363d; border-radius: 8px; }
+  #logHead { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; border-bottom: 1px solid #33363d; font-size: 12px; color: #8a919c; }
+  #logHead label { cursor: pointer; user-select: none; }
+  #log { height: 180px; overflow-y: auto; padding: 6px 10px; font: 11.5px/1.55 Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
+  #log .i { color: #8fb8e0; } #log .w { color: #e8b64c; } #log .e { color: #ff8a8a; } #log .s { color: #7ee29a; } #log .m { color: #9aa3ad; }
+</style>
+</head>
+<body>
+<h1>免插件模式 本地Mock复现台 —— 5路1080P监控卡顿 / ARM会议卡顿 / 启动时延</h1>
+<div class="note">
+  复现链路为<b>真实生产代码</b>（rtp.handle.worker 队列/追赶排水 + video.play.worker wasm/webcodecs 解码），仅"网络对端"为Mock（壳worker内伪造WebSocket注入RTP）。
+  判读：<b>backlog(帧)持续增长=积压型卡顿</b>；<b>decFps&lt;fedFps且backlog增长=解码吞吐不足</b>（Bug1/2特征）；降路数变流畅即吞吐实锤。
+  worker 内部日志（Efficiency_Statistics/cache frame）请开 DevTools → Console 右上角下拉选择各 worker 查看。
+  <b>x86 本机复现 ARM 卡顿技巧</b>：DevTools → Performance → ⚙ → CPU 降速选 4x/6x 后再启动，可把 x86 算力压到 ARM 水平。
+  请通过 <b>http://localhost:端口</b> 访问（WebCodecs 需安全上下文）。
+</div>
+
+<div class="panel controls">
+  <label>路数
+    <select id="selStreams">
+      <option>1</option><option>2</option><option>3</option>
+      <option selected>5</option><option>8</option><option>10</option><option>12</option>
+    </select>
+  </label>
+  <label>解码模式
+    <select id="selMode">
+      <option value="auto" selected>auto 自动探测（修复后生产默认）</option>
+      <option value="wasm">wasm 软解（修复前生产默认）</option>
+      <option value="webcodecs">webcodecs 硬解（强制）</option>
+    </select>
+  </label>
+  <label>CPU压力(模拟ARM)
+    <select id="selCores">
+      <option value="0" selected>不限（本机全速）</option>
+      <option value="1">留1核</option>
+      <option value="2">留2核</option>
+      <option value="3">留3核</option>
+      <option value="4">留4核</option>
+      <option value="6">留6核</option>
+    </select>
+  </label>
+  <label>systemType
+    <select id="selSys">
+      <option value="window" selected>window（webcodecs优先硬解）</option>
+      <option value="arm">arm（webcodecs仅试软解，复现分支差异）</option>
+    </select>
+  </label>
+  <label>源码率
+    <select id="selBitrate">
+      <option value="2000000">2 Mbps</option>
+      <option value="4000000" selected>4 Mbps</option>
+      <option value="8000000">8 Mbps</option>
+    </select>
+  </label>
+  <label>源类型
+    <select id="selSrc">
+      <option value="fixed" selected>固定 1080P</option>
+      <option value="rotate">横竖屏切换（模拟对端转屏）</option>
+    </select>
+  </label>
+  <label>加载链
+    <select id="selPkg">
+      <option value="js" selected>源文件链（html/js/worker 直连）</option>
+      <option value="pkg">打包产物链（ICPSDK_ALL.js + buildWebsocketCon）</option>
+    </select>
+  </label>
+  <label>音频
+    <select id="selAudio">
+      <option value="0" selected>无音频（纯视频监控）</option>
+      <option value="1">每路带 pcmPlayer（会议媒体形态）</option>
+    </select>
+  </label>
+  <label>音频诊断变体
+    <select id="selDiag">
+      <option value="base" selected>base 原样</option>
+      <option value="noflush">noflush 摘 20ms 定时器</option>
+      <option value="noctx">noctx 关 AudioContext</option>
+      <option value="suspend">suspend 挂起 AudioContext</option>
+      <option value="ctx48k">ctx48k 默认采样率</option>
+    </select>
+  </label>
+  <button class="primary" id="btnStart">生成源并启动</button>
+  <button class="danger" id="btnStop" disabled>停止</button>
+  <button id="btnCsv" disabled>导出CSV</button>
+  <div id="progressWrap">
+    <div id="progressBar"><div id="progressFill"></div></div>
+    <div id="progressText"></div>
+  </div>
+</div>
+
+<div class="panel summary">
+  <span>运行 <b id="stRun">0</b> s</span>
+  <span>总送入 <b id="stFed">0</b> fps</span>
+  <span>总解码 <b id="stDec">0</b> fps</span>
+  <span class="warn">积压最大 <b id="stBacklog">0</b> 帧</span>
+  <span>模式 <b id="stMode">-</b></span>
+  <span class="warn">转屏残留 <b id="stResidue">-</b></span>
+</div>
+
+<div id="grid"></div>
+
+<div id="logPanel">
+  <div id="logHead">
+    <span>主侧日志（worker内部日志请看DevTools各worker的Console）</span>
+    <label><input type="checkbox" id="chkScroll" checked> 自动滚动</label>
+  </div>
+  <div id="log"></div>
+</div>
+
+<!-- 打包产物链（打包模式时由 mock-monitor.js 动态加载，避免源文件链页面的无条件开销）：
+     msp-plugin.js(ESM,挂 window.MspPlayer/MSP_GLOBAL_WASM_INSTANCE) + ICPSDK_ALL.js(生产 buildWebsocketCon) -->
+<script src="./js/mock-monitor.js?v=20261207a"></script>
+</body>
+</html>

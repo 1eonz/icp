@@ -1,0 +1,57 @@
+{
+  "name": "icp-debug-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "ICP 多窗口 SDK 与 UMP 本地联调工作台",
+  "engines": {
+    "node": ">=26 <27",
+    "npm": "^11.0.0"
+  },
+  "packageManager": "npm@11.19.0",
+  "scripts": {
+    "dev": "vite --configLoader native --host 127.0.0.1",
+    "verify:original": "node build/verify-original.ts",
+    "import:mock": "node build/import-mock.ts",
+    "prepare:runtime": "node build/vendor.ts",
+    "preview": "node build/preview.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.tools.json --noEmit",
+    "lint": "eslint src tests build *.config.ts",
+    "format:check": "prettier --check src tests build demo *.ts *.mjs tsconfig*.json package.json",
+    "format": "prettier --write src tests build demo *.ts *.mjs tsconfig*.json package.json",
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm test && npm run verify:runtime",
+    "verify:runtime": "node build/verify.ts",
+    "build": "npm run build:demo",
+    "build:demo": "node build/build-demo.ts",
+    "verify:demo": "node build/verify.ts --dist",
+    "test": "vitest run --configLoader native --config vitest.config.ts",
+    "test:dev": "node build/browser-tests.ts dev",
+    "test:e2e": "node build/browser-tests.ts preview",
+    "test:media": "node build/browser-tests.ts media",
+    "test:flow": "node build/browser-tests.ts flow",
+    "test:cycles": "node build/browser-tests.ts cycles",
+    "test:all": "npm run check && npm run build && npm run test:e2e && npm run test:media"
+  },
+  "dependencies": {
+    "@ant-design/icons": "6.3.4",
+    "antd": "6.7.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@playwright/test": "1.66.0",
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "less": "4.9.1",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}

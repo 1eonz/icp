@@ -1,0 +1,2366 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="stylesheet" href="./css/ump-demo.css" />
+  <link rel="stylesheet" href="./js/huaweiSDK/UMP_JS_SDK.css" />
+  <title>ump-sdk-demo</title>
+</head>
+
+<body class="ump-demo">
+  <h1 class="ump-demo-title">UMP-SDK-DEMO
+    <div class="ump-demo-mode">
+      <span>plugin mode</span>
+      <select id="modeSelect">
+        <option selected value="wssflow">plugin</option>
+        <option value="explore_more">no-plugin</option>
+      </select>
+    </div>
+    <div class="ump-demo-lang">
+      <span>Lang</span>
+      <select id="langSelect">
+        <option selected value="1">CN</option>
+        <option value="2">EN</option>
+      </select>
+    </div>
+  </h1>
+  <div class="ump-demo ump-demo-container">
+    <div class="ump-demo-left">
+      <h2 data-i18n="tip" class="ump-demo-left-tip ump-demo-text-overflow">初始化</h2>
+      <div data-i18n="SDK_Initialization" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-sdkinit">
+        sdk初始化
+      </div>
+      <div data-i18n="Log_Out" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-logout">
+        退出登录
+      </div>
+      <h2 data-i18n="Voice_services" class="ump-demo-left-tip ump-demo-text-overflow">语音业务</h2>
+      <div data-i18n="Voice_call" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-voice">
+        语音点呼
+      </div>
+      <div data-i18n="Voice_halfDial" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-halfdial">
+        半双工点呼发起/抢话
+      </div>
+      <div data-i18n="Voice_dialout" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-dialout">
+        发起PSTN/PLMN电话呼叫
+      </div>
+      <div data-i18n="Voice_dialout_broadcast"
+        class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-dialout_broadcast">
+        发起PSTN/PLMN电话呼叫广播
+      </div>
+      <h2 data-i18n="Video_services" class="ump-demo-left-tip ump-demo-text-overflow">视频业务</h2>
+      <div data-i18n="Video_call" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-video">
+        视频点呼
+      </div>
+      <div data-i18n="Video_surveillance" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-monitor">
+        视频监控
+      </div>
+      <div data-i18n="Query_video_information"
+        class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-queryvideoinfo">
+        查询视频信息
+      </div>
+      <div data-i18n="Video_PTZ_operation" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-ptz">
+        PTZ操作
+      </div>
+      <h2 data-i18n="Group_Services" class="ump-demo-left-tip ump-demo-text-overflow">群组业务</h2>
+      <div data-i18n="Group_Call" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-group-call">
+        群组组呼
+      </div>
+      <h2 data-i18n="SMS_and_MMS_Services" class="ump-demo-left-tip ump-demo-text-overflow">短彩信业务</h2>
+      <div data-i18n="SMS_Sending" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-message-send">
+        短信发送
+      </div>
+      <div data-i18n="MMS_Sending" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-message-mms-send">
+        彩信发送
+      </div>
+      <h2 data-i18n="Conference_Services" class="ump-demo-left-tip ump-demo-text-overflow">会议业务</h2>
+      <div data-i18n="Instant_Conference"
+        class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-metting-immediately">
+        即时会议
+      </div>
+      <div data-i18n="Scheduled_Conference"
+        class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-metting-appoint">
+        预约会议
+      </div>
+      <div data-i18n="Join_Conference" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-metting-join">
+        加入会议
+      </div>
+      <h2 data-i18n="Sharing_Services" class="ump-demo-left-tip ump-demo-text-overflow">共享业务</h2>
+      <div data-i18n="Desktop_Sharing" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-WindowShare">
+        共享桌面
+      </div>
+      <div data-i18n="Stop_Sharing" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-WindowNoShare">
+        停止共享
+      </div>
+      <h2 data-i18n="Inquiry_Services" class="ump-demo-left-tip ump-demo-text-overflow">查询业务</h2>
+      <div data-i18n="User_Status_Inquiry"
+        class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-query-userStatus">
+        用户状态查询
+      </div>
+      <div data-i18n="Group_Inquiry" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-query-group">
+        群组查询
+      </div>
+      <div data-i18n="Group_Member_Inquiry"
+        class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-query-groupMember">
+        群组成员查询
+      </div>
+      <div data-i18n="Department_Inquiry"
+        class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-query-department">
+        部门查询
+      </div>
+      <div data-i18n="Department_Member_Inquiry"
+        class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-query-departmentMember">
+        部门成员查询
+      </div>
+      <h2 data-i18n="GIS_Services" class="ump-demo-left-tip ump-demo-text-overflow">GIS业务</h2>
+      <div data-i18n="GIS_Subscription"
+        class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-GIS-subscription">
+        GIS订阅
+      </div>
+      <div data-i18n="GIS_Trajectory_Inquiry"
+        class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-GIS-track">
+        GIS轨迹查询
+      </div>
+      <h2 data-i18n="Call_Records" class="ump-demo-left-tip ump-demo-text-overflow">通话记录</h2>
+      <div data-i18n="Voice_Records" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-phone-history">
+        语音记录
+      </div>
+      <div data-i18n="Conference_Records"
+        class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-meeting-history">
+        会议记录
+      </div>
+      <!--      <div class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-Monitoring-history">视频记录</div>-->
+      <h2 data-i18n="Topics" class="ump-demo-left-tip ump-demo-text-overflow">主题</h2>
+      <div data-i18n="Custom_Styles" class="ump-demo-text-center ump-demo-text-overflow ump-demo-route-topic">
+        自定义风格
+      </div>
+      </div>
+    <div class="ump-demo-middle">
+      <div class="ump-demo-route" data-id="sdkinit">
+        <h2 data-i18n="SDK_Initialization">SDK初始化</h2>
+        <input id="sdkinit-input5" autocomplete="on" type="text" data-i18n-placeholder="mdcip_address"
+          value="172.16.23.14" />
+        <input id="sdkinit-input3" autocomplete="on" type="text" data-i18n-placeholder="ISDN_account" value="632777" />
+        <input id="sdkinit-input4" autocomplete="on" type="text" data-i18n-placeholder="ISDN_account_password"
+          value="632777" />
+        <button data-i18n="Login" id="sdkinit-btn1">登 录</button>
+      </div>
+      <div class="ump-demo-route" data-id="voice">
+        <h2 data-i18n="Voice_call">语音点呼</h2>
+        <input id="voice-input1" type="text" data-i18n-placeholder="ISDN_number" />
+        <button data-i18n="Speech_call" id="voice-btn1">语音呼叫</button>
+      </div>
+      <div class="ump-demo-route" data-id="halfdial">
+        <h2 data-i18n="Voice_halfDial">半双工点呼发起/抢话</h2>
+        <input id="halfdial-input1" type="text" data-i18n-placeholder="ISDN_number" />
+        <button data-i18n="Speech_halfDial" id="halfdial-btn1">半双工点呼发起/抢话</button>
+      </div>
+      <div class="ump-demo-route" data-id="dialout">
+        <h2 data-i18n="Voice_dialout">发起PSTN/PLMN电话呼叫</h2>
+        <input id="dialout-input1" type="text" data-i18n-placeholder="Please_enter_the_ISDN" />
+        <button data-i18n="Speech_dialout" id="dialout-btn1">发起PSTN/PLMN电话呼叫</button>
+      </div>
+      <div class="ump-demo-route" data-id="dialout_broadcast">
+        <h2 data-i18n="Voice_dialout_broadcast">发起PSTN/PLMN电话呼叫广播</h2>
+        <span data-i18n="Broadcast_call_number" style="display: inline-block; width: 170px;">呼叫号码：</span>
+        <input id="dialout-broadcast-input1" type="text" data-i18n-placeholder="Please_enter_the_ISDN"
+          style="width: 30%; margin-bottom: 10px;" />
+        <br />
+        <!-- 注意:语音文件路径和音频文件Base64流只能输入其中一个 -->
+        <span data-i18n="Broadcast_audio_file_path" style="display: inline-block; width: 170px;">语音文件路径：</span>
+        <input id="dialout-broadcast-input2" type="text" data-i18n-placeholder="Broadcast_audio_file_path_placeholder"
+          style="width: 30%; margin-bottom: 10px;" />
+        <br />
+        <span data-i18n="Broadcast_audio_base64" style="display: inline-block; width: 170px;">音频文件Base64流：</span>
+        <input id="dialout-broadcast-input3" type="text" data-i18n-placeholder="Broadcast_audio_base64_placeholder"
+          style="width: 30%; margin-bottom: 10px;" />
+        <br />
+        <button data-i18n="Speech_dialout_broadcast" id="dialout-broadcast-btn1">发起PSTN/PLMN电话呼叫广播</button>
+      </div>
+      <div class="ump-demo-route" data-id="video">
+        <h2 data-i18n="Video_call">视频点呼</h2>
+        <input id="video-input1" type="text" value="632771" data-i18n-placeholder="ISDN_number" />
+        <button data-i18n="Video_call" id="video-btn1">视频点呼</button>
+        <div id="video_box1" style="width: 800px; height: 200px;"></div>
+      </div>
+      <div class="ump-demo-route" data-id="video_ptz">
+        <h2 data-i18n="Video_PTZ_operation">PTZ操作</h2>
+        <span data-i18n="PTZ_camera_ISDN" style="display: inline-block; width: 200px;">摄像头ISDN：</span>
+        <input id="video-ptz-input1" type="text" data-i18n-placeholder="Please_enter_the_ISDN"
+          style="width: 30%; margin-bottom: 10px;" />
+        <br />
+        <!-- 注意:语音文件路径和音频文件Base64流只能输入其中一个 -->
+        <span data-i18n="PTZ_command_code" style="display: inline-block; width: 200px;">命令码：</span>
+        <input id="video-ptz-input2" type="text" data-i18n-placeholder="PTZ_command_code_placeholder" placeholder="命令码参照接口文档" style="width: 30%; margin-bottom: 10px;" />
+        <br />
+        <span data-i18n="PTZ_control_speed" style="display: inline-block; width: 200px;">云台控制速度：</span>
+        <input id="video-ptz-input3" type="text" data-i18n-placeholder="PTZ_control_speed_placeholder" placeholder="云台控制速度, 1-10，需要为整数"
+          style="width: 30%; margin-bottom: 10px;" />
+        <br />
+        <span data-i18n="PTZ_zoom_body" style="display: inline-block; width: 200px;">拉框放大参数body(可选)：</span>
+        <input id="video-ptz-input4" type="text" data-i18n-placeholder="PTZ_zoom_body_placeholder" placeholder="拉框放大参数body(可选)"
+          style="width: 30%; margin-bottom: 10px;" />
+        <br />
+        <button data-i18n="Speech_ptz_operation" id="video-ptz-btn1">PTZ操作</button>
+      </div>
+      <div class="ump-demo-route" data-id="windowShare">
+        <h2 data-i18n="Desktop_Sharing">共享桌面</h2>
+        <input id="windowShare-input1" type="text" value="" data-i18n-placeholder="Call_ID" />
+        <br />
+        <select class="windowShare-item-select" id="windowShare-item-select1" name="">
+          <option data-i18n="Screen1" value="desktop1">屏幕1</option>
+          <option data-i18n="Screen2" value="desktop2">屏幕2</option>
+        </select>
+        <p data-i18n="Desktop_Sharing_tip">功能前置条件: （1）PC电脑已接入摄像头 （2）视频点呼连接已建立。</p>
+        <br />
+        <button data-i18n="Desktop_Sharing" id="windowShare-btn1">共享桌面</button>
+      </div>
+      <div class="ump-demo-route" data-id="windowNoShare">
+        <h2 data-i18n="Stop_Sharing">停止共享</h2>
+        <input id="windowNoShare-input1" type="text" value="" data-i18n-placeholder="Call_ID" />
+        <button data-i18n="Stop_Sharing" id="windowNoShare-btn1">停止共享</button>
+      </div>
+      <div class="ump-demo-route" data-id="monitor">
+        <h2 data-i18n="Video_surveillance">视频监控</h2>
+        <div class="monitor-item">
+          <span data-i18n="Video_Remote_ISDN" class="monitor-item-text">对端isdn：</span>
+          <input id="monitor-input1" type="text" value="1363001" data-i18n-placeholder="ISDN_number" />
+        </div>
+        <div class="monitor-item">
+          <span data-i18n="Video_Camera_resolution" class="monitor-item-text">摄像头分辨率：</span>
+          <select class="monitor-item-select" id="monitor-item-select1" name="">
+            <option value="4K">4K</option>
+            <option value="2K">2K</option>
+            <option value="1080P">1080P</option>
+            <option value="720P">720P</option>
+            <option value="D1">D1</option>
+            <option value="CIF">CIF</option>
+            <option value="QCIF">QCIF</option>
+          </select>
+        </div>
+        <div class="monitor-item">
+          <span data-i18n="Video_audio_tip" class="monitor-item-text">是否需要伴音(只对终端有效)：</span>
+          <select class="monitor-item-select" id="monitor-item-select2" name="">
+            <option data-i18n="With_sound" value="0">带伴音</option>
+            <option data-i18n="Without_sound" value="1">不带伴音</option>
+          </select>
+        </div>
+        <div class="monitor-item">
+          <span data-i18n="Answering_method" class="monitor-item-text">接听方式(只对终端有效)：</span>
+          <select class="monitor-item-select" id="monitor-item-select3" name="">
+            <option data-i18n="Auto_Answer" value="0">自动接听</option>
+            <option data-i18n="Manual_Answer" value="1">手动接听</option>
+          </select>
+        </div>
+        <div class="monitor-item">
+          <span data-i18n="Select_Camera" class="monitor-item-text">选择摄像头(只对终端有效)：</span>
+          <select class="monitor-item-select" id="monitor-item-select4" name="">
+            <option data-i18n="Front" value="0">前置</option>
+            <option data-i18n="Back" value="1">后置</option>
+            <option data-i18n="External_Camera" value="2">外置摄像头</option>
+          </select>
+        </div>
+        <div>=====================================================</div>
+        <div class="monitor-item">
+          <span data-i18n="One_click_to_close_monitoring_cid" class="monitor-item-text">一键关闭监控cid：</span>
+          <input id="monitor_close_input1" type="text" value="" data-i18n-placeholder="cid_to_be_closed" />
+        </div>
+        <button data-i18n="One_click_shutdown" id="monitor_close">一键关闭</button>
+        <span data-i18n="One_click_shutdown_tip">不传参数关闭所有，参数为cid英文逗号分隔的字符串</span>
+        <div>=====================================================</div>
+        <div>
+          <button data-i18n="Video_surveillance" id="monitor-btn1">视频监控</button>
+          <button data-i18n="Video_surveillance2" id="monitor-btn2">视频监控两路</button>
+          <button data-i18n="Video_surveillance3" id="monitor-btn3">更新第一个视频监控</button>
+        </div>
+        <div id="videomonitor1" style="width: 480px; height: 270px; background-color: gray"></div>
+        <div>=====================================================</div>
+        <div id="videomonitor2" style="width: 480px; height: 270px; background-color: gray"></div>
+        <div>=====================================================</div>
+        <button data-i18n="monitor_Create_grid" id="monitor_Create_grid">创建宫格</button>
+        <select id="monitor_Create_grid_Select">
+          <option selected value="4">4</option>
+          <option value="6">6</option>
+          <option value="9">9</option>
+        </select>
+        <button data-i18n="monitor_destroy_grid" id="monitor_destroy_grid">销毁宫格</button>
+        <div>
+          <input style="width: 50%;" id="monitor_grid_id" type="text" value=""
+            data-i18n-placeholder="monitor_grid_id" />
+        </div>
+        <div>
+          <input style="width: 50%;" id="monitor_grid_isdn" type="text" value=""
+            data-i18n-placeholder="monitor_grid_isdn" />
+        </div>
+        <div>
+          <select class="monitor-item-select" id="monitor-item-select12" name="">
+            <option value="4K">4K</option>
+            <option value="2K">2K</option>
+            <option value="1080P">1080P</option>
+            <option value="720P">720P</option>
+            <option value="D1">D1</option>
+            <option value="CIF">CIF</option>
+            <option value="QCIF">QCIF</option>
+          </select>
+        </div>
+        <button data-i18n="gard_video_surveillance" id="gard_video_surveillance">宫格视频监控</button>
+
+        <div style="width: 900px;min-height: 100px;" id="monitor_Create_grid_box"></div>
+      </div>
+      <div class="ump-demo-route" data-id="queryvideoinfo">
+        <h2 data-i18n="Query_video_information">查询视频信息</h2>
+        <input id="queryvideoinfo-input1" type="text" data-i18n-placeholder="Query_video_information_tip" value="12" />
+        <button data-i18n="Query_video_information" id="queryvideoinfo-btn1">查询视频信息</button>
+      </div>
+      <div class="ump-demo-route" data-id="group-call">
+        <h2 data-i18n="Group_Call">群组组呼</h2>
+        <input id="group-call-input1" type="text" data-i18n-placeholder="Group_Call_tip" value="12341234" />
+        <button data-i18n="Group_Call" id="group-call-btn1">群组组呼</button>
+      </div>
+      <div class="ump-demo-route" data-id="message-send">
+        <h2 data-i18n="SMS_Sending">短信发送</h2>
+        <input id="message-send-input1" type="text" data-i18n-placeholder="ISDN_placeholder" />
+        <div>
+          <textarea id="message-send-textarea1" type="text" data-i18n-placeholder="SMS_content"></textarea>
+        </div>
+        <button data-i18n="SMS_Sending" id="message-send-btn1">短信发送</button>
+      </div>
+      <div class="ump-demo-route" data-id="message-mms-send">
+        <h2 data-i18n="MMS_Sending">彩信发送</h2>
+        <input id="message-mms-send-input1" type="text" data-i18n-placeholder="ISDN_placeholder" />
+        <div>
+          <input type="file" id="message-mms-send-input2"
+            accept=".png,.jpeg,.jpg,.gif,.mp4,.doc,.docx,.txt,.pdf,.xls,.xlsx,.ppt,.ppts,.pptx" />
+        </div>
+        <button data-i18n="MMS_Sending" id="message-mms-send-btn1">发送彩信</button>
+      </div>
+      <div class="ump-demo-route" data-id="metting-immediately">
+        <h2 data-i18n="Instant_Conference">即时会议</h2>
+        <input id="metting-immediately-input1" type="text" data-i18n-placeholder="Instant_Conference_placeholder" />
+        <br />
+        <input class="mui-switch mui-switch-animbg" id="metting-immediately-carmer" value="1" type="checkbox">
+        <span data-i18n="Camera">摄像头</span>
+        <!-- <label
+            ><input
+              class="mui-switch mui-switch-animbg"
+              id="metting-immediately-mc"
+              value="2"
+              type="checkbox"
+            />麦克风</label
+          > -->
+        <br />
+        <button data-i18n="Create_meeting" id="metting-immediately-btn1">创建会议</button>
+      </div>
+      <div class="ump-demo-route" data-id="metting-appoint">
+        <h2 data-i18n="Scheduled_Conference">预约会议</h2>
+        <input id="metting-appoint-input1" type="text"
+          data-i18n-placeholder="Instant_Conference_placeholder" />
+        <br />
+
+        <div>
+          <input id="metting-appoint-Data" type="datetime-local" /><span
+            data-i18n="metting_time_tip">会议时间(预约会议创建时间，不能为当前时间1小时以内，且同一调度员只能创建一个预约会议)</span>
+        </div>
+        <div>
+          <input class="mui-switch mui-switch-animbg" id="metting-appoint-carmer" type="checkbox" /><span
+            data-i18n="Camera">摄像头</span>
+        </div>
+        <div>
+          <input class="mui-switch mui-switch-animbg" id="metting-appoint-mc" type="checkbox" /><span
+            data-i18n="Microphone">麦克风</span>
+        </div>
+        <button data-i18n="Create_meeting" id="metting-appoint-btn1">创建会议</button>
+      </div>
+      <div class="ump-demo-route" data-id="metting-join">
+        <h2 data-i18n="Join_Conference">加入会议</h2>
+        <input id="metting-join-input1" type="text" data-i18n-placeholder="ID_placeholder" />
+        <br />
+        <input id="metting-join-input2" type="text" data-i18n-placeholder="CODE_placeholder" />
+        <br />
+        <input style="margin-top: 10px" id="metting-join-input3" type="text"
+          data-i18n-placeholder="PASSWORDER__placeholder" />
+        <br />
+        <button data-i18n="Join_Conference" style="margin-top: 10px" id="metting-join-btn1">
+          加入会议
+        </button>
+      </div>
+      <div class="ump-demo-route" data-id="query-userStatus">
+        <h2 data-i18n="User_Status_Inquiry">用户状态查询</h2>
+        <input id="query-userStatus-input1" type="text" data-i18n-placeholder="ISDN_placeholder" />
+        <br />
+        <button data-i18n="Query" style="margin-top: 10px" id="query-userStatus-btn1">
+          查询
+        </button>
+      </div>
+      <div class="ump-demo-route" data-id="query-group">
+        <h2 data-i18n="Group_Inquiry">群组查询</h2>
+        <div class="group-item">
+          <span data-i18n="Query_location" class="group-item-text">查询位置：</span>
+          <input id="query-group-input1" type="text" data-i18n-placeholder="Please_enter_the_query_location"
+            value="0" />
+        </div>
+        <div class="group-item">
+          <span data-i18n="Query_quantity" class="group-item-text">查询数量(最大为5000)：</span>
+          <input id="query-group-input2" type="text" data-i18n-placeholder="Please_enter_the_query_quantity"
+            value="1000" />
+        </div>
+        <div class="group-item">
+          <span data-i18n="Group_type" class="group-item-text">群组类型：</span>
+          <select class="group-item-select" id="group-item-select1" name="">
+            <option style="display: none"></option>
+            <option data-i18n="Global_Broadcast_Group" value="0">全网广播组</option>
+            <option data-i18n="Static_Group" value="1">静态组</option>
+            <option data-i18n="Regional_Broadcast_Group" value="2">区域广播组</option>
+            <option data-i18n="External_Group" value="8">外部组</option>
+            <option data-i18n="Dynamic_Group" value="9">动态组</option>
+            <option data-i18n="All_roups" value="10">所有群组</option>
+          </select>
+        </div>
+        <button data-i18n="Query" style="margin-top: 10px" id="query-group-btn1">查询</button>
+      </div>
+      <div class="ump-demo-route" data-id="query-groupMember">
+        <h2 data-i18n="Group_Member_Inquiry">群组成员查询</h2>
+        <div class="group-item">
+          <span data-i18n="Group_number" class="group-item-text">群组号码：</span>
+          <input id="query-groupMember-input1" type="text" data-i18n-placeholder="enter_the_group_number" />
+        </div>
+        <div class="group-item">
+          <span data-i18n="Query_location" class="group-item-text">查询位置：</span>
+          <input id="query-groupMember-input2" type="text" data-i18n-placeholder="enter_the_group_location" value="0" />
+        </div>
+        <div class="group-item">
+          <span data-i18n="Query_quantity" class="group-item-text">查询数量(最大为5000)：</span>
+          <input id="query-groupMember-input3" type="text" data-i18n-placeholder="enter_the_group_quantity"
+            value="1000" />
+        </div>
+        <button data-i18n="Query" style="margin-top: 10px" id="query-groupMember-btn1">
+          查询
+        </button>
+      </div>
+      <div class="ump-demo-route" data-id="query-department">
+        <h2 data-i18n="Department_Inquiry">部门查询</h2>
+        <div class="department-item">
+          <span data-i18n="Department_Name" class="department-item-text">部门名称：</span>
+          <input id="query-department-input1" type="text" data-i18n-placeholder="enetn_department_Name" />
+        </div>
+        <button data-i18n="Query" style="margin-top: 10px" id="query-department-btn1">
+          查询
+        </button>
+      </div>
+      <div class="ump-demo-route" data-id="query-departmentMember">
+        <h2 data-i18n="Department_Member_Inquiry">部门成员查询</h2>
+        <div class="group-item">
+          <span data-i18n="Query_location" class="group-item-text">查询位置：</span>
+          <input id="query-departmentMember-input1" type="text" value="0" />
+        </div>
+        <div class="group-item">
+          <span data-i18n="Query_quantity" class="group-item-text">查询数量：</span>
+          <input id="query-departmentMember-input2" type="text" value="1000" />
+        </div>
+        <div class="group-item">
+          <span data-i18n="User_type" class="group-item-text">用户类型：</span>
+          <select class="group-item-select" id="departmentMember-item-select1" name="">
+            <option style="display: none"></option>
+            <option data-i18n="Dispatch_Console_User" value="0">调度台用户</option>
+            <option data-i18n="Fixed_Cmera" value="1">固定摄像头</option>
+            <option data-i18n="PSTN_Gateway_User" value="2">PSTN网关用户</option>
+            <option data-i18n="TETRA_Gateway_User" value="3">TETRA网关用户</option>
+            <option data-i18n="PLMN_Gateway_User" value="4">PLMN网关用户</option>
+            <option data-i18n="External_PTT_User" value="5">外部PTT用户</option>
+            <option data-i18n="Gateway_Fusion_User" value="6">网关融合用户</option>
+            <option data-i18n="Public_Network" value="7">公网APP用户</option>
+            <option data-i18n="Terminal_Login_User" value="8">终端登陆用户</option>
+            <option data-i18n="Terminal_User" value="9">终端用户</option>
+            <option data-i18n="Gateway_Proxy_User" value="10">网关代理用户</option>
+            <option data-i18n="Video_Rec_rder" value="11">视频记录仪</option>
+            <option data-i18n="Wired_Video_Terminal_User" value="12">有线视频终端用户</option>
+            <option data-i18n="Uncategorized_User" value="255">未分类用户</option>
+          </select>
+        </div>
+        <button data-i18n="Query" style="margin-top: 10px" id="query-departmentMember-btn1">
+          查询
+        </button>
+      </div>
+      <div class="ump-demo-route" data-id="GIS-subscription">
+        <h2 data-i18n="GIS_Subscription">GIS订阅</h2>
+        <input id="GIS-subscription-input1" type="text" data-i18n-placeholder="ISDN_placeholder" />
+        <br />
+        <button data-i18n="Subscribe_GIS" style="margin-top: 10px" id="GIS-subscription-btn1">
+          订阅GIS
+        </button>
+      </div>
+      <div class="ump-demo-route" data-id="GIS-track">
+        <h2 data-i18n="GIS_Trajectory_Inquiry">GIS轨迹查询</h2>
+        <div class="group-item">
+          <span data-i18n="Terminal_number" class="group-item-text">终端号码：</span>
+          <input id="GIS-track-input1" type="text" data-i18n-placeholder="enter_item_text" />
+        </div>
+        <div class="group-item">
+          <span data-i18n="start_time" class="group-item-text">开始时间：</span>
+          <input id="GIS-track-start" type="datetime-local" value="" />
+        </div>
+        <div class="group-item">
+          <span data-i18n="end_time" class="group-item-text">结束时间：</span>
+          <input id="GIS-track-end" type="datetime-local" value="" />
+        </div>
+        <div class="group-item">
+          <span data-i18n="Returned_starting_offset" class="group-item-text">返回的起始偏移量：</span>
+          <input id="GIS-track-input2" type="text" value="0" />
+        </div>
+        <div class="group-item">
+          <span data-i18n="Maximum_number" class="group-item-text">分页查询每页最大数(最大为2000)：</span>
+          <input id="GIS-track-input3" type="text" value="1000" />
+        </div>
+        <div class="group-item">
+          <span data-i18n="Query_strategy" class="group-item-text">查询策略：</span>
+          <select class="group-item-select" id="GIS-track-select1" name="">
+            <option data-i18n="Oldest_trajectory" value="0">最老的轨迹</option>
+            <option data-i18n="Latest_trajectory" value="1" selected>最新的轨迹</option>
+          </select>
+        </div>
+        <div class="group-item">
+          <span data-i18n="maximum_number_of_points" class="group-item-text">返回的最大的点位数：</span>
+          <input id="GIS-track-input4" type="text" value="2147483647" />
+        </div>
+        <button data-i18n="Query" style="margin-top: 10px" id="GIS-track-btn1">查询</button>
+      </div>
+      <div class="ump-demo-route" data-id="topic">
+        <div class="ump-changeColor-top-warpper">
+          <div class="ump-topic-box">
+            <h2 data-i18n="Customize_layout_style" class="ump-topic-box-title">布局风格自定义</h2>
+            <div class="ump-topic-box-body">
+              <div class="ump-topic-box-body-title">
+                <div class="ump-topic-box-body-title-changeColor">
+                  <div data-i18n="Title_bar_background">标题栏背景色：</div>
+                  <input id="ump-topic-box-body-title-bar" value="#409eff" type="color" />
+                </div>
+                <div class="ump-topic-box-body-title-changeColor">
+                  <div data-i18n="Title_color">标题颜色：</div>
+                  <input id="ump-topic-box-body-title-text" value="#ffffff" type="color" />
+                </div>
+              </div>
+              <div class="ump-topic-box-body-continer">
+                <div class="ump-topic-box-body-continer-left">
+                  <div class="ump-topic-box-body-continer-left-changeColor">
+                    <div data-i18n="Menu_bar_background">菜单栏背景色：</div><input id="ump-topic-box-body-continer-left-back"
+                      value="#ffffff" type="color" />
+                  </div>
+                  <div class="ump-topic-box-body-continer-left-changeColor">
+                    <div data-i18n="Primary_directory">一级目录颜色：</div><input
+                      id="ump-topic-box-body-continer-left-level1Title" value="#000000" type="color" />
+                  </div>
+                  <div class="ump-topic-box-body-continer-left-changeColor">
+                    <div data-i18n="Secondary_directory">二级目录颜色：</div><input
+                      id="ump-topic-box-body-continer-left-level2Title" value="#409eff" type="color" />
+                  </div>
+                  <div class="ump-topic-box-body-continer-left-changeColor">
+                    <div data-i18n="Primary_directory_background">一级目录背景色：</div><input
+                      id="ump-topic-box-body-continer-left-level1TitleBack" value="#e5eaf0" type="color" />
+                  </div>
+                </div>
+                <div class="ump-topic-box-body-continer-mid">
+                  <div class="ump-topic-box-body-continer-mid-changeColor">
+                    <div data-i18n="Operation_bar_background">操作栏背景色：</div><input
+                      id="ump-topic-box-body-continer-mid-back" value="#ffffff" type="color" />
+                  </div>
+                </div>
+                <div class="ump-topic-box-body-continer-right">
+                  <div class="ump-topic-box-body-continer-right-changeColor">
+                    <div data-i18n="Output_bar_background">输出栏背景色：</div><input
+                      id="ump-topic-box-body-continer-right-back" value="#ffffff" type="color" />
+                  </div>
+                </div>
+              </div>
+              <div class="ump-topic-box-body-action">
+                <button data-i18n="Reset" class="ump-topic-box-body-action-reset">重 置</button>
+                <button data-i18n="Confirm" class="ump-topic-box-body-action-query">确 定</button>
+              </div>
+            </div>
+          </div>
+          <div class="ump-commiu-box">
+            <div class="ump-phone-card">
+              <h2 data-i18n="Voice_Call">语音呼叫、通话组件</h2>
+              <div class="ump-phone-card-body">
+                <div class="ump-phone-card-body-escBody">
+                  <span class="ump-phone-card-body-escBody-icon"></span>
+                </div>
+                <div class="ump-phone-card-body-changeColor">
+                  <div data-i18n="theme_configuration">组件主题配置：</div><input class="ump-phone-card-body-input"
+                    id="ump-phone-card-body-input1" value="#044069" type="color" />
+                </div>
+                <div style="display: none" class="ump-phone-card-body-changeColor ump-phone-card-body-title">
+                  <div data-i18n="title_configuration">组件标题配置：</div><input class="ump-phone-card-body-input"
+                    id="ump-phone-card-body-input-title" value="#ffffff" type="color" />
+                </div>
+                <div style="display: none" class="ump-phone-card-body-changeColor ump-phone-card-body-content">
+                  <div data-i18n="content_configuration">组件内容配置：</div><input class="ump-phone-card-body-input"
+                    id="ump-phone-card-body-input-content" value="#99CEFB" type="color" />
+                </div>
+                <div class="ump-phone-card-body-iconBody">
+                  <span class="ump-phone-card-body-reject"></span>
+                  <span class="ump-phone-card-body-answer"></span>
+                </div>
+                <div class="ump-phone-card-body-actions">
+                  <button data-i18n="Reset" class="ump-phone-card-body-actions-reset">
+                    重 置
+                  </button>
+                  <button data-i18n="Preview" class="ump-phone-card-body-actions-query">
+                    预 览
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="ump-group-card">
+              <h2 data-i18n="Group_Call">群组组呼组件</h2>
+              <div class="ump-group-card-body">
+                <div class="ump-group-card-body-title">
+                  <span data-i18n="Group2">群组：******</span>
+                  <span class="ump-group-card-body-esc"></span>
+                </div>
+                <div class="ump-group-card-body-changeColor">
+                  <div data-i18n="theme_configuration">组件主题配置：</div>
+                  <input id="ump-group-card-body-changeColor-input" type="color" value="#044069" />
+                </div>
+                <div class="ump-group-card-body-vocBody">
+                  <span class="ump-group-card-body-vocBody-icon"></span>
+                </div>
+                <div class="ump-group-card-body-actions">
+                  <button data-i18n="Reset" class="ump-group-card-body-actions-reset">
+                    重 置
+                  </button>
+                  <button data-i18n="Preview" class="ump-group-card-body-actions-query">
+                    预 览
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="ump-changeColor-metting-warpper">
+          <div class="ump-changeColor-metting-warpper-body">
+            <h2 data-i18n="Video_conferencing">视频会议组件</h2>
+            <div class="ump-changeColor-metting-player">
+              <div class="ump-changeColor-metting-player-header">
+                <div class="ump-changeColor-metting-player-header-left">
+                  <span data-i18n="Conference">xxxxxx会议</span>
+                </div>
+                <div class="ump-changeColor-metting-player-header-right">
+                  <span class="ump-changeColor-metting-player-header-right-esc"></span>
+                </div>
+              </div>
+              <div class="ump-changeColor-metting-player-content">
+                <div class="ump-changeColor-metting-player-content-left">
+                  <div class="ump-changeColor-metting-player-content-left-top">
+                    <div class="ump-changeColor-metting-player-content-left-top-title">
+                      <div data-i18n="theme_configuration">组件主题配置：</div><input
+                        id="ump-changeColor-metting-player-content-input" type="color" value="#044069" />
+                    </div>
+                    <div class="ump-changeColor-metting-player-content-left-actions">
+                      <button data-i18n="Reset" class="ump-changeColor-metting-player-content-left-actions-reset">
+                        重 置
+                      </button>
+                      <button data-i18n="Preview" class="ump-changeColor-metting-player-content-left-actions-query">
+                        预 览
+                      </button>
+                    </div>
+                  </div>
+                  <div class="ump-changeColor-metting-player-content-left-bottom">
+                    <div class="ump-changeColor-metting-player-content-left-bottom-mic">
+                      <div class="ump-changeColor-metting-player-content-left-bottom-mic-icon"></div>
+                      <div data-i18n="Turn_off_mute"
+                        class="ump-changeColor-metting-player-content-left-bottom-mic-text">
+                        关闭静音
+                      </div>
+                    </div>
+                    <button data-i18n="End_meeting">结束会议</button>
+                  </div>
+                </div>
+                <div class="ump-changeColor-metting-player-content-right">
+                  <div class="ump-changeColor-metting-player-content-right-top">
+                    <div data-i18n="Participants">与会者（0）</div>
+                  </div>
+                  <div class="ump-changeColor-metting-player-content-right-mid">
+                    <input disabled type="search" data-i18n-placeholder="Search" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="ump-demo-route" data-id="phone-history">
+        <div id="phone-history-body">
+          <h2 data-i18n="Voice_Records">语音记录</h2>
+          <br />
+          <label><span data-i18n="Please_enter_the_caller_number">请输入主叫号码</span><input id="phone-history-celler"
+              type="text" value="" data-i18n-placeholder="Please_enter_the_caller_number" /></label>
+          <label><span data-i18n="Please_enter_the_callee_number">请输入被叫号码</span><input id="phone-history-callee"
+              type="text" value="" data-i18n-placeholder="Please_enter_the_callee_number" /></label>
+          <label><span data-i18n="start_time">开始时间</span><input id="phone-history-start" type="datetime-local"
+              value="" /></label>
+          <label><span data-i18n="end_time">结束时间</span><input id="phone-history-end" type="datetime-local"
+              value="" /></label>
+          <label><span data-i18n="Voice_status">语音状态</span>
+            <select id="phone-history-state" style="width: 200px" value="9">
+              <option data-i18n="All" value="9">全部</option>
+              <option data-i18n="Outgoing" value="0">呼出</option>
+              <option data-i18n="Incoming" value="1">呼入</option>
+            </select>
+          </label>
+          <label><button data-i18n="Query" id="phone-history-search">查询</button></label>
+        </div>
+      </div>
+      <div class="ump-demo-route" data-id="meeting-history">
+        <h2 data-i18n="Conference_Records">会议记录</h2>
+        <br />
+        <label><span data-i18n="Please_enter_the_meeting_topic">请输入会议主题</span><input id="meeting-history-celler"
+            type="text" value="" data-i18n-placeholder="Please_enter_the_meeting_topic" /></label>
+        <label><span data-i18n="start_time">开始时间</span><input id="meeting-history-start" type="datetime-local"
+            value="" /></label>
+        <label><span data-i18n="end_time">结束时间</span><input id="meeting-history-end" type="datetime-local"
+            value="" /></label>
+        <label><button data-i18n="Query" id="meeting-history-search">查询</button></label>
+      </div>
+      <div class="ump-demo-route" data-id="Monitoring-history">视频记录</div>
+      <div class="ump-demo-version">
+        <span id="ump-demo-version"></span>
+      </div>
+    </div>
+    <div class="ump-demo-right">
+      <div class="ump-demo-right-btn">
+        <div data-i18n="Log_Printing" class="ump-demo-right-tip" style="right: 300px">日志打印</div>
+        <button data-i18n="Clear_Printing" id="clear-logo-info-btn">清除打印</button>
+      </div>
+      <div id="log-info"></div>
+    </div>
+  </div>
+
+  <!-- ==================== UI 配置悬浮入口 & 侧边栏 ==================== -->
+  <style>
+    .umc * { box-sizing: border-box; }
+    .umc {
+      --umc-prim: #409eff;
+      --umc-prim-strong: #3a8ee6;
+      --umc-prim-soft: #ecf5ff;
+      --umc-bg: #f7f8fa;
+      --umc-surface: #ffffff;
+      --umc-border: #e4e7ed;
+      --umc-border-strong: #dcdfe6;
+      --umc-ink: #303133;
+      --umc-ink-2: #606266;
+      --umc-ink-3: #909399;
+      --umc-code-bg: #1e293b;
+      --umc-code: #e2e8f0;
+      --umc-code-dim: #94a3b8;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+      color: var(--umc-ink);
+    }
+
+    /* 悬浮按钮 */
+    .umc-fab {
+      position: fixed; right: 24px; bottom: 24px; width: 52px; height: 52px;
+      border-radius: 50%; border: none; padding: 0;
+      background: var(--umc-prim); color: #fff; cursor: grab;
+      box-shadow: 0 4px 14px rgba(64, 158, 255, .45);
+      display: flex; align-items: center; justify-content: center;
+      user-select: none; z-index: 9999;
+      transition: background .2s ease, box-shadow .2s ease, transform .2s ease;
+    }
+    .umc-fab:hover { background: var(--umc-prim-strong); box-shadow: 0 6px 18px rgba(64, 158, 255, .55); }
+    .umc-fab:active { transform: scale(.96); cursor: grabbing; }
+    .umc-fab:focus-visible { outline: 3px solid var(--umc-prim-soft); outline-offset: 2px; }
+
+    /* 侧边栏 */
+    .umc-panel {
+      position: fixed; top: 0; right: 0; width: 440px; max-width: 92vw; height: 100vh;
+      background: var(--umc-bg); box-shadow: -6px 0 24px rgba(0, 0, 0, .16);
+      z-index: 9998; display: flex; flex-direction: column;
+      transform: translateX(100%); transition: transform .28s cubic-bezier(.2, .8, .2, 1);
+    }
+    .umc-panel.open { transform: translateX(0); }
+    .umc-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 20px 16px; background: var(--umc-prim); color: #fff; flex: none;
+    }
+    .umc-header-title { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 600; line-height: 1; }
+    .umc-header-title svg { flex: none; opacity: .9; }
+    .umc-close {
+      background: none; border: none; padding: 4px; margin: -4px; cursor: pointer;
+      color: #fff; border-radius: 6px; display: flex; align-items: center; justify-content: center;
+      transition: background .2s ease;
+    }
+    .umc-close:hover { background: rgba(255, 255, 255, .18); }
+    .umc-close:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
+
+    .umc-body { flex: 1; overflow: auto; padding: 16px; }
+    .umc-note {
+      font-size: 12px; line-height: 1.6; color: var(--umc-ink-3);
+      background: var(--umc-surface); border: 1px solid var(--umc-border);
+      border-radius: 6px; padding: 9px 12px; margin: 0 0 16px;
+    }
+    .umc-note code { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--umc-prim); }
+
+    .umc-section { margin-bottom: 16px; }
+    .umc-section-title {
+      font-size: 13px; font-weight: 600; color: var(--umc-ink);
+      margin: 0 0 10px; display: flex; align-items: center; gap: 8px;
+    }
+    .umc-section-title::before {
+      content: ""; width: 3px; height: 13px; border-radius: 2px; background: var(--umc-prim); flex: none;
+    }
+
+    /* 表单 */
+    .umc-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+    .umc-label { font-size: 12px; color: var(--umc-ink-2); }
+    .umc-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+    .umc-row .umc-field { flex: 1; min-width: 90px; margin-bottom: 10px; }
+    .umc-control {
+      width: 100%; height: 32px; padding: 0 10px;
+      font-size: 13px; color: var(--umc-ink);
+      background: var(--umc-surface); border: 1px solid var(--umc-border-strong);
+      border-radius: 4px; transition: border-color .2s ease, box-shadow .2s ease;
+    }
+    .umc-control:hover { border-color: #c0c4cc; }
+    .umc-control:focus { outline: none; border-color: var(--umc-prim); box-shadow: 0 0 0 2px var(--umc-prim-soft); }
+    .umc-control::placeholder { color: var(--umc-ink-3); }
+    .umc-input-color { width: 100%; height: 32px; padding: 3px; border: 1px solid var(--umc-border-strong); border-radius: 4px; background: var(--umc-surface); cursor: pointer; }
+    .umc-textarea {
+      width: 100%; padding: 10px; font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+      color: var(--umc-ink-2); background: var(--umc-surface); border: 1px solid var(--umc-border-strong);
+      border-radius: 4px; resize: vertical; line-height: 1.6;
+      transition: border-color .2s ease, box-shadow .2s ease;
+    }
+    .umc-textarea:focus { outline: none; border-color: var(--umc-prim); box-shadow: 0 0 0 2px var(--umc-prim-soft); }
+
+    /* 按钮 */
+    .umc-btn-group { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+    .umc-btn {
+      height: 32px; padding: 0 14px; border-radius: 4px; cursor: pointer;
+      font-size: 13px; line-height: 1; display: inline-flex; align-items: center; justify-content: center;
+      background: var(--umc-surface); color: var(--umc-ink); border: 1px solid var(--umc-border-strong);
+      transition: border-color .2s ease, color .2s ease, background .2s ease, box-shadow .2s ease;
+    }
+    .umc-btn:hover { color: var(--umc-prim); border-color: var(--umc-prim); }
+    .umc-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--umc-prim-soft); }
+    .umc-btn--primary { background: var(--umc-prim); border-color: var(--umc-prim); color: #fff; }
+    .umc-btn--primary:hover { background: var(--umc-prim-strong); border-color: var(--umc-prim-strong); color: #fff; }
+    .umc-btn--ghost { color: var(--umc-prim); border-color: var(--umc-prim); background: transparent; }
+    .umc-btn--ghost:hover { background: var(--umc-prim-soft); }
+
+    /* 代码回显（签名元素：深色输出区） */
+    .umc-code-head {
+      display: flex; align-items: center; justify-content: space-between;
+      margin: 14px 0 0; padding: 0 2px 6px;
+    }
+    .umc-code-label { font-size: 12px; color: var(--umc-ink-2); }
+    .umc-code-dot { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--umc-code-dim); }
+    .umc-code-dot::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: #34d399; }
+    .umc-code {
+      background: var(--umc-code-bg); color: var(--umc-code); border: 1px solid #0f172a;
+      border-radius: 6px; padding: 12px 14px; margin: 0;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; line-height: 1.7;
+      white-space: pre-wrap; word-break: break-all; max-height: 200px; overflow: auto;
+    }
+    .umc-code-empty { color: var(--umc-code-dim); }
+
+    /* 通用属性键值对编辑器 */
+    .umc-kv-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; }
+    .umc-kv-row { display: flex; gap: 8px; align-items: center; }
+    .umc-kv-key { flex: 1 1 40%; min-width: 0; }
+    .umc-kv-value { flex: 1 1 60%; min-width: 0; }
+    .umc-kv-del {
+      flex: none; width: 30px; height: 30px; padding: 0; border-radius: 4px;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: transparent; color: var(--umc-ink-3); border: 1px solid transparent;
+      cursor: pointer; font-size: 16px; line-height: 1;
+      transition: color .2s ease, border-color .2s ease, background .2s ease, box-shadow .2s ease;
+    }
+    .umc-kv-del:hover { color: #f56c6c; border-color: #fde2e2; background: #fef0f0; }
+    .umc-kv-del:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--umc-prim-soft); }
+    .umc-kv-hint { font-size: 12px; color: var(--umc-ink-3); line-height: 1.6; margin: 8px 0 0; }
+    .umc-kv-hint code {
+      font-family: ui-monospace, Consolas, monospace; font-size: 11px;
+      color: var(--umc-prim); background: var(--umc-prim-soft); padding: 1px 4px; border-radius: 3px;
+    }
+
+    /* 查询输出 */
+    .umc-output {
+      background: #f6f8fa; border: 1px solid var(--umc-border); border-radius: 4px;
+      padding: 10px 12px; margin: 12px 0 0; max-height: 220px; overflow: auto;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; line-height: 1.6;
+      color: var(--umc-ink-2); white-space: pre-wrap; word-break: break-all;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .umc-panel { transition: none; }
+      .umc-fab, .umc-btn, .umc-control, .umc-textarea, .umc-close { transition: none; }
+    }
+  </style>
+
+  <div class="umc">
+    <button id="ui-config-fab" class="umc-fab" title="UI 组件样式配置" data-i18n-title="UI_style_config" aria-label="打开 UI 组件样式配置" data-i18n-aria-label="UI_style_config_open">
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="3"></circle>
+        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+      </svg>
+    </button>
+
+    <div id="ui-config-panel" class="umc-panel">
+      <div class="umc-header">
+        <div class="umc-header-title">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span data-i18n="UI_style_config">UI 组件样式配置</span>
+        </div>
+        <button id="ui-config-panel-close" class="umc-close" aria-label="关闭" data-i18n-aria-label="Close">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        </button>
+      </div>
+
+      <div class="umc-body">
+        <p class="umc-note"><span data-i18n="UI_style_config_note_1">配置优先级：业务 style 参数 &gt; </span><code>setStyle</code><span data-i18n="UI_style_config_note_2"> 设置值 &gt; SDK 默认值。选择组件并填写字段后，下方会实时生成可复制的代码。</span></p>
+
+        <div class="umc-section">
+          <h3 class="umc-section-title" data-i18n="UI_set_single_component_style">设置单个组件样式</h3>
+          <div class="umc-field">
+            <label class="umc-label" for="ui-config-id" data-i18n="UI_component_ID">组件 ID</label>
+            <select id="ui-config-id" class="umc-control">
+              <optgroup label="单实例组件" data-i18n-label="UI_single_instance_components">
+                <option value="ump-sdk-video-out-dialog" data-i18n="UI_opt_video_out_dialog">ump-sdk-video-out-dialog（视频通话弹窗）</option>
+                <option value="ump-sdk-caller-card" data-i18n="UI_opt_caller_card">ump-sdk-caller-card（来电卡片）</option>
+              </optgroup>
+              <optgroup label="多实例组件（事前预设）" data-i18n-label="UI_multi_instance_components">
+                <option value="ump-sdk-voice-out-dialog[0]" data-i18n="UI_opt_voice_out_dialog_0">ump-sdk-voice-out-dialog[0]（第1个语音通话/半双工）</option>
+                <option value="ump-sdk-voice-out-dialog[1]" data-i18n="UI_opt_voice_out_dialog_1">ump-sdk-voice-out-dialog[1]（第2个语音通话/半双工）</option>
+                <option value="ump-sdk-monitor-out-dialog[0]" data-i18n="UI_opt_monitor_out_dialog_0">ump-sdk-monitor-out-dialog[0]（第1个监控）</option>
+                <option value="ump-sdk-monitor-out-dialog[1]" data-i18n="UI_opt_monitor_out_dialog_1">ump-sdk-monitor-out-dialog[1]（第2个监控）</option>
+                <option value="ump-sdk-group-card[0]" data-i18n="UI_opt_group_card_0">ump-sdk-group-card[0]（第1个群组）</option>
+                <option value="ump-sdk-metting-out-dialog[0]" data-i18n="UI_opt_metting_out_dialog_0">ump-sdk-metting-out-dialog[0]（第1个会议）</option>
+                <option value="ptz-wrap[0]" data-i18n="UI_opt_ptz_wrap_0">ptz-wrap[0]（第1个PTZ）</option>
+              </optgroup>
+            </select>
+          </div>
+          <div class="umc-field">
+            <label class="umc-label" for="ui-config-position">position</label>
+            <select id="ui-config-position" class="umc-control">
+              <option value="" data-i18n="UI_not_modified">（不修改）</option>
+              <option value="top-left">top-left</option>
+              <option value="top-right">top-right</option>
+              <option value="bottom-left">bottom-left</option>
+              <option value="bottom-right">bottom-right</option>
+              <option value="top-center">top-center</option>
+              <option value="bottom-center">bottom-center</option>
+            </select>
+          </div>
+          <div class="umc-field">
+            <label class="umc-label" data-i18n="UI_offset">位移</label>
+            <div class="umc-row">
+              <div class="umc-field">
+                <label class="umc-label" for="ui-config-offsetX">offsetX</label>
+                <input id="ui-config-offsetX" class="umc-control" type="number" placeholder="0">
+              </div>
+              <div class="umc-field">
+                <label class="umc-label" for="ui-config-offsetY">offsetY</label>
+                <input id="ui-config-offsetY" class="umc-control" type="number" placeholder="0">
+              </div>
+            </div>
+          </div>
+          <div class="umc-field">
+            <label class="umc-label" data-i18n="UI_size">尺寸</label>
+            <div class="umc-row">
+              <div class="umc-field">
+                <label class="umc-label" for="ui-config-width">width</label>
+                <input id="ui-config-width" class="umc-control" type="text" data-i18n-placeholder="UI_width_placeholder" placeholder="如 320px">
+              </div>
+              <div class="umc-field">
+                <label class="umc-label" for="ui-config-height">height</label>
+                <input id="ui-config-height" class="umc-control" type="text" data-i18n-placeholder="UI_height_placeholder" placeholder="如 240px">
+              </div>
+            </div>
+          </div>
+          <!-- <div class="umc-field">
+            <label class="umc-label">字号</label>
+            <div class="umc-row">
+              <div class="umc-field">
+                <label class="umc-label" for="ui-config-tipFontSize">tipFontSize</label>
+                <input id="ui-config-tipFontSize" class="umc-control" type="number" placeholder="14">
+              </div>
+              <div class="umc-field">
+                <label class="umc-label" for="ui-config-titleFontSize">titleFontSize</label>
+                <input id="ui-config-titleFontSize" class="umc-control" type="number" placeholder="16">
+              </div>
+              <div class="umc-field">
+                <label class="umc-label" for="ui-config-closeSize">closeSize</label>
+                <input id="ui-config-closeSize" class="umc-control" type="number" placeholder="36">
+              </div>
+            </div>
+          </div> -->
+          <div class="umc-field">
+            <label class="umc-label" data-i18n="UI_other_attributes">其他属性（组件属性 / 自定义）</label>
+            <div id="ui-config-kv-list" class="umc-kv-list"></div>
+            <button id="ui-config-kv-add" class="umc-btn umc-btn--ghost" type="button" data-i18n="UI_add_attribute">＋ 添加属性</button>
+            <p class="umc-kv-hint"><span data-i18n="UI_attribute_hint_1">属性名任意，值支持数字 / 字符串 / true&nbsp;/&nbsp;false / JSON（如 </span><code>{"width":'800px',"height":'450px'}</code><span data-i18n="UI_attribute_hint_2">）</span></p>
+          </div>
+          <div class="umc-btn-group">
+            <button id="ui-config-btn-set" class="umc-btn umc-btn--primary" data-i18n="UI_set_style">设置样式</button>
+            <button id="ui-config-btn-get" class="umc-btn" data-i18n="UI_query_current">查询当前</button>
+            <button id="ui-config-btn-reset" class="umc-btn umc-btn--ghost" data-i18n="UI_reset">重置</button>
+          </div>
+
+          <div class="umc-code-head">
+            <span class="umc-code-label" data-i18n="UI_generated_code">生成的代码</span>
+            <span class="umc-code-dot" data-i18n="UI_realtime_preview">实时预览</span>
+          </div>
+          <pre id="ui-config-code" class="umc-code"></pre>
+          <div class="umc-btn-group">
+            <button id="ui-config-btn-copy" class="umc-btn umc-btn--ghost" data-i18n="UI_copy_code">复制代码</button>
+          </div>
+        </div>
+
+        <div class="umc-section">
+          <h3 class="umc-section-title" data-i18n="UI_batch_settings">批量设置</h3>
+          <textarea id="ui-config-batch-input" class="umc-textarea" rows="7">{
+  "ump-sdk-voice-out-dialog[0]": { "position": "top-right", "offsetX": 100, "offsetY": 50 },
+  "ump-sdk-voice-out-dialog[1]": { "position": "top-right", "offsetX": 100, "offsetY": 250 },
+  "ump-sdk-video-out-dialog": { "position": "top-right", "offsetX": 100, "offsetY": 200 },
+  "ump-sdk-monitor-out-dialog[0]": { "position": "top-left", "offsetX": 20, "offsetY": 20, "width": "400px", "height": "300px" }
+}</textarea>
+          <div class="umc-btn-group">
+            <button id="ui-config-btn-batch-set" class="umc-btn umc-btn--primary" data-i18n="UI_batch_set">批量设置</button>
+          </div>
+        </div>
+
+        <div class="umc-section">
+          <h3 class="umc-section-title" data-i18n="UI_query_and_reset">查询与重置</h3>
+          <div class="umc-btn-group">
+            <button id="ui-config-btn-get-all" class="umc-btn" data-i18n="UI_get_all_configs">获取所有配置</button>
+            <button id="ui-config-btn-get-ids" class="umc-btn" data-i18n="UI_get_configured_ids">获取所有已配置 ID</button>
+            <!-- <button id="ui-config-btn-get-instances" class="umc-btn">查询 Monitor 实例</button> -->
+            <button id="ui-config-btn-reset-all" class="umc-btn umc-btn--ghost" data-i18n="UI_reset_all">重置所有</button>
+          </div>
+          <pre id="ui-config-output" class="umc-output"></pre>
+        </div>
+
+        <!-- <div class="umc-section">
+          <h3 class="umc-section-title">测试消息提示</h3>
+          <div class="umc-btn-group">
+            <button id="ui-config-btn-show-msg" class="umc-btn">显示消息提示</button>
+          </div>
+          <p class="umc-note" style="margin:10px 0 0;">先设置 <code>ump-sdk-message[0]</code> 的 duration / offsetTop / firstTop，再点击此按钮查看效果。</p>
+        </div> -->
+      </div>
+    </div>
+  </div>
+
+  <script src="./js/huaweiSDK/ICPSDK_ALL.js" type="text/javascript" id="icpsdk-script"></script>
+  <script src="./js/huaweiSDK/yuv-player.js" type="text/javascript"></script>
+  <script src="./js/huaweiSDK/UMP_JS_SDK.js" type="text/javascript"></script>
+  <script src="./js/huaweiSDK/jquery.min.js" type="text/javascript"></script>
+  <script src="./js/huaweiSDK/sha256.min.js" type="text/javascript"></script>
+  <script src="./js/huaweiSDK/lang.js"></script>
+  <script src="./js/huaweiSDK/i18n-handler.js"></script>
+  <script>
+    let ump = null;
+    // 取当前语言的文案，供 alert 等动态提示使用
+    const i18nText = (key) =>
+      (translations[currentLang] && translations[currentLang][key]) || key;
+    // 跳转不同模块
+    function toDifferentModule(value) {
+      const routeDomList = document.getElementsByClassName("ump-demo-route");
+      Array.from(routeDomList).forEach((item) => {
+        if (item.dataset.id === value) {
+          item.style.display = "block";
+        } else {
+          item.style.display = "none";
+        }
+      });
+    }
+    // 初始化
+    const sdkinitDom = document.getElementsByClassName(
+      "ump-demo-route-sdkinit"
+    );
+    sdkinitDom[0].addEventListener("click", () => {
+      toDifferentModule("sdkinit");
+    });
+    //退出登录
+    const logouttDom = document.getElementsByClassName(
+      "ump-demo-route-logout"
+    );
+    logouttDom[0].addEventListener("click", () => {
+      if (ump) {
+        ump.logout();
+        ump = null;
+      }
+    });
+    $("#sdkinit-btn1").click(() => {
+      const config = {
+        mdcIP: $("#sdkinit-input5").val(),
+        isdn: $("#sdkinit-input3").val(),
+        isdnPwd: $("#sdkinit-input4").val(),
+        url: "",
+        mode: $("#modeSelect").val(),
+        callback: (res) => {
+
+        },
+        logCallback: (res) => {
+          const text = $("#log-info").text();
+          $("#log-info").text(text + "\n" + res);
+          $("#log-info").animate({
+            scrollTop: document.getElementById("log-info").scrollHeight + "px",
+          }, 800);
+        },
+      };
+
+      ump = new UMPSDK(config);
+
+      ump.pendingLoginData = {
+        isdn: config.isdn,
+        isdnPwd: config.isdnPwd
+      };
+    });
+    $(document).ready(function () {
+      // 恢复上次选择
+      const savedMode = localStorage.getItem("ump_selected_mode");
+      if (savedMode) {
+        $("#modeSelect").val(savedMode);
+      }
+
+      // 切换时保存并刷新
+      $("#modeSelect").on("change", function () {
+        localStorage.setItem("ump_selected_mode", $(this).val());
+        location.reload();
+      });
+    });
+    UMPSDK.sdkRegister({
+      eventType: "VoiceNotify",
+      eventName: "OnDialInRinging",
+      callback: (data) => {
+        console.log(4444, data);
+      },
+    });
+    // 仅为demo展示，正式使用可不用
+    $("#clear-logo-info-btn").click(() => {
+      const text = $("#log-info").text();
+      $("#log-info").text("");
+    });
+    // 语音点呼
+    const voiceDom = document.getElementsByClassName("ump-demo-route-voice");
+    voiceDom[0].addEventListener("click", () => {
+      toDifferentModule("voice");
+    });
+    $("#voice-btn1").click(() => {
+      const style = {
+        posX: undefined,
+        posY: undefined,
+        width: undefined,
+        height: undefined,
+        borderColor: undefined,
+        bgColor: $("#ump-phone-card-body-input1").val(),
+      };
+      ump.voice.dial($("#voice-input1").val(), style);
+    });
+    // 半双工点呼发起/抢话
+    const halfDialDom = document.getElementsByClassName("ump-demo-route-halfdial");
+    halfDialDom[0].addEventListener("click", () => {
+      toDifferentModule("halfdial");
+    });
+    $("#halfdial-btn1").click(() => {
+      const style = {
+        posX: undefined,
+        posY: undefined,
+        width: undefined,
+        height: undefined,
+        borderColor: undefined,
+        bgColor: $("#ump-phone-card-body-input1").val(),
+      };
+      ump.voice.halfDial($("#halfdial-input1").val(), style);
+    });
+    // 发起PSTN/PLMN电话呼叫
+    const dialoutDom = document.getElementsByClassName("ump-demo-route-dialout");
+    dialoutDom[0].addEventListener("click", () => {
+      toDifferentModule("dialout");
+    });
+    $("#dialout-btn1").click(() => {
+      const style = {
+        posX: undefined,
+        posY: undefined,
+        width: undefined,
+        height: undefined,
+        borderColor: undefined,
+        bgColor: $("#ump-phone-card-body-input1").val(),
+      };
+      ump.voice.dialout($("#dialout-input1").val(), style);
+    });
+    // 发起PSTN/PLMN电话呼叫广播
+    const dialoutBroadcastDom = document.getElementsByClassName("ump-demo-route-dialout_broadcast");
+    dialoutBroadcastDom[0].addEventListener("click", () => {
+      toDifferentModule("dialout_broadcast");
+    });
+    $("#dialout-broadcast-btn1").click(() => {
+      const style = {
+        posX: undefined,
+        posY: undefined,
+        width: undefined,
+        height: undefined,
+        borderColor: undefined,
+        bgColor: $("#ump-phone-card-body-input1").val(),
+      };
+      // 获取语音文件路径和音频文件Base64流（注意：两者只能输入其中一个）
+      const to = $("#dialout-broadcast-input1").val();
+      const audioFile = $("#dialout-broadcast-input2").val();
+      const audioBase64 = $("#dialout-broadcast-input3").val();
+
+      const param = {
+        to: to,
+        audioFile: audioFile || undefined,
+        audioBase64: audioBase64 || undefined
+      };
+
+      ump.voice.dialoutBroadcast(param, style);
+    });
+    // 视频电话
+    const videoDom = document.getElementsByClassName("ump-demo-route-video");
+    videoDom[0].addEventListener("click", () => {
+      toDifferentModule("video");
+    });
+    $("#video-btn1").click(() => {
+      const style = {
+        bgColor: $("#ump-phone-card-body-input1").val(),
+      };
+
+      const containerId = $("#modeSelect").val() === 'explore_more' ? "video_box1" : undefined;
+
+      ump.video.dial($("#video-input1").val(), style, containerId);
+    });
+    // 共享桌面
+    const windowShare = document.getElementsByClassName(
+      "ump-demo-route-WindowShare"
+    );
+    windowShare[0].addEventListener("click", () => {
+      toDifferentModule("windowShare");
+    });
+    $("#windowShare-btn1").click(() => {
+      const cid = $("#windowShare-input1").val();
+      const windowName = $("#windowShare-item-select1").val();
+      ump.windowShare.dial(cid, windowName);
+    });
+    // 停止共享桌面
+    const windowNoShare = document.getElementsByClassName(
+      "ump-demo-route-WindowNoShare"
+    );
+    windowNoShare[0].addEventListener("click", () => {
+      toDifferentModule("windowNoShare");
+    });
+    $("#windowNoShare-btn1").click(() => {
+      const cid = $("#windowShare-input1").val();
+      ump.windowShare.stop(cid);
+    });
+
+    // 查询视频信息
+    const queryvideoinfo = document.getElementsByClassName(
+      "ump-demo-route-queryvideoinfo"
+    );
+    queryvideoinfo[0].addEventListener("click", () => {
+      toDifferentModule("queryvideoinfo");
+    });
+    $("#queryvideoinfo-btn1").click(() => {
+      const cid = $("#queryvideoinfo-input1").val();
+      ump.monitor.queryvideoinfo(cid);
+    });
+    // PTZ操作
+    const ptzctrlCamera = document.getElementsByClassName(
+      "ump-demo-route-ptz"
+    );
+    ptzctrlCamera[0].addEventListener("click", () => {
+      toDifferentModule("video_ptz");
+    });
+    $("#video-ptz-btn1").click(() => {
+      const to = $("#video-ptz-input1").val();
+      const act = $("#video-ptz-input2").val();
+      const value = $("#video-ptz-input3").val();
+      const body = $("#video-ptz-input4").val();
+      const param = {
+        to: to,
+        act: act,
+        value: value,
+        body: body,
+      };
+      ump.monitor.ptzctrlCamera(param);
+    });
+    // 视频监控
+    const monitorDom = document.getElementsByClassName(
+      "ump-demo-route-monitor"
+    );
+    monitorDom[0].addEventListener("click", () => {
+      toDifferentModule("monitor");
+    });
+    $("#monitor_close").click(() => {
+      const target = $("#monitor_close_input1").val();
+      ump.monitor.dialCloseAll(target)
+    })
+    $("#monitor-btn1").click(() => {
+      const style = {
+      };
+      const target = $("#monitor-input1").val();
+      const fmt = $("#monitor-item-select1").val(); // 分辨率
+      const mute = $("#monitor-item-select2").val(); // 伴音
+      const confirm = $("#monitor-item-select3").val(); // 接听方式
+      const camera = $("#monitor-item-select4").val(); // 选择摄像头
+      ump.monitor.dial(target, fmt, mute, confirm, camera, style, "videomonitor1");
+    });
+    // 视频监控两路
+    $('#monitor-btn2').click(() => {
+      const style = {
+      };
+      ump.monitor.dial("1363002", "1080P", 0, 0, 0, style, "videomonitor1");
+      ump.monitor.dial("1363003", "1080P", 0, 0, 0, style, "videomonitor2");
+    });
+    // 更新第一路视频
+    $("#monitor-btn3").click(() => {
+      const style = {
+      };
+      // const target1 = $("#monitor-ipt222").val();
+      // if (!target1) {
+      //   return alert("请填写监控1 isdn");
+      // }
+      ump.monitor.dial("1033", "1080P", 0, 0, 0, style, "videomonitor1");
+    });
+    // 群组组呼
+    const groupCallDom = document.getElementsByClassName(
+      "ump-demo-route-group-call"
+    );
+    groupCallDom[0].addEventListener("click", () => {
+      toDifferentModule("group-call");
+    });
+    $("#group-call-btn1").click(() => {
+      const style = {
+        bgColor: $("#ump-group-card-body-changeColor-input").val(),
+      };
+      ump.group.open($("#group-call-input1").val(), style);
+    });
+
+    let monitorGrid = null;
+
+    // 创建宫格
+    $("#monitor_Create_grid").click(() => {
+      const count = Number($("#monitor_Create_grid_Select").val());
+
+      // 避免重复创建
+      if (monitorGrid) {
+        return
+      }
+
+      console.log('生成宫格布局', count);
+
+      monitorGrid = ump.monitor.createGridLayout({
+        count,
+        containerId: 'monitor_Create_grid_box'
+      });
+
+      monitorGrid.itemIds.forEach((id, index) => {
+        console.log(id, index);
+      });
+    });
+
+    // 切换 4 / 6 / 9
+    $("#monitor_Create_grid_Select").on("change", function () {
+      if (!monitorGrid) return ump.showMessage("monitor_Create_grid_text", "warning");
+
+      const newCount = Number(this.value);
+      const itemIds = monitorGrid.switchCount(newCount);
+
+      itemIds.forEach((id, index) => {
+        console.log(id, index);
+      });
+    });
+
+    // 销毁宫格
+    $("#monitor_destroy_grid").click(() => {
+      if (!monitorGrid) return ump.showMessage("monitor_Create_grid_text", "warning");
+
+      console.log('销毁宫格布局');
+
+      monitorGrid.destroy();
+      monitorGrid = null;
+
+      // 可选：清空容器
+      $("#monitor_Create_grid_box").empty();
+    });
+
+    $('#gard_video_surveillance').click(() => {
+      if (!monitorGrid) return ump.showMessage("monitor_Create_grid_text", "warning");
+
+      const isdnStr = $('#monitor_grid_isdn').val().trim();
+      const idStr = $('#monitor_grid_id').val().trim();
+      const fmt = $("#monitor-item-select12").val(); // 分辨率
+      if (!isdnStr || !idStr) {
+        return ump.showMessage("monitor_Create_grid_text2", "warning");
+      }
+
+      const isdnArr = isdnStr.split(',').map(s => s.trim()).filter(Boolean);
+      const idArr = idStr.split(',').map(s => s.trim()).filter(Boolean);
+
+      const isdnSet = new Set();
+      for (const i of isdnArr) {
+        if (isdnSet.has(i)) {
+          return ump.showMessage(`monitor_Create_grid_text3`, "warning");
+        }
+        isdnSet.add(i);
+      }
+
+      const idSet = new Set();
+      for (const i of idArr) {
+        if (idSet.has(i)) {
+          return ump.showMessage(`monitor_Create_grid_text4`, "warning");
+        }
+        idSet.add(i);
+      }
+
+      if (isdnArr.length > monitorGrid.itemIds.length || idArr.length > monitorGrid.itemIds.length) {
+        return ump.showMessage(`monitor_Create_grid_text5`, "warning");
+      }
+
+      const len = Math.min(isdnArr.length, idArr.length);
+      for (let i = 0; i < len; i++) {
+        const deviceIsdn = isdnArr[i];
+        const gridId = idArr[i];
+
+        console.log(`拨号 -> ISDN: ${deviceIsdn}, 子项ID: ${gridId}`);
+
+        const style = { posX: 0, posY: 0, width: 400, height: 270 };
+
+        ump.monitor.dial(deviceIsdn, fmt, 0, 0, 0, style, gridId);
+      }
+    });
+    // 短信发送
+    const messageSendDom = document.getElementsByClassName(
+      "ump-demo-route-message-send"
+    );
+    messageSendDom[0].addEventListener("click", () => {
+      toDifferentModule("message-send");
+    });
+    $("#message-send-btn1").click(() => {
+      const value = $("#message-send-input1").val();
+      if (value) {
+        const targets = value.split(",");
+        ump.msg.send(targets, $("#message-send-textarea1").val());
+      }
+    });
+    $("#message-send-textarea1").change(() => {
+      let STR = this.stringToByte(
+        document.getElementById("message-send-textarea1").value
+      );
+      if (STR.length > 10000) {
+        ump.showMessage("SMS1000", "warning");
+      }
+    });
+    //字符串转字节序列
+    function stringToByte(str) {
+      var bytes = new Array();
+      var len, c;
+      len = str.length;
+      for (var i = 0; i < len; i++) {
+        c = str.charCodeAt(i);
+        if (c >= 0x010000 && c <= 0x10ffff) {
+          bytes.push(((c >> 18) & 0x07) | 0xf0);
+          bytes.push(((c >> 12) & 0x3f) | 0x80);
+          bytes.push(((c >> 6) & 0x3f) | 0x80);
+          bytes.push((c & 0x3f) | 0x80);
+        } else if (c >= 0x000800 && c <= 0x00ffff) {
+          bytes.push(((c >> 12) & 0x0f) | 0xe0);
+          bytes.push(((c >> 6) & 0x3f) | 0x80);
+          bytes.push((c & 0x3f) | 0x80);
+        } else if (c >= 0x000080 && c <= 0x0007ff) {
+          bytes.push(((c >> 6) & 0x1f) | 0xc0);
+          bytes.push((c & 0x3f) | 0x80);
+        } else {
+          bytes.push(c & 0xff);
+        }
+      }
+      return bytes;
+    }
+    // 彩信发送
+    const messageMMSSendDom = document.getElementsByClassName(
+      "ump-demo-route-message-mms-send"
+    );
+    messageMMSSendDom[0].addEventListener("click", () => {
+      toDifferentModule("message-mms-send");
+    });
+    // 选中文件
+    let file;
+    document
+      .getElementById("message-mms-send-input2")
+      .addEventListener("change", function (event) {
+        file = event.target.files[0];
+      });
+    $("#message-mms-send-btn1").click(() => {
+      const targets = $("#message-mms-send-input1").val().split(",");
+      ump.msg.send(targets, "", file);
+    });
+    //即时会议
+    const mettingImmediatelyDom = document.getElementsByClassName(
+      "ump-demo-route-metting-immediately"
+    );
+    mettingImmediatelyDom[0].addEventListener("click", () => {
+      toDifferentModule("metting-immediately");
+    });
+    $("#metting-immediately-btn1").click(() => {
+      const carmerStatus = $("#metting-immediately-carmer").prop("checked");
+      const macStatus = $("#metting-immediately-mc").prop("checked");
+      console.log(
+        carmerStatus,
+        macStatus,
+        "===========macStatus=============="
+      );
+      const isdnList = $("#metting-immediately-input1").val().split(",");
+      console.log(isdnList);
+      const memberInfos = [];
+      if (isdnList.length > 0) {
+        isdnList.forEach((item) => {
+          let number = item;
+          let name = '';
+          if (item.includes('/')) {
+            [number, name] = item.split('/');
+          }
+          const info = {
+            number,
+            name,
+            isCamera: "true",
+            isWatchOnly: "false",
+            h265: "true",
+          };
+          memberInfos.push(info);
+        });
+      }
+      if (memberInfos.length > 0) {
+        const obj = {
+          confRate: undefined,
+          memberInfos,
+          windowInfo: undefined,
+          style: undefined,
+          carmerStatus: carmerStatus,
+          macStatus: macStatus,
+        };
+        const style = {
+          posX: "",
+          posY: "",
+          width: "",
+          height: "",
+          borderColor: "",
+          bgColor: $("#ump-changeColor-metting-player-content-input").val(),
+        };
+        ump.metting.dial("immediately", obj, style);
+      } else {
+        ump.showMessage("ISDN_number_of_the_participants", "error");
+      }
+    });
+    //预约会议
+    const mettingAppointDom = document.getElementsByClassName(
+      "ump-demo-route-metting-appoint"
+    );
+    mettingAppointDom[0].addEventListener("click", () => {
+      toDifferentModule("metting-appoint");
+    });
+    $("#metting-appoint-btn1").click(() => {
+      const carmerStatus = $("#metting-immediately-carmer").prop("checked");
+      const macStatus = $("#metting-immediately-mc").prop("checked");
+      const isdnList = $("#metting-appoint-input1").val().split(",");
+      let UTC = $("#metting-appoint-Data").val();
+      if (new Date(UTC).getTime() - new Date().getTime() < 3600000) {
+        ump.showMessage(
+          "scheduled_meeting_1_hour",
+          "error"
+        );
+        return;
+      }
+      UTC_List = UTC.split("T");
+      const memberInfos = [];
+      if (isdnList.length > 0) {
+        isdnList.forEach((item) => {
+          let number = item;
+          let name = '';
+          if (item.includes('/')) {
+            [number, name] = item.split('/');
+          }
+          const info = {
+            number,
+            name,
+            isCamera: "false",
+            isWatchOnly: "false",
+            h265: "true",
+          };
+          memberInfos.push(info);
+        });
+      }
+
+      /*获取北京时间*/
+      let beijingtime = `${UTC_List[0]} ${UTC_List[1]}:00`;
+      /*北京时间与UTC时间*/
+      let timeParse =
+        Date.parse(beijingtime) + new Date().getTimezoneOffset() * 60 * 1000;
+      /**/
+      let strtime = new Date(timeParse).toLocaleString();
+      // 将日期转换为时间戳
+      let date1 = new Date(strtime).getTime();
+      // 将时间戳加1000毫秒,转化为日期格式,并将
+      // var item1 = new Date(time1 + 1000).toLocaleString().replace(/\//g, "-");
+      let date = new Date(date1 + 1000);
+      let Y = date.getFullYear() + "-";
+      let M =
+        (date.getMonth() + 1 < 10
+          ? "0" + (date.getMonth() + 1)
+          : date.getMonth() + 1) + "-";
+      var D =
+        (date.getDate() < 10 ? "0" + date.getDate() : date.getDate()) + " ";
+      var h =
+        (date.getHours() < 10 ? "0" + date.getHours() : date.getHours()) +
+        ":";
+      var m =
+        (date.getMinutes() < 10
+          ? "0" + date.getMinutes()
+          : date.getMinutes()) + ":";
+      var s =
+        date.getSeconds() < 10
+          ? "0" + date.getSeconds()
+          : date.getSeconds() + "";
+      strtime = Y + M + D + h + m + s;
+      const obj = {
+        confRate: undefined,
+        time: `${strtime} UTC`,
+        timeZone: "58",
+        timeZoneName: "Asia/Shanghai",
+        memberInfos,
+        carmerStatus: !carmerStatus,
+        macStatus: !macStatus,
+      };
+      const style = {
+        posX: "",
+        posY: "",
+        width: "",
+        height: "",
+        borderColor: "",
+        bgColor: $("#ump-changeColor-metting-player-content-input").val(),
+      };
+      ump.metting.dial("appoint", obj, style);
+    });
+    //加入会议
+    const mettingJoinDom = document.getElementsByClassName(
+      "ump-demo-route-metting-join"
+    );
+    mettingJoinDom[0].addEventListener("click", () => {
+      toDifferentModule("metting-join");
+    });
+    $("#metting-join-btn1").click(() => {
+      const confId = $("#metting-join-input1").val();
+      const unifiedAccessCode = $("#metting-join-input2").val();
+      const passcode = $("#metting-join-input3").val();
+      const style = {
+        posX: "",
+        posY: "",
+        width: "",
+        height: "",
+        borderColor: "",
+        bgColor: $("#ump-changeColor-metting-player-content-input").val(),
+      };
+      let obj = {
+        confId: confId,
+        unifiedAccessCode: unifiedAccessCode,
+        passcode: passcode,
+      };
+      ump.activeMetting(obj, style);
+    });
+    // 用户状态查询
+    const queryUserStatusDom = document.getElementsByClassName(
+      "ump-demo-route-query-userStatus"
+    );
+    queryUserStatusDom[0].addEventListener("click", () => {
+      toDifferentModule("query-userStatus");
+    });
+    $("#query-userStatus-btn1").click(() => {
+      const value = $("#query-userStatus-input1").val();
+      let isdnList;
+      if (value) {
+        isdnList = value.split(",");
+      } else {
+        ump.showMessage("ubscribed_ISDN_number", "warning");
+        return;
+      }
+      ump.subscribe.userStatus(isdnList);
+    });
+    // 群组查询
+    const queryGroupDom = document.getElementsByClassName(
+      "ump-demo-route-query-group"
+    );
+    queryGroupDom[0].addEventListener("click", () => {
+      toDifferentModule("query-group");
+      $("#query-group-btn1").click(() => {
+        const offset = $("#query-group-input1").val();
+        const limit = $("#query-group-input2").val();
+        const category = $("#group-item-select1").val();
+        ump.group.queryList(offset, limit, category);
+      });
+    });
+    // 群组成员查询
+    const queryGroupMemberDom = document.getElementsByClassName(
+      "ump-demo-route-query-groupMember"
+    );
+    queryGroupMemberDom[0].addEventListener("click", () => {
+      toDifferentModule("query-groupMember");
+      $("#query-groupMember-btn1").click(() => {
+        const grpid = $("#query-groupMember-input1").val();
+        const offset = $("#query-groupMember-input2").val();
+        const limit = $("#query-groupMember-input3").val();
+        if (!grpid) {
+          ump.showMessage("enter_the_group_number", "warning");
+          return;
+        }
+        ump.group.queryMembers(grpid, offset, limit);
+      });
+    });
+    // 部门查询
+    const queryDepartmentDom = document.getElementsByClassName(
+      "ump-demo-route-query-department"
+    );
+    queryDepartmentDom[0].addEventListener("click", () => {
+      toDifferentModule("query-department");
+      $("#query-department-btn1").click(() => {
+        const name = $("#query-department-input1").val();
+        ump.department.queryList(name);
+      });
+    });
+    // 部门成员查询
+    const queryDepartmentMemDom = document.getElementsByClassName(
+      "ump-demo-route-query-departmentMember"
+    );
+    queryDepartmentMemDom[0].addEventListener("click", () => {
+      toDifferentModule("query-departmentMember");
+      $("#query-departmentMember-btn1").click(() => {
+        const offset = $("#query-departmentMember-input1").val();
+        const limit = $("#query-departmentMember-input2").val();
+        const category = $("#departmentMember-item-select1").val();
+        ump.department.queryMembers(offset, limit, category);
+      });
+    });
+    // GIS订阅
+    const gisSubscripDom = document.getElementsByClassName(
+      "ump-demo-route-GIS-subscription"
+    );
+    gisSubscripDom[0].addEventListener("click", () => {
+      toDifferentModule("GIS-subscription");
+      $("#GIS-subscription-btn1").click(() => {
+        const value = $("#GIS-subscription-input1").val();
+        let isdnList;
+        if (value) {
+          isdnList = value.split(",");
+        } else {
+          ump.showMessage("Please_enter_the_ISDN", "warning");
+          return;
+        }
+        ump.gis.subscribeGIS(isdnList);
+      });
+    });
+    // GIS轨迹查询
+    const queryGISTrackDom = document.getElementsByClassName(
+      "ump-demo-route-GIS-track"
+    );
+    queryGISTrackDom[0].addEventListener("click", () => {
+      toDifferentModule("GIS-track");
+      $("#GIS-track-btn1").click(() => {
+        const ueid = $("#GIS-track-input1").val();
+        const begintime = $("#GIS-track-start").val();
+        const endtime = $("#GIS-track-end").val();
+        const offset = $("#GIS-track-input2").val();
+        const limit = $("#GIS-track-input3").val();
+        const policy = $("#GIS-track-select1").val();
+        const maxnum = $("#GIS-track-input4").val();
+
+        ump.gis.queryTrack(
+          ueid,
+          begintime,
+          endtime,
+          offset,
+          limit,
+          policy,
+          maxnum
+        );
+      });
+    });
+    // 自定义主题风格
+    const domTopic = document.getElementsByClassName("ump-demo-route-topic");
+    domTopic[0].addEventListener("click", () => {
+      toDifferentModule("topic");
+    });
+    // 变更主页布局
+    const layerDom = document.getElementsByClassName(
+      "ump-topic-box-body-action-query"
+    );
+    layerDom[0].addEventListener("click", () => {
+      // 标题栏背景
+      const titleDom = document.getElementsByClassName("ump-demo-title");
+      titleDom[0].style.backgroundColor = $(
+        "#ump-topic-box-body-title-bar"
+      ).val();
+      // 标题栏文字
+      titleDom[0].style.color = $("#ump-topic-box-body-title-text").val();
+      // 左侧菜单栏背景色
+      const leftContiner = document.getElementsByClassName("ump-demo-left");
+      const leftLevel2Title = document.getElementsByClassName(
+        "ump-demo-text-center "
+      );
+      leftContiner[0].style.backgroundColor = $(
+        "#ump-topic-box-body-continer-left-back"
+      ).val();
+      for (let i = 0; i < leftLevel2Title.length; i++) {
+        leftLevel2Title[i].style.color = $(
+          "#ump-topic-box-body-continer-left-level2Title"
+        ).val();
+      }
+      // 左侧一级标题/左侧一级标题背景色
+      const leftLevel1Title =
+        document.getElementsByClassName("ump-demo-left-tip");
+      for (let i = 0; i < leftLevel1Title.length; i++) {
+        leftLevel1Title[i].style.color = $(
+          "#ump-topic-box-body-continer-left-level1Title"
+        ).val();
+        leftLevel1Title[i].style.backgroundColor = $(
+          "#ump-topic-box-body-continer-left-level1TitleBack"
+        ).val();
+      }
+      // 左侧二级标题/左侧二级标题背景色
+      for (let i = 0; i < leftLevel2Title.length; i++) {
+        leftLevel2Title[i].style.color = $(
+          "#ump-topic-box-body-continer-left-level2Title"
+        ).val();
+      }
+      // 中间操作栏背景色、文字颜色
+      const midContiner = document.getElementsByClassName("ump-demo-middle");
+      midContiner[0].style.backgroundColor = $(
+        "#ump-topic-box-body-continer-mid-back"
+      ).val();
+      //输出栏背景色
+      const rightContiner = document.getElementsByClassName("ump-demo-right");
+      rightContiner[0].style.backgroundColor = $(
+        "#ump-topic-box-body-continer-right-back"
+      ).val();
+    });
+    // 重置主页布局
+    const rejectedResultDom = document.getElementsByClassName(
+      "ump-topic-box-body-action-reset"
+    );
+    rejectedResultDom[0].addEventListener("click", () => {
+      document.getElementById("ump-topic-box-body-title-bar").value =
+        "#409eff";
+      document.getElementById("ump-topic-box-body-title-text").value =
+        "#ffffff";
+      document.getElementById("ump-topic-box-body-continer-left-back").value =
+        "#ffffff";
+      document.getElementById(
+        "ump-topic-box-body-continer-left-level1Title"
+      ).value = "#000000";
+      document.getElementById(
+        "ump-topic-box-body-continer-left-level2Title"
+      ).value = "#409eff";
+      document.getElementById(
+        "ump-topic-box-body-continer-left-level1TitleBack"
+      ).value = "#e5eaf0";
+      document.getElementById("ump-topic-box-body-continer-mid-back").value =
+        "#ffffff";
+      document.getElementById(
+        "ump-topic-box-body-continer-right-back"
+      ).value = "#ffffff";
+      const titleDom = document.getElementsByClassName("ump-demo-title");
+      const leftContiner = document.getElementsByClassName("ump-demo-left");
+      const leftLevel1Title =
+        document.getElementsByClassName("ump-demo-left-tip");
+      const leftLevel2Title = document.getElementsByClassName(
+        "ump-demo-text-center"
+      );
+      const midContiner = document.getElementsByClassName("ump-demo-middle");
+      const rightContiner = document.getElementsByClassName("ump-demo-right");
+      titleDom[0].style.backgroundColor = "#409eff";
+      titleDom[0].style.color = "#ffffff";
+      leftContiner[0].style.backgroundColor = "#ffffff";
+      for (let i = 0; i < leftLevel2Title.length; i++) {
+        leftLevel2Title[i].style.color = "#409eff";
+      }
+      for (let i = 0; i < leftLevel1Title.length; i++) {
+        leftLevel1Title[i].style.color = "#000000";
+        leftLevel1Title[i].style.backgroundColor = "#e5eaf0";
+      }
+      midContiner[0].style.backgroundColor = "#ffffff";
+      rightContiner[0].style.backgroundColor = "#ffffff";
+    });
+    // 变更语音呼叫、通话组件主题
+    const callQuery = document.getElementsByClassName(
+      "ump-phone-card-body-actions-query"
+    );
+    callQuery[0].addEventListener("click", () => {
+      const cardBackDom = document.getElementsByClassName(
+        "ump-phone-card-body"
+      );
+      const cardTitleDom = document.getElementsByClassName(
+        "ump-phone-card-body-title"
+      );
+      const cardContentDom = document.getElementsByClassName(
+        "ump-phone-card-body-content"
+      );
+      cardBackDom[0].style.backgroundColor = $(
+        "#ump-phone-card-body-input1"
+      ).val();
+      cardTitleDom[0].style.color = $(
+        "#ump-phone-card-body-input-title"
+      ).val();
+      cardContentDom[0].style.color = $(
+        "#ump-phone-card-body-input-content"
+      ).val();
+    });
+    // 重置语音呼叫、通话组件主题
+    const callReset = document.getElementsByClassName(
+      "ump-phone-card-body-actions-reset"
+    );
+    callReset[0].addEventListener("click", () => {
+      const cardBackDom = document.getElementsByClassName(
+        "ump-phone-card-body"
+      );
+      const cardTitleDom = document.getElementsByClassName(
+        "ump-phone-card-body-title"
+      );
+      const cardContentDom = document.getElementsByClassName(
+        "ump-phone-card-body-content"
+      );
+      document.getElementById("ump-phone-card-body-input1").value = "#044069";
+      document.getElementById("ump-phone-card-body-input-title").value =
+        "#ffffff";
+      document.getElementById("ump-phone-card-body-input-content").value =
+        "#99CEFB";
+      cardBackDom[0].style.backgroundColor = "#044069";
+      cardTitleDom[0].style.color = "#ffffff";
+      cardContentDom[0].style.color = "#99CEFB";
+    });
+    // 变更群组主题
+    const groupQueryDom = document.getElementsByClassName(
+      "ump-group-card-body-actions-query"
+    );
+    groupQueryDom[0].addEventListener("click", () => {
+      console.log(12313123123);
+      const groupBody = document.getElementsByClassName(
+        "ump-group-card-body"
+      );
+      groupBody[0].style.backgroundColor = $(
+        "#ump-group-card-body-changeColor-input"
+      ).val();
+    });
+    // 重置群组主题
+    const groupResetDom = document.getElementsByClassName(
+      "ump-group-card-body-actions-reset"
+    );
+    groupResetDom[0].addEventListener("click", () => {
+      const groupBody = document.getElementsByClassName(
+        "ump-group-card-body"
+      );
+      groupBody[0].style.backgroundColor = "#044069";
+      document.getElementById("ump-group-card-body-changeColor-input").value =
+        "#044069";
+    });
+    // 变更会议主题
+    const meetQueryDom = document.getElementsByClassName(
+      "ump-changeColor-metting-player-content-left-actions-query"
+    );
+    meetQueryDom[0].addEventListener("click", () => {
+      const meetingDom = document.getElementsByClassName(
+        "ump-changeColor-metting-player"
+      );
+      meetingDom[0].style.backgroundColor = $(
+        "#ump-changeColor-metting-player-content-input"
+      ).val();
+    });
+    // 重置会议主题
+    const meetResetDom = document.getElementsByClassName(
+      "ump-changeColor-metting-player-content-left-actions-reset"
+    );
+    meetResetDom[0].addEventListener("click", () => {
+      const meetingDom = document.getElementsByClassName(
+        "ump-changeColor-metting-player"
+      );
+      document.getElementById(
+        "ump-changeColor-metting-player-content-input"
+      ).value = "#044069";
+      meetingDom[0].style.backgroundColor = "#044069";
+    });
+    // 语音记录
+    const phoneHistoryDom = document.getElementsByClassName(
+      "ump-demo-route-phone-history"
+    );
+    const phoneHistorydoby = document.getElementById("phone-history-body");
+    phoneHistoryDom[0].addEventListener("click", () => {
+      toDifferentModule("phone-history");
+    });
+    // 查询语音记录
+    $("#phone-history-search").click(() => {
+      if (!ump) return;
+      const phoneCaller = $("#phone-history-celler").val();
+      const phoneCallee = $("#phone-history-callee").val();
+      const phoneStartTime = $("#phone-history-start").val();
+      const phoneEnd = $("#phone-history-end").val();
+      const phoneState = $("#phone-history-state").val();
+      if (!phoneStartTime && phoneEnd) {
+        alert(i18nText("Please_select_start_time"));
+        return;
+      }
+      if (phoneStartTime && !phoneEnd) {
+        alert(i18nText("Please_select_end_time"));
+        return;
+      }
+      if (
+        Date.parse(new Date(phoneStartTime)) > Date.parse(new Date(phoneEnd))
+      ) {
+        alert(i18nText("Start_time_not_later_than_end_time"));
+        return;
+      }
+      const style = `background:${$("#ump-phone-card-body-input1").val()}`;
+      ump.initPhoneHistoryCard(
+        phoneCaller,
+        phoneCallee,
+        phoneStartTime,
+        phoneEnd,
+        phoneState,
+        style
+      );
+    });
+    // 会议记录
+    const meetingHistoryDom = document.getElementsByClassName(
+      "ump-demo-route-meeting-history"
+    );
+    meetingHistoryDom[0].addEventListener("click", () => {
+      toDifferentModule("meeting-history");
+    });
+    // 查询会议记录
+    $("#meeting-history-search").click(() => {
+      if (!ump) return;
+      const meetingCaller = $("#meeting-history-celler").val();
+      const meetingStartTime = $("#meeting-history-start").val();
+      const meetingEnd = $("#meeting-history-end").val();
+      if (!meetingStartTime && meetingEnd) {
+        alert(i18nText("Please_select_start_time"));
+      }
+      if (meetingStartTime && !meetingEnd) {
+        alert(i18nText("Please_select_end_time"));
+      }
+      const style = `background:${$(
+        "#ump-changeColor-metting-player-content-input"
+      ).val()}`;
+      ump.initMeetingHistoryCard(
+        meetingCaller,
+        meetingStartTime,
+        meetingEnd,
+        style
+      );
+    });
+    // 监控记录
+    // const MonitoringHistoryDom = document.getElementsByClassName('ump-demo-route-Monitoring-history')
+    // MonitoringHistoryDom[0].addEventListener('click', () => {
+    //   toDifferentModule('Monitoring-history')
+    // })
+    $("#ump-phone-card-body-input1").blur(() => {
+      const style = {
+        posX: undefined,
+        posY: undefined,
+        width: undefined,
+        height: undefined,
+        borderColor: undefined,
+        bgColor: $("#ump-phone-card-body-input1").val(),
+      };
+      ump.callerCardStyle(style);
+    });
+    $("#ump-group-card-body-changeColor-input").blur(() => {
+      const style = {
+        posX: undefined,
+        posY: undefined,
+        width: undefined,
+        height: undefined,
+        borderColor: undefined,
+        bgColor: $("#ump-group-card-body-changeColor-input").val(),
+      };
+      ump.GroupCardStyle(style);
+    });
+    $("#ump-changeColor-metting-player-content-input").blur(() => {
+      const style = {
+        posX: undefined,
+        posY: undefined,
+        width: undefined,
+        height: undefined,
+        borderColor: undefined,
+        bgColor: $("#ump-changeColor-metting-player-content-input").val(),
+      };
+      ump.meetingCardStyle(style);
+    });
+
+    // ==================== UI 配置悬浮侧边栏 ====================
+    const fab = document.getElementById("ui-config-fab");
+    const panel = document.getElementById("ui-config-panel");
+
+    // 切换语言后，代码回显区为空时显示的说明文字需要按新语言重新渲染
+    document.addEventListener("langchange", updateUiCodePreview);
+
+    // 关闭按钮
+    document.getElementById("ui-config-panel-close").addEventListener("click", () => {
+      panel.classList.remove("open");
+    });
+
+    // 悬浮按钮拖拽（mousedown 拖动，点击 / 拖拽完成后视位移决定是否开关）
+    let isDragging = false;
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let fabStartLeft = 0;
+    let fabStartTop = 0;
+    fab.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      isDragging = true;
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      const rect = fab.getBoundingClientRect();
+      fabStartLeft = rect.left;
+      fabStartTop = rect.top;
+      document.addEventListener("mousemove", onDragMove);
+      document.addEventListener("mouseup", onDragUp);
+    });
+    function onDragMove(e) {
+      if (!isDragging) return;
+      const dx = e.clientX - dragStartX;
+      const dy = e.clientY - dragStartY;
+      fab.style.left = fabStartLeft + dx + "px";
+      fab.style.top = fabStartTop + dy + "px";
+      fab.style.right = "auto";
+      fab.style.bottom = "auto";
+    }
+    function onDragUp(e) {
+      if (!isDragging) return;
+      isDragging = false;
+      document.removeEventListener("mousemove", onDragMove);
+      document.removeEventListener("mouseup", onDragUp);
+      const moved = Math.abs(e.clientX - dragStartX) + Math.abs(e.clientY - dragStartY);
+      if (moved < 5) {
+        panel.classList.toggle("open");
+      }
+    }
+
+    // 输出结果显示到 pre 标签
+    function showUiOutput(obj) {
+      const pre = document.getElementById("ui-config-output");
+      pre.textContent = JSON.stringify(obj, null, 2);
+    }
+
+    // 收集表单中的样式配置（空值跳过）
+    function collectStyleConfig() {
+      const config = {};
+      const position = $("#ui-config-position").val();
+      const offsetX = $("#ui-config-offsetX").val();
+      const offsetY = $("#ui-config-offsetY").val();
+      const width = $("#ui-config-width").val();
+      const height = $("#ui-config-height").val();
+      const tipFontSize = $("#ui-config-tipFontSize").val();
+      const titleFontSize = $("#ui-config-titleFontSize").val();
+      const closeSize = $("#ui-config-closeSize").val();
+      if (position) config.position = position;
+      if (offsetX !== "") config.offsetX = Number(offsetX);
+      if (offsetY !== "") config.offsetY = Number(offsetY);
+      if (width) config.width = width;
+      if (height) config.height = height;
+      // 字段对应输入框被隐藏/移除时 .val() 返回 undefined，需同时挡住 undefined 与空串，
+      // 否则 Number(undefined)=NaN 会污染 overrides，导致弹窗字体/按钮渲染成 0
+      if (tipFontSize != null && tipFontSize !== "") config.tipFontSize = Number(tipFontSize);
+      if (titleFontSize != null && titleFontSize !== "") config.titleFontSize = Number(titleFontSize);
+      if (closeSize != null && closeSize !== "") config.closeSize = Number(closeSize);
+      // 键值对编辑器的属性统一收进 attrs 对象（作为组件根 DOM 的 HTML 属性，如 data-app="123"）
+      // 因为 SDK 的 _applyCssToDom 只认 attrs 里的属性，顶层未知键会被忽略
+      const attrs = {};
+      $("#ui-config-kv-list .umc-kv-row").each(function () {
+        const key = $(this).find(".umc-kv-key").val().trim();
+        const rawVal = $(this).find(".umc-kv-value").val();
+        if (!key) return;
+        const val = parseKvValue(rawVal);
+        if (val !== undefined) attrs[key] = val;
+      });
+      if (Object.keys(attrs).length > 0) config.attrs = attrs;
+      return config;
+    }
+
+    // 解析键值对的值：数字 / 布尔 / JSON（对象、数组、null）/ 字符串
+    function parseKvValue(raw) {
+      if (raw === undefined || raw === null) return undefined;
+      const s = String(raw).trim();
+      if (s === "") return undefined;
+      if (s === "true") return true;
+      if (s === "false") return false;
+      if (/^-?\d+(\.\d+)?$/.test(s)) return Number(s);
+      try {
+        return JSON.parse(s);
+      } catch (e) {
+        return s; // 非 JSON，按字符串处理
+      }
+    }
+
+    // 将 config 对象转成 JS 字面量（用于生成 setStyle 调用代码）
+    function configToJsLiteral(config) {
+      const parts = [];
+      Object.keys(config).forEach((key) => {
+        const v = config[key];
+        if (typeof v === "string") {
+          parts.push(key + ": \"" + v + "\"");
+        } else if (typeof v === "object" && v !== null) {
+          parts.push(key + ": " + JSON.stringify(v).replace(/"([^"]+)":/g, "$1:"));
+        } else {
+          parts.push(key + ": " + v);
+        }
+      });
+      return "{ " + parts.join(", ") + " }";
+    }
+
+    // 新增一条键值对行
+    function addKvRow(key, value) {
+      const row = $(
+        '<div class="umc-kv-row">' +
+          '<input type="text" class="umc-control umc-kv-key" data-i18n-placeholder="UI_attribute_name_placeholder" placeholder="属性名，如 duration" value="' + (key || "") + '">' +
+          '<input type="text" class="umc-control umc-kv-value" data-i18n-placeholder="UI_attribute_value_placeholder" placeholder="属性值，如 3000" value="' + (value || "") + '">' +
+          '<button type="button" class="umc-kv-del" data-i18n-title="UI_delete_attribute" title="删除该属性">×</button>' +
+        '</div>'
+      );
+      $("#ui-config-kv-list").append(row);
+      // 新增的属性行带有 data-i18n 属性，只渲染新增的这一行来应用当前语言。
+      // 不调用全局的 renderI18n()：它会重置 SDK 组件里被代码动态改过的文字（如会议窗口的按钮）
+      renderI18n(row[0]);
+    }
+
+    // 添加属性按钮
+    document.getElementById("ui-config-kv-add").addEventListener("click", () => addKvRow());
+
+    // 键值对列表事件委托：删除行 / 输入实时回显
+    $("#ui-config-kv-list").on("click", ".umc-kv-del", function () {
+      $(this).closest(".umc-kv-row").remove();
+      updateUiCodePreview();
+    });
+    $("#ui-config-kv-list").on("input change", ".umc-kv-key, .umc-kv-value", updateUiCodePreview);
+
+    // 初始化一条示例键值对（首条留空，方便直接输入）
+    addKvRow();
+
+    // 生成 setStyle 调用代码并回显
+    function updateUiCodePreview() {
+      const id = $("#ui-config-id").val();
+      const config = collectStyleConfig();
+      const codeEl = document.getElementById("ui-config-code");
+      if (Object.keys(config).length === 0) {
+        codeEl.textContent = i18nText("UI_code_empty_hint");
+        codeEl.classList.add("umc-code-empty");
+      } else {
+        codeEl.textContent = "ump.ui.setStyle(\"" + id + "\", " + configToJsLiteral(config) + ");";
+        codeEl.classList.remove("umc-code-empty");
+      }
+    }
+
+    // 组件 ID / 各字段变更时实时回显
+    $("#ui-config-id, #ui-config-position, #ui-config-offsetX, #ui-config-offsetY, #ui-config-width, #ui-config-height, #ui-config-closeSize, #ui-config-tipFontSize, #ui-config-titleFontSize").on("input change", updateUiCodePreview);
+
+    // 复制生成的代码
+    document.getElementById("ui-config-btn-copy").addEventListener("click", () => {
+      const codeEl = document.getElementById("ui-config-code");
+      const text = codeEl.textContent;
+      if (!text || text.indexOf("ump.ui.setStyle") === -1) {
+        return alert(i18nText("UI_copy_no_code"));
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => alert(i18nText("UI_copy_success")));
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        alert(i18nText("UI_copy_success"));
+      }
+    });
+
+    // 设置单个组件样式
+    $("#ui-config-btn-set").click(() => {
+      if (!ump) return alert(i18nText("UI_please_init_sdk"));
+      const id = $("#ui-config-id").val();
+      const config = collectStyleConfig();
+      if (Object.keys(config).length === 0) {
+        return alert(i18nText("UI_fill_at_least_one"));
+      }
+      ump.ui.setStyle(id, config);
+      showUiOutput({ success: true, id: id, setConfig: config, currentConfig: ump.ui.getStyle(id) });
+    });
+
+    // 查询单个组件当前样式
+    $("#ui-config-btn-get").click(() => {
+      if (!ump) return alert(i18nText("UI_please_init_sdk"));
+      const id = $("#ui-config-id").val();
+      const style = ump.ui.getStyle(id);
+      showUiOutput({ id: id, currentStyle: style });
+    });
+
+    // 重置单个组件为默认样式
+    $("#ui-config-btn-reset").click(() => {
+      if (!ump) return alert(i18nText("UI_please_init_sdk"));
+      const id = $("#ui-config-id").val();
+      ump.ui.resetStyle(id);
+      showUiOutput({ success: true, reset: id, currentStyle: ump.ui.getStyle(id) });
+    });
+
+    // 批量设置多个组件样式
+    $("#ui-config-btn-batch-set").click(() => {
+      if (!ump) return alert(i18nText("UI_please_init_sdk"));
+      const jsonStr = $("#ui-config-batch-input").val();
+      let styleMap;
+      try {
+        styleMap = JSON.parse(jsonStr);
+      } catch (e) {
+        return alert(i18nText("UI_json_format_error") + e.message);
+      }
+      ump.ui.setStyles(styleMap);
+      showUiOutput({ success: true, setStyles: styleMap, allStyles: ump.ui.getAllStyles() });
+    });
+
+    // 获取所有组件当前样式
+    $("#ui-config-btn-get-all").click(() => {
+      if (!ump) return alert(i18nText("UI_please_init_sdk"));
+      const all = ump.ui.getAllStyles();
+      showUiOutput(all);
+    });
+
+    // 获取所有可用组件 ID
+    $("#ui-config-btn-get-ids").click(() => {
+      if (!ump) return alert(i18nText("UI_please_init_sdk"));
+      const ids = ump.ui.getIds();
+      showUiOutput({ ids: ids });
+    });
+
+    // 查询当前显示的 Monitor 实例
+    $("#ui-config-btn-get-instances").click(() => {
+      if (!ump) return alert(i18nText("UI_please_init_sdk"));
+      const instances = ump.ui.getInstances("ump-sdk-monitor-out-dialog");
+      showUiOutput({ monitorInstances: instances });
+    });
+
+    // 重置所有组件为默认样式
+    $("#ui-config-btn-reset-all").click(() => {
+      if (!ump) return alert(i18nText("UI_please_init_sdk"));
+      ump.ui.resetAll();
+      showUiOutput({ success: true, reset: "all", allStyles: ump.ui.getAllStyles() });
+    });
+
+    // 显示消息提示（测试 ump-sdk-message 配置）
+    $("#ui-config-btn-show-msg").click(() => {
+      if (!ump) return alert(i18nText("UI_please_init_sdk"));
+      ump.showMessage("测试消息提示-" + new Date().toLocaleTimeString(), "success");
+    });
+  </script>
+</body>
+
+</html>

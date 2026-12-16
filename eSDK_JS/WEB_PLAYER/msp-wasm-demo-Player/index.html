@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RTP wasm player demo：输入为RTP视屏流，输出为webGL+web Audio</title>
+    <style>
+      #app {
+        max-width: 1280px;
+        background: rgb(238, 174, 202);
+        background: radial-gradient(circle, rgba(238, 174, 202, 1) 0%, rgba(148, 187, 233, 1) 100%);
+        margin-bottom: 20px;
+        padding: 15px;
+        border-radius: 8px;
+        display: none;
+      }
+
+      .btn-box {
+        pointer-events: none;
+        display: flex;
+        background: rgba(11, 136, 219, 0.637);
+        width: 700px;
+        justify-content: space-between;
+        padding: 20px;
+        border-radius: 8px;
+      }
+
+      .useage-box {
+        background: rgba(11, 136, 219, 0.637);
+        width: 700px;
+        padding: 20px;
+        border-radius: 8px;
+        margin-top: 30px;
+      }
+
+      .start-tips,
+      .stop-tips {
+        margin-top: 10px;
+        background-color: rgba(8, 202, 95, 0.61);
+        padding: 7px;
+        border-radius: 5px;
+      }
+
+      .tab-box {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        width: 100%;
+        height: 40px;
+        border-radius: 4px;
+        background-color: rgba(148, 187, 233, 1);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .media-capture-box {
+        width: 640px;
+        height: 360px;
+        background-color: #000;
+        border-radius: 8px;
+        margin-bottom: 10px;
+      }
+
+    </style>
+  </head>
+
+  <body>
+    <div id="app">
+    </div>
+    <div id="video-player-box">
+      <div class="btn-box">
+        <div id="player-btns">
+          <button id="createPlayer">第一步：创建播放器</button>
+          <button id="mountPlayer">第二步：挂载播放器</button>
+        </div>
+        <div class="test-box">
+          <button id="getAudio">获取音/视频流</button>
+          <button id="getAudioClose">关闭音/视频流</button>
+          <button id="scan">缩放</button>
+          <input type="text" id="playerVolume">
+          <button id="setVolume">设置音量</button>
+        </div>
+      </div>
+      <div class="useage-box">
+        <div class="start-tips">
+          <p><b>使用说明</b></p>
+          <b>一、播放功能</b>
+          <p>1、创建播放器</p>
+          <p>2、挂载播放器到dom上</p>
+          <p>3、推流：连接websocket获取RTP流，调用播放器的play方法，将RTP流传入（WS格式需为arraybuffer）</p>
+        </div>
+        <div class="stop-tips">
+          <p><b>二、停止播放</b></p>
+          <p>1、先关闭WS</p>
+          <p>2、调用播放器的stop方法，停止播放</p>
+          <p>3、注意：以上两步可以调换顺序</p>
+        </div>
+      </div>
+    </div>
+    <div id="video-capture-box">
+      <div class="media-capture-box" id="media-capture-box"></div>
+      <div>
+        <h3>JS转换的YUV</h3>
+
+        <div style="width: 256px; height: 144px;" id="yuv-canvas-box"></div>
+      </div>
+      <div>
+        <h3>JS收到的YUV</h3>
+        <div style="width: 256px; height: 144px;margin-bottom: 40px;"
+          id="yuv-canvas-box-1">
+        </div>
+      </div>
+      <div class="capture-btn-box">
+        <button id="capture-start">开始录制</button>
+        <button id="capture-stop">停止录制</button>
+        <button id="capture-muteMic">静音麦克风</button>
+        <button id="capture-unmuteMic">取消静音麦克风</button>
+      </div>
+    </div>
+    <div class="tab-box">
+      <button id="toggle-btn">切换展示</button>
+    </div>
+    <script type="module" src="/main.js"></script>
+  </body>
+
+</html>

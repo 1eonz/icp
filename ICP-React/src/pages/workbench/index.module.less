@@ -1,0 +1,746 @@
+/* 布局以可连续操作的监控画面为中心。辅助栏独立滚动，长记录和接口名不会撑开播放器。 */
+@ink: #163445;
+@quiet: #526d7a;
+@line: #d9e3e6;
+@accent: #0b7166;
+.page {
+  min-height: 100vh;
+  background: #eff3f5;
+  color: @ink;
+  h2,
+  p {
+    margin: 0;
+  }
+  h2 {
+    font-size: 15px;
+    font-weight: 650;
+    line-height: 22px;
+  }
+  h2 span {
+    font-size: 12px;
+    color: @quiet;
+    font-weight: 400;
+    margin-left: 5px;
+  }
+  button {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  a {
+    text-decoration: none;
+    color: @accent;
+  }
+  a:hover {
+    text-decoration: underline;
+  }
+}
+.spacer {
+  flex: 1;
+}
+.top,
+.bar,
+.heading,
+.actions,
+.detailHeader,
+.directoryMeta,
+.execute,
+.signature,
+.connect,
+.timeline {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.top {
+  min-height: 64px;
+  background: #fff;
+  border-bottom: 1px solid @line;
+  padding: 10px 22px;
+  gap: 17px;
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 19px;
+    font-weight: 700;
+    color: @ink;
+    text-decoration: none;
+  }
+  strong {
+    border-left: 1px solid @line;
+    padding-left: 18px;
+    font-weight: 500;
+  }
+}
+.source {
+  border-radius: 5px;
+  padding: 4px 8px;
+  color: #076550;
+  background: #daf3e9;
+  font-size: 12px;
+  &[data-real='true'] {
+    color: #875505;
+    background: #ffedc5;
+  }
+}
+.role,
+.login {
+  font-size: 13px;
+  color: @quiet;
+}
+.login {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  &::before {
+    content: '';
+    background: #aab8bd;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+  }
+  &[data-ready='true']::before {
+    background: #129b73;
+  }
+}
+// 离线入口切换会更换整个文档。用短标签保留实际的 SDK 枚举和键盘操作。
+.mode {
+  color: @accent;
+  font:
+    600 13px Consolas,
+    monospace;
+  padding: 4px 7px;
+  border: 1px solid @line;
+  background: #fff;
+  border-radius: 5px;
+  &:disabled {
+    color: @quiet;
+  }
+}
+.bar {
+  gap: 18px;
+  padding: 9px 22px;
+  color: @quiet;
+  background: #f9fbfc;
+  border-bottom: 1px solid @line;
+  font-size: 12px;
+  > span:first-child {
+    color: #304e60;
+    font:
+      600 13px Consolas,
+      monospace;
+  }
+  a {
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+}
+.connect,
+.note {
+  padding: 13px 20px;
+  font-size: 13px;
+  color: #524324;
+  flex-wrap: wrap;
+  background: #fffbef;
+  border-bottom: 1px solid #ebe3cc;
+  > input,
+  > span {
+    max-width: 184px;
+  }
+  label {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  label input {
+    width: 81px;
+  }
+}
+.note {
+  color: #31546b;
+  background: #e0edf6;
+  border-bottom-color: #d0e1ed;
+}
+.layout {
+  max-width: 1840px;
+  margin: auto;
+  padding: 16px;
+  display: grid;
+  grid-template-columns: clamp(234px, 19vw, 310px) minmax(0, 1fr) clamp(280px, 23vw, 385px);
+  gap: 14px;
+  align-items: start;
+}
+.center {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.wall,
+.directory,
+.editor,
+.logPanel {
+  min-width: 0;
+  background: #fff;
+  border-radius: 9px;
+  border: 1px solid @line;
+}
+.heading,
+.directoryMeta,
+.detailHeader,
+.signature {
+  justify-content: space-between;
+}
+.heading {
+  min-height: 50px;
+  padding: 10px 16px;
+  flex-wrap: wrap;
+}
+.actions {
+  gap: 5px;
+  button[aria-pressed='true'] {
+    background: #e3f3ee;
+    color: @accent;
+  }
+}
+.directory,
+.logPanel {
+  position: sticky;
+  top: 14px;
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 142px);
+  min-height: 530px;
+  overflow: hidden;
+}
+.tabs {
+  display: flex;
+  border-bottom: 1px solid @line;
+  align-items: stretch;
+  padding: 0 9px;
+  button {
+    flex: 1;
+    color: @quiet;
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    white-space: nowrap;
+    min-height: 43px;
+    font-size: 13px;
+    padding: 0 3px;
+    &[aria-pressed='true'] {
+      color: @accent;
+      border-color: @accent;
+      font-weight: 600;
+    }
+    &:hover {
+      background: #f0f8f5;
+    }
+  }
+}
+.directory .tabs button {
+  font-size: 14px;
+  min-height: 49px;
+}
+.search {
+  padding: 14px 12px 6px;
+}
+.directoryMeta,
+.directoryFoot {
+  padding: 8px 14px;
+  color: @quiet;
+  font-size: 12px;
+}
+.directoryFoot {
+  line-height: 1.6;
+  border-top: 1px solid @line;
+  padding: 12px 14px;
+}
+.directoryRows {
+  overflow: auto;
+  flex: 1;
+  padding: 0 6px 12px;
+  button {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    text-align: left;
+    color: @ink;
+    background: transparent;
+    border: 0;
+    width: 100%;
+    padding: 10px;
+    border-radius: 6px;
+    &:hover {
+      background: #f4f8f8;
+    }
+    &[aria-pressed='true'] {
+      background: #e6f4ef;
+      color: #096f61;
+    }
+    > span:first-child:not(:last-child) {
+      min-width: 0;
+    }
+    > span:last-child {
+      font-size: 11px;
+      color: #789299;
+      margin-left: auto;
+    }
+    b,
+    small {
+      display: block;
+      overflow-wrap: anywhere;
+    }
+    b {
+      font-size: 13px;
+      font-weight: 600;
+    }
+    small {
+      font-size: 12px;
+      margin-top: 5px;
+      color: @quiet;
+      font-variant-numeric: tabular-nums;
+    }
+  }
+}
+.empty {
+  padding: 32px 15px;
+  color: @quiet;
+  font-size: 13px;
+  text-align: center;
+  line-height: 1.65;
+}
+
+/* React 不管理 host 内部的节点。层叠顺序只覆盖自身的窗口选择、停止按钮和统计条。 */
+.screens {
+  margin: 0 12px;
+  display: grid;
+  background: #182d39;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  border-radius: 6px;
+  overflow: hidden;
+  &[data-single='true'] {
+    grid-template-columns: 1fr;
+    .screen[data-selected='false'] {
+      display: none;
+    }
+  }
+}
+.screen {
+  position: relative;
+  min-width: 0;
+  aspect-ratio: 16/9;
+  isolation: isolate;
+  overflow: hidden;
+  background: radial-gradient(ellipse at center, #203746, #152936);
+  &[data-selected='true'] {
+    box-shadow: inset 0 0 0 2px #4bd4b4;
+  }
+  &[data-selected='true']::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border: 2px solid #4bd4b4;
+    z-index: 4;
+  }
+  // 仅定位我们直接创建的校准画布，避免选择到 UMP 子树内由原播放器计算尺寸的 canvas。
+  > canvas,
+  .host,
+  .hit {
+    position: absolute;
+    width: 100%;
+    height: 100%;
+    inset: 0;
+  }
+  .hit {
+    z-index: 1;
+    border: 0;
+    background: transparent;
+  }
+  .host {
+    pointer-events: none;
+  }
+  .host[data-host-active='true'] {
+    pointer-events: auto;
+  }
+  .host:empty {
+    pointer-events: none;
+  }
+  .host > div {
+    max-width: 100%;
+    max-height: 100%;
+  }
+  .selectWindow,
+  .close,
+  .stats {
+    position: absolute;
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    z-index: 3;
+    top: 9px;
+    background: rgba(9, 24, 34, 0.8);
+    color: #e8f4f7;
+    font-size: 12px;
+    border: 0;
+    border-radius: 4px;
+    padding: 5px 8px;
+  }
+  .selectWindow {
+    left: 10px;
+    b {
+      color: #84e3ce;
+      font-family: Consolas, monospace;
+      font-weight: 600;
+    }
+  }
+  .close {
+    right: 10px;
+    &:hover {
+      background: #a63030;
+    }
+  }
+  .stats {
+    top: auto;
+    bottom: 8px;
+    left: 10px;
+    pointer-events: none;
+    font-size: 11px;
+  }
+}
+.screen button:focus-visible {
+  outline: 2px solid #affbed;
+  outline-offset: -4px;
+}
+.idle {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 7px;
+  color: #a2bbc8;
+  font-size: 12px;
+  pointer-events: none;
+  > span:first-child {
+    font-size: 25px;
+    color: #7996a7;
+  }
+}
+.timeline {
+  min-height: 46px;
+  flex-wrap: wrap;
+  padding: 11px 16px;
+  font-size: 12px;
+  color: @quiet;
+  gap: 14px;
+  font-variant-numeric: tabular-nums;
+  b {
+    color: @ink;
+  }
+  span:last-child {
+    margin-left: auto;
+  }
+}
+.flow {
+  display: flex;
+  flex-wrap: wrap;
+  overflow: auto;
+  max-height: 56vh;
+  > div:empty {
+    display: none;
+  }
+}
+
+/* 请求示例与回执各自滚动，超长 JSON 可换行复制，播放过程中不会扩展父级宽度。 */
+.editor {
+  padding: 0 16px 14px;
+  .heading {
+    padding: 9px 0;
+  }
+}
+.signature {
+  font-size: 12px;
+  color: @quiet;
+  padding: 8px 11px;
+  background: #eff5f7;
+  border-radius: 5px;
+  code {
+    font-family: Consolas, monospace;
+    font-size: 13px;
+    color: #1d526a;
+    overflow-wrap: anywhere;
+  }
+  span {
+    white-space: nowrap;
+  }
+}
+.parameters {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1fr;
+  gap: 12px;
+  margin-top: 14px;
+  label {
+    min-width: 0;
+    font-size: 12px;
+    color: @quiet;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+}
+.info,
+.conditions {
+  font-size: 12px;
+  color: @quiet;
+  line-height: 1.65;
+  padding: 10px 0;
+}
+.json {
+  font:
+    13px/1.55 Consolas,
+    monospace !important;
+}
+.conditions {
+  border-top: 1px solid #e9eef0;
+  padding-bottom: 0;
+  margin-top: 14px;
+  summary {
+    cursor: pointer;
+  }
+  ol {
+    max-height: 160px;
+    overflow: auto;
+    padding-left: 22px;
+  }
+}
+.execute {
+  margin-top: 15px;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: @quiet;
+  > button {
+    margin-left: auto;
+  }
+}
+.logPanel .heading {
+  padding-bottom: 3px;
+}
+.feed {
+  flex: 1.2;
+  overflow: auto;
+  padding: 0 12px;
+  min-height: 135px;
+  button {
+    display: block;
+    border: 0;
+    border-bottom: 1px solid #edf1f3;
+    padding: 10px 8px;
+    width: 100%;
+    text-align: left;
+    background: white;
+    color: @ink;
+    &:hover {
+      background: #f6fafa;
+    }
+    &[aria-pressed='true'] {
+      background: #eaf6f3;
+    }
+    > span {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: @quiet;
+      font-size: 11px;
+    }
+    time {
+      font-family: Consolas, monospace;
+    }
+    b {
+      display: block;
+      font:
+        600 13px/1.4 Consolas,
+        'Microsoft YaHei',
+        monospace;
+      overflow-wrap: anywhere;
+      margin-top: 5px;
+    }
+    small {
+      margin-left: auto;
+      font-size: 11px;
+    }
+    em {
+      font-style: normal;
+      color: #3b6392;
+    }
+    &[data-phase='event'] em {
+      color: #93600c;
+    }
+    &[data-phase='error'] em {
+      color: #a43032;
+    }
+    &[data-phase='callback'] em {
+      color: @accent;
+    }
+  }
+}
+.detailHeader {
+  padding: 12px 14px;
+  border-top: 1px solid @line;
+  color: @ink;
+  font-size: 13px;
+  font-weight: 600;
+  button {
+    color: @accent;
+    font-weight: 400;
+    background: none;
+    border: 0;
+    font-size: 12px;
+  }
+}
+.detail {
+  flex: 1;
+  margin: 0;
+  padding: 14px;
+  background: #f6f9fa;
+  color: #335569;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font:
+    12px/1.7 Consolas,
+    'Microsoft YaHei',
+    monospace;
+}
+
+/* 中等宽度把诊断放在下一行；手机保持目录、画面、参数、记录的自然阅读顺序。 */
+@media (max-width: 1100px) {
+  .layout {
+    grid-template-columns: 240px minmax(0, 1fr);
+  }
+  .directory {
+    height: 650px;
+  }
+  .logPanel {
+    position: static;
+    grid-column: 1/-1;
+    min-height: 390px;
+    height: 480px;
+  }
+  .bar {
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+}
+@media (max-width: 760px) {
+  .top,
+  .bar {
+    padding: 10px 12px;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .top .brand {
+    font-size: 16px;
+  }
+  .top strong {
+    padding-left: 9px;
+    font-size: 13px;
+  }
+  .role {
+    margin-right: auto;
+  }
+  .top .spacer {
+    flex-basis: 100%;
+    height: 0;
+  }
+  .bar .spacer {
+    display: none;
+  }
+  .bar > span:nth-child(2) {
+    order: 4;
+    width: 100%;
+  }
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+    padding: 10px;
+  }
+  .directory {
+    position: static;
+    min-height: 0;
+    height: auto;
+    max-height: 355px;
+  }
+  .directoryRows {
+    max-height: 178px;
+    flex: auto;
+  }
+  .directoryFoot {
+    display: none;
+  }
+  .empty {
+    padding: 12px;
+  }
+  .parameters {
+    grid-template-columns: 1fr 1fr;
+    label:first-child {
+      grid-column: 1/-1;
+    }
+  }
+  .screen {
+    aspect-ratio: 1.38;
+    > canvas {
+      object-fit: contain;
+    }
+    .selectWindow,
+    .close,
+    .stats {
+      font-size: 10px;
+      padding: 3px;
+      gap: 2px;
+    }
+    .selectWindow {
+      top: 4px;
+      left: 5px;
+    }
+    .close {
+      top: 4px;
+      right: 5px;
+    }
+    .stats {
+      left: 4px;
+      bottom: 4px;
+    }
+  }
+  .screens[data-single='true'] .screen {
+    aspect-ratio: 16/9;
+  }
+  .timeline {
+    gap: 6px 11px;
+    padding: 9px 12px;
+  }
+  .heading {
+    padding: 9px 11px;
+    gap: 6px;
+  }
+  .execute > span {
+    width: 100%;
+    order: 3;
+  }
+  .editor {
+    padding: 0 12px 12px;
+  }
+  .logPanel {
+    height: 590px;
+  }
+  .connect {
+    padding: 12px;
+  }
+}

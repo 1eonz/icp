@@ -1,0 +1,7 @@
+# 原工程含不同换行格式的脚本与二进制文件，禁止 Git 改写备份中的字节。
+/eSDK_JS/** -text
+
+# 新工程源码统一使用 LF。运行资源和模拟数据按清单校验 SHA-256，须保留原始字节。
+/ICP-React/** text=auto eol=lf
+/ICP-React/vendor/** -text !eol
+/ICP-React/mock/data/** -text !eol

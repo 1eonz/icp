@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+  <link rel="stylesheet" href="./css/video.css">
+  <link rel="stylesheet" href="./css/bootstrap.min.css">
+  <title>Video Render Demo</title>
+</head>
+
+<body>
+  <div class="box-wrap">
+    <div class="box" id="box1">
+      <embed class="videoTag" id="plugin1" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec1" class="videoRecStartButton" onclick="videoRec('plugin1','videoRec1')"></div> 
+        <!-- <div id="audioRec1" class="audioRecButton" onclick="audioRec('plugin1','audioRec1')"></div> -->
+        <div class="captureButton" onclick="captureScreen('plugin1')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin1')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin1')"></div>
+      </div>
+    </div>
+    <div class="box" id="box2">
+      <embed class="videoTag" id="plugin2" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec2" class="videoRecStartButton" onclick="videoRec('plugin2','videoRec2')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin2')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin2')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin2')"></div>
+      </div>
+    </div>
+    <div class="box" id="box3">
+      <embed class="videoTag" id="plugin3" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec3" class="videoRecStartButton" onclick="videoRec('plugin3','videoRec3')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin3')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin3')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin3')"></div>
+      </div>
+    </div>
+    <div class="box" id="box4">
+      <embed class="videoTag" id="plugin4" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec4" class="videoRecStartButton" onclick="videoRec('plugin4','videoRec4')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin4')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin4')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin4')"></div>
+      </div>
+    </div>
+    <div class="box" id="box5">
+      <embed class="videoTag" id="plugin5" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec5" class="videoRecStartButton" onclick="videoRec('plugin5','videoRec5')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin5')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin5')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin5')"></div>
+      </div>
+    </div>
+    <div class="box" id="box6">
+      <embed class="videoTag" id="plugin6" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec6" class="videoRecStartButton" onclick="videoRec('plugin6','videoRec6')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin6')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin6')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin6')"></div>
+      </div>
+    </div>
+    <div class="box" id="box7">
+      <embed class="videoTag" id="plugin7" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec7" class="videoRecStartButton" onclick="videoRec('plugin7','videoRec7')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin7')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin7')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin7')"></div>
+      </div>
+    </div>
+    <div class="box" id="box8">
+      <embed class="videoTag" id="plugin8" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec8" class="videoRecStartButton" onclick="videoRec('plugin8','videoRec8')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin8')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin8')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin8')"></div>
+      </div>
+    </div>
+    <div class="box" id="box9">
+      <embed class="videoTag" id="plugin9" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec9" class="videoRecStartButton" onclick="videoRec('plugin9','videoRec9')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin9')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin9')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin9')"></div>
+      </div>
+    </div>
+    <div class="box" id="box10">
+      <embed class="videoTag" id="plugin10" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec10" class="videoRecStartButton" onclick="videoRec('plugin10','videoRec10')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin10')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin10')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin10')"></div>
+      </div>
+    </div>
+    <div class="box" id="box11">
+      <embed class="videoTag" id="plugin11" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec11" class="videoRecStartButton" onclick="videoRec('plugin11','videoRec11')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin11')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin11')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin11')"></div>
+      </div>
+    </div>
+    <div class="box" id="box12">
+      <embed class="videoTag" id="plugin12" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec12" class="videoRecStartButton" onclick="videoRec('plugin12','videoRec12')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin12')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin12')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin12')"></div>
+      </div>
+    </div>
+    <div class="box" id="box13">
+      <embed class="videoTag" id="plugin13" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec13" class="videoRecStartButton" onclick="videoRec('plugin13','videoRec13')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin13')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin13')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin13')"></div>
+      </div>
+    </div>
+    <div class="box" id="box14">
+      <embed class="videoTag" id="plugin14" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec14" class="videoRecStartButton" onclick="videoRec('plugin14','videoRec14')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin14')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin14')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin14')"></div>
+      </div>
+    </div>
+    <div class="box" id="box15">
+      <embed class="videoTag" id="plugin15" type="application/x-ppapi-render" />
+      <div class="headerTool">
+        <p class="title"></p>
+        <div id="videoRec15" class="videoRecStartButton" onclick="videoRec('plugin15','videoRec15')"></div> 
+        <div class="captureButton" onclick="captureScreen('plugin15')"></div>
+        <div class="fullButton" onclick="fullScreen('plugin15')"></div>
+        <div class="closeButton" onclick="closeWindow('plugin15')"></div>
+      </div>
+    </div>
+   </div>
+
+    <script src="./js/OpenSource/jquery.min.js" type="text/javascript"></script>
+    <script type="text/javascript">
+
+      //var storage=window.localStorage;
+      window.onstorage = (e) => {
+        if (e.newValue == null) return;
+        console.log(e);
+        var body = JSON.parse(window.localStorage[e.key]);
+
+        // 开启
+        if (body && body["status"] == "start") {
+          document.getElementById(e.key).postMessage({ command: 'play', isdn: body.isdn });
+          let boxid = "#box" + e.key.substr(e.key.length - 1, 1);
+          $(boxid).children(".headerTool").children(".title").html(body.isdn);
+        }
+
+        // 关闭
+        if (body && body["status"] == "stop") {
+          document.getElementById(e.key).postMessage({ command: 'close' });
+        }
+
+      }
+
+      $(".box").mouseover(function () {
+        let videoId = $(this).children(".videoTag").attr('id');
+        if (window.localStorage[videoId] == undefined) {
+          return;
+        }
+        var body = JSON.parse(window.localStorage[videoId]);
+        if (body && body["status"] == "start") {
+          $(this).children(".headerTool").css("display", "flex");
+        }
+      }).mouseout(function () {
+        $(this).children(".headerTool").css("display", "none");
+      });
+
+      function fullScreen(id) {
+        var isInFullScreen = (document.fullscreenElement && document.fullscreenElement !== null) ||
+          (document.webkitFullscreenElement && document.webkitFullscreenElement !== null) ||
+          (document.mozFullScreenElement && document.mozFullScreenElement !== null) ||
+          (document.msFullscreenElement && document.msFullscreenElement !== null);
+
+        var docElm = document.getElementById(id);
+        if (!isInFullScreen) {
+          if (docElm.requestFullscreen) {
+            docElm.requestFullscreen();
+          } else if (docElm.mozRequestFullScreen) {
+            docElm.mozRequestFullScreen();
+          } else if (docElm.webkitRequestFullScreen) {
+            docElm.webkitRequestFullScreen();
+          } else if (docElm.msRequestFullscreen) {
+            docElm.msRequestFullscreen();
+          }
+        } else {
+          if (document.exitFullscreen) {
+            document.exitFullscreen();
+          } else if (document.webkitExitFullscreen) {
+            document.webkitExitFullscreen();
+          } else if (document.mozCancelFullScreen) {
+            document.mozCancelFullScreen();
+          } else if (document.msExitFullscreen) {
+            document.msExitFullscreen();
+          }
+        }
+      }
+
+      function closeWindow(id) {
+        if (window.localStorage[id] == undefined) {
+          return;
+        }
+
+        var body = JSON.parse(window.localStorage[id]);
+        if (body == undefined) {
+          console.log("error: localStorage cannot find key.");
+        }
+        var date = new Date();
+        body["time"] = date.getTime();
+        body["status"] = "stop";
+        window.localStorage.setItem(id, JSON.stringify(body));
+        document.getElementById(id).postMessage({ command: 'close' });
+        let boxid = "#box" + id.substr(id.length - 1, 1);
+        $(boxid).children(".headerTool").children(".title").html("");
+      }
+
+      function captureScreen(id) {
+        if (window.localStorage[id] == undefined) {
+          return;
+        }
+
+        var body = JSON.parse(window.localStorage[id]);
+        if (body == undefined) {
+          console.log("error: localStorage cannot find key.");
+        }
+        var date = new Date();
+        let msg = {};
+        msg["cmd"] = 'capture';
+        msg["isdn"] = body["isdn"];
+        msg["cid"] = body["cid"];
+        msg["time"] = date.getTime();
+        window.localStorage.setItem('message', JSON.stringify(msg));
+      }
+
+      function videoRec(id, btnid) {
+        if (window.localStorage[id] == undefined) {
+          return;
+        }
+        var body = JSON.parse(window.localStorage[id]);
+        if (body == undefined) {
+          console.log("error: localStorage cannot find key.");
+        }
+
+        var date = new Date();
+
+        if ($("#"+ btnid).hasClass("videoRecStartButton")) {
+          $("#"+ btnid).removeClass("videoRecStartButton");
+          $("#"+ btnid).addClass("videoRecStopButton");
+
+          let msg = {};
+          msg["cmd"] =  'RecordStart'; 
+          msg["cid"] = body["cid"]; 
+          msg["RecFile"] = '';
+          msg["Type"] = 'video';
+          msg["MaxSize"] = '';
+          msg["time"] =  date.getTime();
+          window.localStorage.setItem('message',JSON.stringify(msg));
+        } else {
+          $("#"+ btnid).removeClass("videoRecStopButton");
+          $("#"+ btnid).addClass("videoRecStartButton");
+
+          let msg = {};
+          msg["cmd"] =  'RecordStop'; 
+          msg["cid"] = body["cid"]; 
+          msg["Type"] = 'video';
+          msg["time"] =  date.getTime();
+          window.localStorage.setItem('message',JSON.stringify(msg));
+        }
+      }
+    </script>
+
+</body>
+
+</html>

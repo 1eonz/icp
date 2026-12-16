@@ -1,0 +1,33 @@
+{
+  "name": "rtp-modern-player",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "msp-plugin.d.ts"
+  ],
+  "module": "./dist/msp-plugin.js",
+  "types": "./msp-plugin.d.ts",
+  "exports": {
+    "types": "./msp-plugin.d.ts",
+    "import": "./dist/msp-plugin.js"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "server": "node ./server/app.cjs"
+  },
+  "devDependencies": {
+    "vite": "^5.4.9",
+    "ws": "^8.18.0"
+  },
+  "dependencies": {
+    "recorder-core": "^1.3.24102001",
+    "sweetalert2": "^11.15.3",
+    "toastify-js": "^1.12.0",
+    "uuid": "^11.0.3",
+    "vite-plugin-top-level-await": "^1.4.4",
+    "vite-plugin-wasm": "^3.3.0"
+  }
+}

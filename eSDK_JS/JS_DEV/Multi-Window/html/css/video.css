@@ -1,0 +1,167 @@
+
+.box-wrap {
+    position: absolute;
+    background-color: #525252;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-wrap: wrap;
+}
+
+.box-wrap>div {
+    width: 33.3%;  
+    height: 33.3%;
+    border: 1px solid #525252;
+    background-color: #333333; 
+    position:relative;
+}
+
+.headerTool {
+    width: 100%;
+    height: 29px;
+    background-color: rgba(0,0,0,0.5);
+    left: 0px;
+    top: 0px;
+    position:absolute;
+    display: none;
+    justify-content: flex-end;
+    align-items:  center;
+    color: white;
+}
+
+.fullButton {
+    width:25px;
+    height:25px;
+    margin: 2px 8px;
+    background: url('../assets/images/maxNormal.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.closeButton {
+    width:25px;
+    height:25px;
+    margin: 2px 8px;
+    background: url('../assets/images/closeNormal.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.title {
+    color:#dddddd; 
+    position:absolute; left: 10px;
+}
+.closeButton:hover {
+    background: url('../assets/images/closeHover.png') center no-repeat;
+    background-size: 100% 100%;
+    background-color: rgb(255, 26, 26);
+}
+
+.closeButton:active {
+    background: url('../assets/images/closeHover.png') center no-repeat;
+    background-size: 100% 100%;
+    background-color: rgb(216, 5, 5);
+}
+
+.fullButton:hover {
+    background: url('../assets/images/maxHover.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.fullButton:active {
+    background: url('../assets/images/maxActive.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.videoTag {
+    width:100%;
+    height:100%;
+}
+
+.captureButton {
+    width:25px;
+    height:25px;
+    margin: 2px 8px;
+    background: url('../assets/images/captureNormal.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.captureButton:hover {
+    background: url('../assets/images/captureHover.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.captureButton:active {
+    background: url('../assets/images/captureActive.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.audioRecButton {
+    width:25px;
+    height:25px;
+    margin: 2px 8px;
+    background: url('../assets/images/audioRecNormal.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.audioRecButton:hover {
+    background: url('../assets/images/audioRecHover.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.audioRecButton:active {
+    background: url('../assets/images/audioRecActive.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.audioRecButton1 {
+    width:25px;
+    height:25px;
+    margin: 2px 8px;
+    background: url('../assets/images/audioRecNormal1.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.audioRecButton1:hover {
+    background: url('../assets/images/audioRecHover1.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.audioRecButton1:active {
+    background: url('../assets/images/audioRecActive1.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.videoRecStartButton {
+    width:25px;
+    height:25px;
+    margin: 2px 8px;
+    background: url('../assets/images/videoRecNormal.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.videoRecStartButton:hover {
+    background: url('../assets/images/videoRecHover.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.videoRecStartButton:active {
+    background: url('../assets/images/videoRecActive.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.videoRecStopButton {
+    width:25px;
+    height:25px;
+    margin: 2px 8px;
+    background: url('../assets/images/videoRecNormal1.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.videoRecStopButton:hover {
+    background: url('../assets/images/videoRecHover1.png') center no-repeat;
+    background-size: 100% 100%;
+}
+
+.videoRecStopButton:active {
+    background: url('../assets/images/videoRecActive1.png') center no-repeat;
+    background-size: 100% 100%;
+}

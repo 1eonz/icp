@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- 旧脚本宿主与 React 根节点分开管理，避免重渲染覆盖 SDK 持有的子节点。 -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>UMP · ICP 联调台</title>
+  </head>
+  <body>
+    <div id="root" data-profile="ump"></div>
+    <div hidden id="legacy-host">
+      <textarea id="log-area" aria-label="原 SDK 日志"></textarea>
+      <span id="logined-user"></span>
+      <span id="ump-demo-version"></span>
+      <select id="langSelect" aria-label="UMP 语言">
+        <option value="1">中文</option>
+        <option value="2">English</option>
+      </select>
+    </div>
+    <script type="module">
+      // 使用 Vite 的源码别名，在开发和子目录部署时都由工具链解析入口。
+      import '@/app/main';
+    </script>
+  </body>
+</html>

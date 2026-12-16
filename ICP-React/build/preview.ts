@@ -1,0 +1,42 @@
+/**
+ * 只监听回环地址的静态站点。ICP_BASE 可设成 /icp-demo/ 复测子目录，
+ * 所有不存在的资源都给出 404，避免返回一个看似请求成功的 HTML。
+ */
+import { createServer } from 'node:http';
+import { createReadStream, statSync } from 'node:fs';
+import { extname } from 'node:path';
+import { mime, output, resolveStatic } from './runtime.ts';
+
+/** 命令行和浏览器测试共用同一静态服务。测试在自身进程中持有 server，结束时可以精确关闭。 */
+export function createPreview(base: string) {
+  if (!/^\/(?:[\w-]+\/)*$/.test(base)) throw new Error('部署前缀应类似 /icp-demo/');
+  return createServer((req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    try {
+      const path = decodeURIComponent(new URL(req.url || '/', 'http://localhost').pathname);
+      if (!path.startsWith(base) || !['GET', 'HEAD'].includes(req.method || '')) throw new Error();
+      const file = resolveStatic(output, path.slice(base.length) + (path.endsWith('/') ? 'index.html' : ''));
+      const info = statSync(file);
+      if (!info.isFile()) throw new Error();
+      res.writeHead(200, {
+        'Content-Type': mime[extname(file)] || 'application/octet-stream',
+        'Content-Length': info.size,
+      });
+      if (req.method === 'HEAD') res.end();
+      else
+        createReadStream(file)
+          .on('error', () => res.destroy())
+          .pipe(res);
+    } catch {
+      res.writeHead(404).end('Not found');
+    }
+  });
+}
+
+// 作为模块被测试工具导入时不监听默认端口，避免和用户的调试页面相互干扰。
+if (import.meta.main) {
+  const port = Number(process.env.ICP_PORT || 4173);
+  const base = process.env.ICP_BASE || '/';
+  createPreview(base).listen(port, '127.0.0.1', () => console.log('ICP 联调台 http://127.0.0.1:' + port + base));
+}

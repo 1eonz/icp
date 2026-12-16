@@ -1,0 +1,413 @@
+/**
+ * 基于Webcodecs的视频流解码器
+ * @param {Object} params - 配置参数
+ * @param {Function} params.onDecodeError - 错误处理函数
+ */
+export default class VideoStreamDecoder {
+  constructor(params = {}) {
+    this.decoder = null;
+    this.isConfigured = false;
+    this.onDecodeError = params.onDecodeError || console.error;
+    this.onStatusChange = params.onStatusChange || (() => {});
+    this.onFirstFrameDecoded = params.onFirstFrameDecoded || (() => {});
+    // 'avc1.42E01F' for H264 or 'hev1.1.6.L93.B0' for H265(https://www.w3.org/TR/webcodecs-codec-registry/#video-codec-registry)
+    this.codecString = '';
+    this.keyFrameReceived = false;
+    this.decodingStats = {
+      totalFrames: 0,
+      errorFrames: 0,
+      lastFrameTimestamp: 0,
+      firstFrameDecoded: false,
+      startTime: 0
+    };
+    this.strSystemType = null;
+    this.strDecodeType = 'prefer-software';	// 软硬解码方式：软解码--prefer-software  硬解码--prefer-hardware
+    // 错误熔断：连续 decode 错误且零成功帧时判定浏览器实际不支持该 codec
+    // （Firefox 有 VideoDecoder API 且 isConfigSupported 误报支持 H265，但实际 decode 持续失败，
+    //  会陷入 "error→reset→recreate→error" 死循环吃满 CPU）
+    this.circuitBroken = false;          // 是否已熔断
+    this.consecutiveErrors = 0;         // 连续错误计数（成功输出一帧即清零）
+    this.CIRCUIT_BREAK_THRESHOLD = 5;   // 连续错误阈值
+    this.onCircuitBreak = params.onCircuitBreak || (() => {}); // 熔断回调（上层切换 wasm 软解）
+  }
+  /**
+   * 检查环境支持情况
+   * @returns {boolean} 是否支持所需的API
+   * @throws {Error} 当环境不支持时抛出具体原因
+   */
+  static checkEnvironment(checkEnvironment = false) {
+    // 检查是否为HTTPS环境
+    // if (
+    //   window.location.protocol !== 'https:' &&
+    //   window.location.hostname !== 'localhost'
+    // ) {
+    //   if (checkEnvironment) throw new Error('VideoDecoder API requires HTTPS');
+    //   else console.warn('VideoDecoder API requires HTTPS');
+    // }
+
+    // 检查是否支持 VideoDecoder
+    if (!('VideoDecoder' in window)) {
+      throw new Error('VideoDecoder is not supported in this browser');
+    }
+
+    // 检查是否支持 EncodedVideoChunk
+    if (!('EncodedVideoChunk' in window)) {
+      throw new Error('EncodedVideoChunk is not supported in this browser');
+    }
+
+    return true;
+  }
+
+  /**
+   * 初始化解码器
+   * @param {string} codec - 'h264' 或 'h265'
+   * @param {Function} frameCallback - 处理解码后视频帧的回调函数
+   * @throws {Error} 当初始化失败时抛出错误
+   */
+  async init(codec, strSystemType, frameCallback) {
+    try {
+      // 首先检查环境支持情况
+      VideoStreamDecoder.checkEnvironment();
+
+      if (!frameCallback || typeof frameCallback !== 'function') {
+        throw new Error('frameCallback must be a function');
+      }
+      this.frameCallback = frameCallback;
+
+      // 设置编解码格式
+      switch (codec.toLowerCase()) {
+        case 'h264':
+          this.codecString = 'avc1.640028';//'avc1.640028':Level 4.1   'avc1.42E01F'
+          break;
+        case 'h265':
+          this.codecString = 'hev1.1.6.L93.B0';
+          break;
+        default:
+          throw new Error(
+            `Unsupported codec: ${codec}. Only h264 and h265 are supported.`
+          );
+      }
+
+      // 修改解码器配置
+      var decoderConfig = {
+        codec: this.codecString,
+        optimizeForLatency: true,
+        allowIncompleteStream: true
+      };
+      var support = false;
+      this.strSystemType = strSystemType;
+
+      if ('h264' == codec.toLowerCase()) {
+        // 检查浏览器是否支持该编解码格式的硬解码
+        if (strSystemType.includes('window')) {
+          support = await VideoDecoder.isConfigSupported({
+            codec: this.codecString,
+            hardwareAcceleration: 'prefer-hardware',
+          }); 
+          if (support) {
+            this.strDecodeType = 'prefer-hardware';
+          } 
+        } else {
+          support = await VideoDecoder.isConfigSupported({
+            codec: this.codecString,
+          });
+          if(support) {
+            this.strDecodeType = 'prefer-software';
+          }
+        }
+      } else if ('h265' == codec.toLowerCase()) {
+        // 检查浏览器是否支持该编解码格式的软解码
+        support = await VideoDecoder.isConfigSupported({
+          codec: this.codecString,
+        }); 
+        if(support) {
+          this.strDecodeType = 'prefer-software';
+        }
+      } 
+
+      if (!support) {
+        throw new Error('webcodecs not support dataType(' + codec.toLowerCase() + ') Codec ' + this.codecString + ' in this browser, both prefer-hardware and prefer-software');
+      }
+      console.info('webcodecs support dataType(', codec.toLowerCase(), '), codec:', this.codecString, ', decodeType:', this.strDecodeType);   
+
+      // 创建解码器
+      this.decoder = new VideoDecoder({
+        output: frame => {
+          try {
+            if (this.isFrameValid(frame)) {
+              if (!this.decodingStats.firstFrameDecoded) {
+                this.decodingStats.firstFrameDecoded = true;
+                this.decodingStats.startTime = performance.now();
+                this.onFirstFrameDecoded();
+              }
+
+              this.consecutiveErrors = 0; // 成功输出一帧，错误计数清零
+              this.decodingStats.totalFrames++;
+              this.decodingStats.lastFrameTimestamp = frame.timestamp;
+              frameCallback(frame);
+            } else {
+              this.decodingStats.errorFrames++;
+              this.onDecodeError(new Error('Invalid frame detected'));
+            }
+          } catch (e) {
+            console.error('Frame callback error:', e);
+            this.onDecodeError(e);
+          } finally {
+            if (frame && !frame.closed) {
+              frame.close();
+            }
+          }
+        },
+        error: error => {
+          this.handleDecoderError(error);
+        }
+      });
+      await this.decoder.configure(decoderConfig);
+
+      return true;
+    } catch (error) {
+      const errorMessage = this.getErrorMessage(error);
+      console.error(`Decoder initialization failed: ${errorMessage}`);
+      throw error;
+    }
+  }
+
+  /**
+   * 获取格式化的错误信息
+   * @param {Error} error - 错误对象
+   * @returns {string} 格式化的错误信息
+   */
+  getErrorMessage(error) {
+    const errorMessages = {
+      'VideoDecoder API requires HTTPS': '视频解码需要在HTTPS环境下运行',
+      'WebCodecs API is not supported in this browser':
+        '当前浏览器不支持WebCodecs API，请使用最新版Chrome浏览器',
+      'VideoDecoder is not supported in this browser':
+        '当前浏览器不支持VideoDecoder，请使用最新版Chrome浏览器',
+      'EncodedVideoChunk is not supported in this browser':
+        '当前浏览器不支持EncodedVideoChunk，请使用最新版Chrome浏览器'
+    };
+
+    return errorMessages[error.message] || error.message;
+  }
+
+  /**
+   * 处理解码器错误
+   * @param {Error} error - 解码器错误
+   */
+  async handleDecoderError(error) {
+    // 熔断后不再重建解码器（避免错误风暴死循环），decode() 也会拒绝继续喂数据
+    if (this.circuitBroken) {
+      return;
+    }
+    this.consecutiveErrors++;
+
+    const errorInfo = {
+      timestamp: Date.now(),
+      error: error,
+      decodingStats: { ...this.decodingStats }
+    };
+
+    // 根据错误类型进行处理
+    switch (error.name) {
+      case 'DataError':
+        errorInfo.type = 'invalid_data';
+        errorInfo.message = '收到无效的视频数据';
+        break;
+      case 'EncodingError':
+        errorInfo.type = 'decoding_error';
+        errorInfo.message = '视频解码过程中出错';
+        break;
+      default:
+        errorInfo.type = 'unknown_error';
+        errorInfo.message = '解码器发生未知错误';
+    }
+
+    // 触发错误回调
+    this.onDecodeError(errorInfo);
+
+    // 更新状态
+    this.onStatusChange({
+      status: 'error',
+      error: errorInfo
+    });
+
+    // 错误风暴熔断：连续多次错误即熔断，停止重建，通知上层切换 wasm 软解码。
+    // 否则会陷入 error→reset→recreate→error 死循环吃满 CPU。
+    // - 零成功帧（isConfigSupported 误报，如 Firefox H265）→ 必然不支持，立即熔断
+    // - 曾成功解码过但随后持续错误（码流异常/驱动崩溃）→ 放宽阈值再熔断，
+    //   避免重建循环无限消耗 CPU（旧实现仅覆盖零帧场景，此处放宽）
+    const isZeroFrameBreak =
+      this.consecutiveErrors >= this.CIRCUIT_BREAK_THRESHOLD &&
+      this.decodingStats.totalFrames === 0;
+    const isPersistentBreak =
+      this.consecutiveErrors >= this.CIRCUIT_BREAK_THRESHOLD * 6; // 曾可用，给更高容错（30 次连续错误）
+    if (isZeroFrameBreak || isPersistentBreak) {
+      this.circuitBroken = true;
+      console.warn(
+        `[VideoStreamDecoder] circuit broken: ${this.consecutiveErrors} consecutive decode errors (frames output: ${this.decodingStats.totalFrames}), codec ${this.codecString} keeps failing in this browser, stop recreating.`
+      );
+      this.onStatusChange({
+        status: 'circuit_broken',
+        error: errorInfo,
+        message: '解码器连续错误已熔断，请切换软解码'
+      });
+      try {
+        if (this.decoder && this.decoder.state !== 'closed') {
+          this.decoder.close();
+        }
+      } catch (e) { /* ignore */ }
+      this.onCircuitBreak(this.codecString);
+      return;
+    }
+
+    // 尝试恢复解码器
+    if (this?.decoder?.state === 'closed') {
+      await this.reset();
+      // this.keyFrameReceived = false;
+      const isReCreateDecoder = await this.init(
+        this.codecString === 'avc1.640028' ? 'h264' : 'h265',//'avc1.640028':Level 4.1   'avc1.42E01F'
+        this.strSystemType,
+        this.frameCallback
+      );
+
+      this.onStatusChange({
+        status: isReCreateDecoder ? 'recovered' : 'failed',
+        message: isReCreateDecoder ? '解码器已重新创建' : '解码器重建失败'
+      });
+    }
+  }
+
+  /**
+   * 配置解码器
+   * @param {object} config - 解码器配置
+   */
+  configure(config = {}) {
+    const defaultConfig = {
+      codec: this.codecString
+    };
+    const finalConfig = { ...defaultConfig, ...config };
+    this.decoder.configure(finalConfig);
+    this.isConfigured = true;
+  }
+
+  /**
+   * 解码视频数据
+   * @param {Uint8Array} chunk - 视频数据
+   * @param {number} timestamp - 时间戳
+   * @param {boolean} isKeyFrame - 是否为关键帧
+   */
+  decode(chunk, timestamp, isKeyFrame) {
+    // 已熔断：该浏览器实际不支持此 codec，拒绝继续解码（上层应已切换 wasm 软解）
+    if (this.circuitBroken) {
+      return;
+    }
+    if (!this.decoder || this.decoder.state === 'closed') {
+      throw new Error('Decoder is not initialized or has been closed');
+    }
+
+    // 如果是关键帧，标记已收到关键帧
+    if (isKeyFrame) {
+      this.keyFrameReceived = true;
+    }
+
+    // 只有收到关键帧后才开始解码
+    if (!this.keyFrameReceived) {
+      this.onStatusChange({
+        status: 'waiting_keyframe',
+        message: '等待关键帧...'
+      });
+      return;
+    }
+
+    const encodedChunk = new EncodedVideoChunk({
+      type: isKeyFrame ? 'key' : 'delta',
+      timestamp: timestamp,
+      duration: null,
+      data: chunk
+    });
+
+    try {
+      this.decoder.decode(encodedChunk);
+
+      // 更新解码状态
+      this.onStatusChange({
+        status: 'decoding',
+        stats: {
+          ...this.decodingStats,
+          currentTimestamp: timestamp,
+          errorRate:
+            this.decodingStats.errorFrames / this.decodingStats.totalFrames
+        }
+      });
+    } catch (e) {
+      console.error('Decode error:', e);
+      this.onDecodeError(e);
+    }
+  }
+
+  /**
+   * 重置解码器
+   */
+  async reset() {
+    if (this.decoder && this.decoder.state !== 'closed') {
+      await this.decoder.flush();
+      this.decoder.reset();
+      this.keyFrameReceived = false;
+    }
+  }
+
+  /**
+   * 关闭解码器
+   */
+  async close() {
+    if (this.decoder && this.decoder.state !== 'closed') {
+      await this.decoder.flush();
+      this.decoder.close();
+      this.decoder = null;
+      this.isConfigured = false;
+      this.keyFrameReceived = false;
+    }
+  }
+
+  /**
+   * 刷新解码器缓冲区
+   */
+  async flush() {
+    if (this.decoder) {
+      await this.decoder.flush();
+    }
+  }
+
+  /**
+   * 检查帧的有效性
+   * @param {VideoFrame} frame - 视频帧
+   * @returns {boolean} 帧是否有效
+   */
+  isFrameValid(frame) {
+    // 只做轻量校验：帧尺寸合法即可。
+    // （原实现对每帧做 allocationSize+copyTo+逐像素 filter，
+    //  1280x720 下每帧约 92 万次比较，是明显的 CPU 热点，加重解码卡顿）
+    if (!frame || frame.codedWidth <= 0 || frame.codedHeight <= 0) {
+      return false;
+    }
+    return true;
+  }
+}
+
+/*
+const decoder = new VideoStreamDecoder({
+  onDecodeError: (error) => {
+    console.error('解码错误:', error.message);
+    // 可以在这里更新UI显示错误信息
+  },
+  onStatusChange: (status) => {
+    console.log('解码器状态:', status);
+    // 可以在这里更新UI显示当前状态
+  },
+  onFirstFrameDecoded: () => {
+    console.log('首帧解码完成！');
+    // 可以在这里隐藏加载提示
+  }
+}); 
+ */

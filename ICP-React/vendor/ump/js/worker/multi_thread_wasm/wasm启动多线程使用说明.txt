@@ -1,0 +1,6 @@
+多线程wasm使用方法:
+1. 替换sdk.js和sdk.wasm 然后nginx代理server上需要加上如下配置
+add_header 'Cross-Origin-Opener-Policy' 'same-origin' always;
+add_header 'Cross-Origin-Embedder-Policy' 'require-corp' always;
+
+2. 确认浏览器控制台看变量crossOriginIsolated的值，检查浏览器是否已经支持wasm多线程，true为支持，false为不支持。

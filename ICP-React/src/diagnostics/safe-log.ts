@@ -1,0 +1,71 @@
+/** 可见日志的唯一入口。限制深度、宽度和总字节，遇到媒体或鉴权数据只显示类型摘要。 */
+const secret =
+  /password|passcode|passwd|pwd|session|token|secret|authorization|cookie|key$|credential|binary|sdp|payload|audioData|videoData|base64/i;
+const identity =
+  /^(.*isdn|user|username|userid|name|alias|phone|caller|callee|dest|to|from|contact|address|ip|ws|url|server.*|location|content|message|text|.*uri)$/i;
+const encoder = new TextEncoder();
+const maxBytes = 192 * 1024;
+export interface LogEntry {
+  key: number;
+  id: string;
+  phase: string;
+  title: string;
+  content: string;
+  time: string;
+  bytes: number;
+}
+
+/** 真机只允许可解释的状态字段保留短文本，其余标识和业务内容不进入记录。 */
+export function stringifyForDisplay(data: unknown, real = false) {
+  const seen = new WeakSet<object>();
+  let remaining = 420;
+  function visit(value: unknown, key = '', depth = 0): unknown {
+    if (secret.test(key)) return '••••';
+    if (real && identity.test(key)) return '已隐藏';
+    if (depth > 7 || --remaining < 0) return '…';
+    if (typeof value === 'string') {
+      if (
+        real &&
+        !/^(rsp|status|mode|calltype|eventName|eventType|fmt|camera|mute|confirm|videooffer|cmd|method|phase|count|summary|loginStatus)$/.test(
+          key,
+        )
+      )
+        return value ? '已隐藏' : '';
+      return value
+        .slice(0, 1800)
+        .replace(/\b(?:https?|wss?):\/\/\S+|(?:\d{1,3}\.){3}\d{1,3}|(?:bearer\s+)\S+/gi, '[已隐藏]');
+    }
+    if (!value || typeof value !== 'object') return value;
+    if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return '[二进制 ' + value.byteLength + ' B]';
+    if (typeof VideoFrame !== 'undefined' && value instanceof VideoFrame) return '[视频帧]';
+    if (seen.has(value)) return '[重复引用]';
+    seen.add(value);
+    if (Array.isArray(value)) return value.slice(0, 18).map((child) => visit(child, key, depth + 1));
+    const safe: Record<string, unknown> = Object.create(null);
+    for (const field of Object.keys(value).slice(0, 60)) {
+      if (remaining < 0) break;
+      safe[field] = visit((value as Record<string, unknown>)[field], field, depth + 1);
+    }
+    return safe;
+  }
+  try {
+    const json = JSON.stringify(visit(data), null, 2) ?? 'null';
+    return json.length > 12000 ? json.slice(0, 12000) + '\n… 已截断' : json;
+  } catch {
+    return '数据无法安全展示';
+  }
+}
+
+/** 保持新记录在前，使用实际 UTF-8 长度限制中文日志占用，避免长时间联调无限增长。 */
+export function appendLog(previous: LogEntry[], entry: Omit<LogEntry, 'time' | 'bytes'>): LogEntry[] {
+  const stamp = new Date();
+  const time = stamp.toTimeString().slice(0, 8) + '.' + String(stamp.getMilliseconds()).padStart(3, '0');
+  let bytes = encoder.encode(entry.content + entry.title).byteLength;
+  const result = [{ ...entry, bytes, time }];
+  for (const item of previous) {
+    if (result.length >= 200 || bytes + item.bytes > maxBytes) break;
+    bytes += item.bytes;
+    result.push(item);
+  }
+  return result;
+}

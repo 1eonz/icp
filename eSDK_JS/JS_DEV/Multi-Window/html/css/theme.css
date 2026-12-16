@@ -1,0 +1,19 @@
+.dark-primary-color {
+    background-color: #0097A7;
+}
+
+.light-primary-color {
+    background-color: #B2EBF2 !important;
+}
+
+.primary-color {
+    background-color: #00BCD4 !important;
+}
+
+.text-color {
+    color: white;
+}
+
+.accent-color {
+    background-color: #009688;
+}

@@ -1,0 +1,68 @@
+/**
+ * 仅在 Playwright 隔离页使用。保留原版 SDK 与 UMP 的构造、参数写入、回调和 DOM 行为。
+ * 用 MessageChannel 模拟业务 Worker 的另一端，使登录、查询与监控测试完全离线。
+ * 不保存原始登录输入，记录仅限断言所需的操作号、参数类型及虚构目标。
+ */
+export interface WireRecord {
+  type: string;
+  op: number;
+  tab: string;
+  funcId?: string | number;
+  args?: Record<string, unknown>;
+}
+export interface TestWindow extends Window {
+  wireRecords: WireRecord[];
+  deliverCall: (name: string, rsp: string) => void;
+}
+
+/** 必须在 page.addInitScript 调用。浏览器运行此函数时没有测试进程的 import 环境。 */
+export function installPort() {
+  const host = window as unknown as TestWindow;
+  const tab = 'local-test-tab';
+  const log: WireRecord[] = [];
+  host.wireRecords = log;
+  class LoopbackWorker {
+    readonly port: MessagePort;
+    constructor(url: string) {
+      if (url !== './js/huaweiSDK/worker.js') throw new Error('原 Worker 相对路径发生变化');
+      const channel = new MessageChannel();
+      this.port = channel.port1;
+      const server = channel.port2;
+      /** 按原页面接收方向发送 JSON 字符串，保留持续事件的字符串 funcId。 */
+      function reply(value: Record<string, unknown>, type = 'response') {
+        server.postMessage(JSON.stringify({ type, tabPageId: tab, value }));
+      }
+      host.deliverCall = (eventName, rsp) => {
+        reply(
+          {
+            funcId: 'VoiceNotify' + eventName,
+            eventName,
+            rsp,
+            value: { cid: '71', callee: '8801001', to: '8801001', calltype: 'monitor' },
+          },
+          'event',
+        );
+      };
+      server.onmessage = (event) => {
+        const [body] = event.data;
+        const { type, operateId: op, tabPageId, value } = JSON.parse(body);
+        const { funcId, ...input } = value;
+        const packet: WireRecord = { type, op, tab: tabPageId, funcId };
+        if (op === 301 || op === 305 || op === 810 || op === 315) packet.args = input;
+        if (op === 101)
+          packet.args = { force: input.force, userType: typeof input.user, passwordType: typeof input.password };
+        log.push(packet);
+        if (op === 1) reply({ tabPageId: tab }, 'lifecycle');
+        else if (op === 2) reply({ status: '0', funcId });
+        else if (op === 101) reply({ rsp: '0', funcId });
+        else if (op === 810) reply({ rsp: '0', funcId, list: [{ isdn: '8801001', name: '模拟入口' }], _listTotal: 1 });
+        else if (op === 301) reply({ rsp: '0', funcId });
+        else if (op === 305) {
+          reply({ rsp: '0', funcId });
+          host.deliverCall('OnCallRelease', '3009');
+        } else if (op === 102) reply({ rsp: '0', funcId });
+      };
+    }
+  }
+  Object.defineProperty(window, 'SharedWorker', { value: LoopbackWorker, configurable: true });
+}

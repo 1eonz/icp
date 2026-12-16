@@ -1,0 +1,4 @@
+interface:
+  display_name: "ICP SDK 兼容性检查"
+  short_description: "追踪 ICP 接入、协议和交付文件，按改动检查回调、多窗口与视频性能"
+  default_prompt: "使用 $icp-sdk-compat 检查当前改动的 SDK 兼容性，区分静态证据和实测结果。"

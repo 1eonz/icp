@@ -1,0 +1,54 @@
+/**
+ * 启动一次性本地站点并运行 Playwright。使用 Node 的服务器句柄管理生命周期，
+ * 让 Windows 下的成功、断言失败和启动失败路径都能释放端口，不依赖系统结束进程树的权限。
+ */
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { resolve } from 'node:path';
+import { createServer } from 'vite';
+import { createPreview } from './preview.ts';
+import { project } from './runtime.ts';
+
+const [kind, ...args] = process.argv.slice(2);
+const development = kind === 'dev';
+const base = development ? '/' : process.env.ICP_BASE || '/icp-demo/';
+const host = '127.0.0.1';
+
+/** 端口缺省由系统分配。开发模式用原 Vite 配置，并把热更新限制在本地。 */
+async function openServer() {
+  if (development) {
+    const vite = await createServer({
+      configLoader: 'native',
+      configFile: resolve(project, 'vite.config.ts'),
+      server: { host, port: Number(process.env.ICP_PORT || 46133), strictPort: true },
+    });
+    await vite.listen();
+    return { server: vite.httpServer, close: () => vite.close() };
+  }
+  const server = createPreview(base);
+  server.listen(Number(process.env.ICP_PORT || 0), host);
+  await once(server, 'listening');
+  return { server, close: () => server[Symbol.asyncDispose]() };
+}
+
+const site = await openServer();
+try {
+  const address = site.server?.address();
+  if (!address || typeof address === 'string') throw new Error('无法读取测试站点端口');
+  // 慢消费实验与重复开停需要单独控制时长，常规冒烟不替代它们。
+  const suite: Record<string, string> = { media: '@media ', flow: '@media-flow', cycles: '@media-cycles' };
+  const pattern = suite[kind ?? ''] ? ['--grep', suite[kind!]!] : ['--grep-invert', '@media'];
+  const child = spawn(
+    process.execPath,
+    [resolve(project, 'node_modules/@playwright/test/cli.js'), 'test', ...pattern, ...args],
+    {
+      cwd: project,
+      stdio: 'inherit',
+      env: { ...process.env, ICP_PORT: String(address.port), ICP_BASE: base, ICP_DEV: development ? '1' : '0' },
+    },
+  );
+  const [code] = await once(child, 'exit');
+  process.exitCode = code ?? 1;
+} finally {
+  await site.close();
+}
