@@ -190,6 +190,7 @@ let i18nCn = {
 "video.interfaces.reject":"视频拒接",
 "video.interfaces.release":"视频挂断",
 "video.interfaces.dispatchVideo":"视频分发",
+"video.interfaces.videoPoll":"视频轮巡",
 "video.interfaces.cancelVideoDispatch":"视频分发取消",
 "video.interfaces.startVideoUploadWall":"视频上墙",
 "video.interfaces.stopVideoUploadWall":"视频下墙",
