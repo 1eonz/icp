@@ -55,3 +55,9 @@ Windows 上运行 `npm run test:ladder`，按 720p 和 1080p 各跑一组，从 
 [保护预算](../../../tests/e2e/ladder-memory.ts)在启动前和播放中分别检查 Windows 可用物理内存与系统提交余量。出现停止原因请先检查报告，不跳过前档。关闭测试页即可撤销全部响应修改。轻量路径只覆盖固定头 H.264 合成视频，未经音频、多媒体同步和真实设备验证。
 
 相关原理见[视频笔记](../../../../docs/video-monitor.md)，实际设备、参数、数值和限制见[验证记录](../../../../docs/validation.md)。
+
+## 跨线程计时和启动限流
+
+仅用于 `test:ladder`。同时开启 `ICP_LADDER_TRACE=1`、`ICP_LADDER_TIMELINE=1` 后按线程和序号配对 115 转移、页面接收、关闭和可选的 131 返回。每路上限 2048 个序号。支持 `ICP_LADDER_LAST_SECONDS` 单独延长末档稳态，计时开启时最多 60 秒，关闭时最多 300 秒。`ICP_LADDER_COOL_SECONDS` 可选 3、30 或 60 秒。
+
+在 `video-only` 上选择 `ICP_LADDER_QUEUE=startup` 还要求打开上述两项计时。第一张确认前只允许一张在途，之后按三张窗口继续。出现 1000 ms 超时让位仍判失败。旧应用可能从不回复确认，禁止直接当作默认配置。复现参数见[交接计划](../../../../docs/handoff.md)。

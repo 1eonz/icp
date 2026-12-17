@@ -125,6 +125,21 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 [发送窗口](../ICP-React/src/runtime/media/frame-window.ts)只在 `window2` 与 `window3` 测试中替换协商成功后的发送限制。每路最多保存两个或三个新发送的序号与发送时间。传输成功才登记，乱序确认按序号删除，重复确认不影响其他帧。满时跳过当前已解码画面，原解码回调的 `finally` 关闭未转移的句柄，后续压缩帧仍能引用这张图。最早的序号达到原有 1000 ms 门限可让出位置，但旧帧可能仍在浏览器里，所以出现超时放行的实验不能判为满足上限。原页面、录像和多消费者未启用这个机制。
 
+### 13. 怎样看出帧在浏览器消息队列里等待
+
+只在本机分档测试里启用 `ICP_LADDER_TRACE=1` 和 `ICP_LADDER_TIMELINE=1`。解码 Worker 成功转移一张 `VideoFrame` 后，保留原消息 115 的序号和调用前的时间。页面在收到和实际关闭时分别记时。启用确认的测试组在关闭后回 131，原线程按相同序号记录首次返回。每路各存最多 2048 条数字，逐帧记录不进入 React，不复制像素，不在报告中保存绝对时钟。开启计时的稳态最长 60 秒。
+
+[summarizeDelivery](../ICP-React/tests/e2e/delivery-timing.ts) 以本路 Worker 读取快照的时刻为截止点，按序号配对，包含预热。跨线程用 `performance.timeOrigin + performance.now()` 近似对齐，精度限制可能产生小的负差，保留在 `negative`。同线程往返直接相减。不要用媒体的 90 kHz 时间戳算这些毫秒差。
+
+| 报告字段 | 怎么判断 |
+| --- | --- |
+| `toPageMs` 和 `unseen` | 从发送到页面收到，含转移、消息排队和调度。截止时尚未观察到的帧另计，不能说它们已丢失 |
+| `consumeMs` 和 `open` | 页面收到到关闭，含等待绘制和跳过的路径。尚未关的帧另计，停流再看累计接收与关闭 |
+| `toWorkerMs` 和 `roundTripMs` | 分别为关闭到确认、发送到确认。原水位未回 131 时没有这个时长 |
+| `beforeFirstAck` 和 `expired` | 首条确认前实际发出的张数，以及超时让位的序号和各段耗时。未回确认的组该计数就是累计发送数 |
+
+仅 `startup` 在确定页面会回复 131 时，从第一张就限制发送，首条确认前窗口为一张，之后恢复三张。满时跳过的是已解码画面，原回调负责关闭未转移的句柄，不破坏压缩帧依赖。超过 1000 ms 允许让位并判实验失败。旧页面可能从不确认，不能直接套用。另看 `inputSkippedMarkers` 与 `drainSkippedMarkers` 区分进入 RTP 队列前和排出时的实时性保护，它们只数合成 H.264 的帧尾包。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。

@@ -3,6 +3,8 @@
  * 统计从解码 Worker 交给页面的帧，不保存像素、不强引用帧、不中途调用 close。
  * 计数截止页面取得消息：Worker 与浏览器内部尚未送到页面的队列不在统计范围。
  */
+import type { PageTiming } from './delivery-timing';
+
 export interface FrameCounters {
   /** 按模拟器串行建链顺序保存数字，解码线程重建时另算一路，压测会标记路数异常。 */
   streams: StreamCounters[];
@@ -35,7 +37,7 @@ export interface StreamCounters {
   width: number;
   height: number;
 }
-export type ProbeWindow = Window & { icpMediaProbe: FrameCounters };
+export type ProbeWindow = Window & { icpMediaProbe: FrameCounters; icpPageTimings?: PageTiming[][] };
 
 /**
  * 在测试页加载前安装。默认只观察。实验开关仅用于每路单消费者，按原消息的 seq 向本路线程回传 131；
@@ -49,6 +51,7 @@ export function installFrameProbe(options: {
   checkI420?: boolean;
   perStream?: boolean;
   stopAtFrame?: number;
+  timingLimit?: number;
 }) {
   const counters: FrameCounters = {
     streams: [],
@@ -72,7 +75,13 @@ export function installFrameProbe(options: {
     revokedUrls: 0,
   };
   (window as unknown as ProbeWindow).icpMediaProbe = counters;
-  const owners = new WeakMap<VideoFrame, { worker: Worker; seq: number; stream: StreamCounters }>();
+  // 逐帧时间不进入每秒心跳快照。按线程创建顺序存放，到本档稳定期结束才取一次。
+  const timings: PageTiming[][] = [];
+  if (options.timingLimit) (window as unknown as ProbeWindow).icpPageTimings = timings;
+  const owners = new WeakMap<
+    VideoFrame,
+    { worker: Worker; seq: number; stream: StreamCounters; timing?: PageTiming }
+  >();
   const closed = new WeakSet<Worker>();
   const blobWorkers = new WeakMap<Worker, string>();
   const painted = new WeakSet<VideoFrame>();
@@ -123,6 +132,7 @@ export function installFrameProbe(options: {
       const owner = owners.get(frame);
       const result = Reflect.apply(original, frame, args);
       if (owner) {
+        if (owner.timing) owner.timing.closed = performance.timeOrigin + performance.now();
         owners.delete(frame);
         counters.frameClosed++;
         if (closed.has(owner.worker)) counters.closeAfterStop++;
@@ -154,6 +164,8 @@ export function installFrameProbe(options: {
         height: 0,
       };
       if (options.perStream) counters.streams.push(stream);
+      const times: PageTiming[] = [];
+      if (options.timingLimit) timings.push(times);
       // 每一路各自持有正在等待的帧。普通测量不添加任何额外等待。
       const delayed = new Map<number, VideoFrame>();
       this.postMessage = new Proxy(this.postMessage, {
@@ -185,7 +197,12 @@ export function installFrameProbe(options: {
         }
         if (packet?.type !== 115 || !packet.frameDecData) return;
         const frame: VideoFrame = packet.frameDecData;
-        owners.set(frame, { worker: this, seq: packet.seq, stream });
+        let timing: PageTiming | undefined;
+        if (options.timingLimit && times.length < options.timingLimit) {
+          timing = { seq: packet.seq, received: performance.timeOrigin + performance.now() };
+          times.push(timing);
+        }
+        owners.set(frame, { worker: this, seq: packet.seq, stream, timing });
         if (options.perStream) {
           stream.received++;
           stream.width = frame.displayWidth;

@@ -4,6 +4,7 @@
  */
 import type { Page } from '@playwright/test';
 import { createFrameWindow } from '../../src/runtime/media/frame-window';
+import type { DeliverySnapshot } from './delivery-timing';
 import { substitute } from './media-fixture';
 
 /**
@@ -18,6 +19,8 @@ export function createDecodeProbe(now = () => performance.now()) {
   function counters() {
     return {
       markers: 0,
+      inputSkippedMarkers: 0,
+      drainSkippedMarkers: 0,
       assembled: 0,
       queueDrops: 0,
       waitKeyDrops: 0,
@@ -86,7 +89,7 @@ export function createDecodeProbe(now = () => performance.now()) {
 }
 
 /** 在 .090 解码线程的原分支旁计数。只对模拟器固定负载 102 的帧尾位计数，包数与帧数不可混用。 */
-export function traceWorker(source: string, windowed = false) {
+export function traceWorker(source: string, windowed = false, timing = false) {
   const anchors = [
     ['const rtpPt = output[1] & 0x7F;', 'if (rtpPt === 102 && (output[1] & 128)) trace.counts.markers++;'],
     ['g_beforeDecodeTimestamp = timestamp;', 'trace.counts.assembled++;'],
@@ -96,14 +99,27 @@ export function traceWorker(source: string, windowed = false) {
     ['frameDecData: videoFrame, size: 0, cid: g_cid}, [videoFrame]);', 'trace.counts.transferred++;'],
   ] as const;
   for (const [anchor, count] of anchors) source = substitute(source, anchor, anchor + '\n' + count);
+  // 入口和排水各自都有按墙钟跳过旧包的逻辑。只对被跳过的 102 帧尾计数，不能拿分片数抵扣帧数。
+  const split = source.indexOf('function realtimeRtpDrainGuard(pkt)');
+  if (split < 0) throw new Error('缺少 RTP 排水保护入口');
+  const decision = 'return realtimeRtpDropDecision(pkt, lagMs);';
+  const observe = (counter: string) =>
+    'const skipped = realtimeRtpDropDecision(pkt, lagMs);\n' +
+    'if (skipped && (pkt[1] & 127) === 102 && (pkt[1] & 128)) trace.counts.' +
+    counter +
+    '++;\nreturn skipped;';
+  source =
+    substitute(source.slice(0, split), decision, observe('inputSkippedMarkers')) +
+    substitute(source.slice(split), decision, observe('drainSkippedMarkers'));
   // 模拟器按 1000 + 窗口下标分配 cid。仅返回下标，不能假设不同浏览器以同一顺序列出 Worker。
   return (
     source +
     '\nconst trace = self.icpDecodeProbe = (' +
     createDecodeProbe.toString() +
     ')();' +
-    '\nself.icpTakeDecode = () => ({ index: g_cid - 1000, ...trace.take()' +
+    '\nself.icpTakeDecode = (final) => ({ index: g_cid - 1000, ...trace.take()' +
     (windowed ? ', delivery: { ...delivery.stats }' : '') +
+    (timing ? ', timing: final ? timing.snapshot() : undefined' : '') +
     ' });\n'
   );
 }
@@ -123,26 +139,39 @@ export function traceCodec(source: string) {
 type Sample = ReturnType<ReturnType<typeof createDecodeProbe>['take']> & {
   index: number;
   delivery?: ReturnType<typeof createFrameWindow>['stats'];
+  timing?: DeliverySnapshot;
 };
 
 /**
- * 仅修改已有 131 协商成功后的在途限制。协商前与原版一样允许启动突发，第一条确认只用于开启保护。
+ * 默认只修改已有 131 协商成功后的在途限制。startup 在已知双方都参与的测试页提前约束首批发送，
+ * 只让第一张图先交给页面，收到首条确认后与三帧组相同。不能向未知版本的旧页面启用。
  * 记录发送必须放在 postMessage 成功之后，原业务帧、转移列表、失败分支和 YUV 130 不变。
  * delivery 的峰值和超时为整段建链累计，包括预热，避免掩盖刚启动的峰值。
  */
-export function withFrameWindow(source: string, capacity: 2 | 3) {
+export function withFrameWindow(source: string, capacity: 2 | 3, timing = false, startup = false) {
   const gate = 'g_demuxThrottleEnabled && g_demuxInFlight && (now - g_demuxInFlightSince) < DEMUX_INFLIGHT_TIMEOUT_MS';
   const ack = 'g_demuxThrottleEnabled = true;';
   const sent = 'frameDecData: videoFrame, size: 0, cid: g_cid}, [videoFrame]);';
-  let script = substitute(source, gate, 'g_demuxThrottleEnabled && delivery.blocked(now)');
+  const decision = startup
+    ? 'delivery.blocked(now, !g_demuxThrottleEnabled)'
+    : 'g_demuxThrottleEnabled && delivery.blocked(now)';
+  let script = substitute(source, gate, decision);
   script = substitute(
     script,
     ack,
     ack + '\ndelivery.acknowledge(event.data.seq === undefined ? g_demuxInFlightSeq : event.data.seq);',
   );
-  script = substitute(script, sent, sent + '\nif (g_demuxThrottleEnabled) delivery.sent(g_demuxInFlightSeq, now);');
+  const condition = startup ? '' : 'if (g_demuxThrottleEnabled) ';
+  script = substitute(script, sent, sent + '\n' + condition + 'delivery.sent(g_demuxInFlightSeq, now);');
+  const observer = timing ? ', seq => timing.expire(seq)' : '';
   return (
-    script + '\nconst delivery = (' + createFrameWindow.toString() + ')(DEMUX_INFLIGHT_TIMEOUT_MS, ' + capacity + ');\n'
+    script +
+    '\nconst delivery = (' +
+    createFrameWindow.toString() +
+    ')(DEMUX_INFLIGHT_TIMEOUT_MS, ' +
+    capacity +
+    observer +
+    ');\n'
   );
 }
 
@@ -160,10 +189,13 @@ export function withShortQueue(source: string) {
 export async function beginDecodeSample(page: Page, count: number) {
   const workers = page.workers().filter((worker) => worker.url().includes('video.play.worker.js'));
   if (workers.length !== count) throw new Error('解码线程数与窗口数不符');
-  async function read() {
+  async function read(final: boolean) {
     const rows = await Promise.all(
       workers.map((worker) =>
-        worker.evaluate(() => (globalThis as typeof globalThis & { icpTakeDecode: () => Sample }).icpTakeDecode()),
+        worker.evaluate(
+          (last) => (globalThis as typeof globalThis & { icpTakeDecode: (end: boolean) => Sample }).icpTakeDecode(last),
+          final,
+        ),
       ),
     );
     rows.sort((a, b) => a.index - b.index);
@@ -171,6 +203,6 @@ export async function beginDecodeSample(page: Page, count: number) {
       throw new Error('解码采样编号或时长异常');
     return rows;
   }
-  await read();
-  return read;
+  await read(false);
+  return () => read(true);
 }

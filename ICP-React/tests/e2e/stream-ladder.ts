@@ -7,6 +7,7 @@ import { writeFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { installFrameProbe, type ProbeWindow } from './frame-probe';
 import { beginDecodeSample, traceCodec, traceWorker, withFrameWindow, withShortQueue } from './decode-probe';
+import { summarizeDelivery, withDeliveryTiming } from './delivery-timing';
 import {
   fixtureScript,
   substitute,
@@ -29,20 +30,28 @@ const aligned = process.env.ICP_LADDER_CLOCK === 'aligned';
 // 逐段计数与延长停流观察分别开启，报告后缀区分，原基线继续使用同样的脚本和三秒观察。
 if (!['0', '1'].includes(process.env.ICP_LADDER_TRACE || '0')) throw new Error('解码分段观察可选 0、1');
 const trace = process.env.ICP_LADDER_TRACE === '1';
+// 跨线程观察需要额外读取逐帧数字，单独开启。每路最多保留 2048 个序号，超限不输出误导性统计。
+const timeline = process.env.ICP_LADDER_TIMELINE === '1';
+const timingLimit = timeline ? 2048 : 0;
+if (!['0', '1'].includes(process.env.ICP_LADDER_TIMELINE || '0') || (timeline && !trace))
+  throw new Error('跨线程计时可选 0、1，启用时需要 ICP_LADDER_TRACE=1');
 const coolSeconds = Number(process.env.ICP_LADDER_COOL_SECONDS || 3);
-if (![3, 30].includes(coolSeconds)) throw new Error('末档停流观察可选 3、30 秒');
+if (![3, 30, 60].includes(coolSeconds)) throw new Error('末档停流观察可选 3、30、60 秒');
 const videoOnly = process.env.ICP_LADDER_DEMUX === 'video-only';
 // 固定合成视频的独立队列实验。只允许与解码计数同时使用，不能把改变水位的结果混入原组。
-const shortQueue = process.env.ICP_LADDER_QUEUE === 'short';
+const queue = process.env.ICP_LADDER_QUEUE || 'original';
+const shortQueue = queue === 'short';
 // 另一组只对已消费的 115 回原协议的 131，由 Worker 自己决定是否继续转移，保持解码队列原水位。
-const capacity = process.env.ICP_LADDER_QUEUE === 'window3' ? 3 : process.env.ICP_LADDER_QUEUE === 'window2' ? 2 : 0;
+const startup = queue === 'startup';
+const capacity = queue === 'window3' || startup ? 3 : queue === 'window2' ? 2 : 0;
 const windowed = capacity > 0;
-const ackAfterClose = windowed || process.env.ICP_LADDER_QUEUE === 'ack';
+const ackAfterClose = windowed || queue === 'ack';
 if (
-  !['original', 'short', 'ack', 'window2', 'window3'].includes(process.env.ICP_LADDER_QUEUE || 'original') ||
+  !['original', 'short', 'ack', 'window2', 'window3', 'startup'].includes(queue) ||
   ((shortQueue || ackAfterClose) && !(trace && videoOnly))
 )
-  throw new Error('队列可选 original、short、ack、window2、window3，队列实验仅用于 video-only 且须开启分段观察');
+  throw new Error('队列实验仅用于 video-only 且须开启分段观察，可选 original、short、ack、window2、window3、startup');
+if (startup && !timeline) throw new Error('启动限流必须开启跨线程计时，核实每路首条确认前的实际发送数');
 const light = videoOnly || process.env.ICP_LADDER_DEMUX === 'light';
 const guard = light || process.env.ICP_LADDER_DEMUX === 'guard';
 // 调度对照保持帧归还算法相同，禁止将两项变化一起算作调度收益。
@@ -51,6 +60,11 @@ if (!['timer', 'immediate'].includes(process.env.ICP_LADDER_DRAW || 'timer') || 
   throw new Error('绘制可选 timer、immediate，同步绘制需要 guard、light 或 video-only 路径');
 const maximum = Number(process.env.ICP_LADDER_MAX || 9);
 const seconds = Number(process.env.ICP_LADDER_SECONDS || 10);
+// 先通过低档的保护检查，只有上限档延长稳态时间。长测可关闭逐帧计时以控制观测成本。
+const lastSeconds = Number(process.env.ICP_LADDER_LAST_SECONDS || seconds);
+if (!Number.isInteger(lastSeconds) || lastSeconds < seconds || lastSeconds > 300)
+  throw new Error('末档采样不能短于前档或超过 300 秒');
+if (timeline && lastSeconds > 60) throw new Error('逐帧计时适用于 60 秒以内的稳态观察，请关闭该选项后进行长测');
 if (!levels.includes(maximum) || !Number.isInteger(seconds) || seconds < 5 || seconds > 300)
   throw new Error('分档上限可选 1/2/4/9/16/24/36，采样时长为 5 至 300 秒');
 
@@ -102,13 +116,17 @@ async function prepare(page: Page, baseURL: string, height: number) {
     await fixtureScript(page, baseURL, 'js/worker/video.play.worker.js', (source) => {
       const worker = videoOnly ? withVideoOnly(source) : light ? withLightDemux(source) : source;
       if (!trace) return worker;
-      if (capacity) return traceWorker(withFrameWindow(worker, capacity), true);
-      return traceWorker(shortQueue ? withShortQueue(worker) : worker);
+      let sample = worker;
+      if (capacity) sample = withFrameWindow(worker, capacity, timeline, startup);
+      if (shortQueue) sample = withShortQueue(worker);
+      if (timeline) sample = withDeliveryTiming(sample, timingLimit);
+      return traceWorker(sample, windowed, timeline);
     });
     if (trace) await fixtureScript(page, baseURL, 'js/worker/webcodecs.js', traceCodec);
   }
   await page.addInitScript(installFrameProbe, {
     ackAfterClose,
+    timingLimit,
     delayMs: 0,
     perStream: true,
     revokeOnStop: true,
@@ -137,9 +155,10 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
     (aligned ? '-aligned' : '') +
     (immediate ? '-immediate' : '') +
     (trace ? '-trace' : '') +
-    (shortQueue ? '-short' : '') +
-    (windowed ? '-window' + capacity : ackAfterClose ? '-ack' : '') +
-    (coolSeconds === 30 ? '-cool30' : '');
+    (timeline ? '-timeline' : '') +
+    (queue === 'original' ? '' : '-' + queue) +
+    (lastSeconds !== seconds ? '-last' + lastSeconds : '') +
+    (coolSeconds > 3 ? '-cool' + coolSeconds : '');
   const file = 'dist/reports/ladder-' + engine + '-' + height + suffix + '.json';
   const processSession = engine === 'chromium' ? await browser.newBrowserCDPSession() : null;
   const processes = () => (processSession ? sampleProcesses(processSession) : null);
@@ -158,6 +177,8 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
           videoOnly,
           immediate,
           trace,
+          timeline,
+          queue,
           shortQueue,
           ackAfterClose,
           windowed,
@@ -166,6 +187,7 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
           engine,
           maximum,
           seconds,
+          lastSeconds,
           rows,
         },
         null,
@@ -270,7 +292,8 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
         // 线程与页面的读取时刻会有轻微偏差。分别记录时长，用各自时钟算速率。
         const readDecoders = trace ? await beginDecodeSample(page, count) : undefined;
         let to = from;
-        while (to.now - from.now < seconds * 1000) {
+        const durationMs = (count === maximum ? lastSeconds : seconds) * 1000;
+        while (to.now - from.now < durationMs) {
           await wait(1000);
           to = await read('playing');
           const streams = to.probe.streams.slice(offset);
@@ -285,11 +308,30 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
         let deliveryFailed = false;
         if (readDecoders) {
           const decoders = await readDecoders();
+          if (timeline) {
+            // 时间点按 Worker 实例隔离。每档只读取一次，随即交还页面索引，避免下一档继续保留上一档明细。
+            const times = await page.evaluate((offset) => {
+              const all = (window as unknown as ProbeWindow).icpPageTimings!;
+              const active = all.slice(offset);
+              all.fill([], offset);
+              return active;
+            }, offset);
+            if (times.length !== count) throw new Error('页面计时与解码线程数不符');
+            const timings = decoders.map(({ index, timing }) => {
+              if (!timing?.sent.length || !times[index]?.length) throw new Error('缺少同路配对的帧时间');
+              return summarizeDelivery(timing, times[index]);
+            });
+            Object.assign(row, { timings });
+            // 不能仅以有输出判通过。启动限流必须每路首批只有一张，并且确实收到了本路返回的确认。
+            if (startup) deliveryFailed = timings.some((sample) => sample.beforeFirstAck !== 1 || !sample.roundTripMs);
+          }
+          // 明细只用于内存中配对。报告保留每路分布和超时样本，不保存绝对时钟。
+          for (const decoder of decoders) delete decoder.timing;
           Object.assign(row, { decoders });
           if (decoders.some((d) => !d.markers || !d.assembled || !d.submitted || !d.output || !d.transferred))
             throw new Error('稳定播放期间缺少解码阶段计数');
           // 窗口超时按失败记录，仍须走正常停流路径。否则销毁页面后无法复核资源是否显式归还。
-          deliveryFailed =
+          deliveryFailed ||=
             windowed &&
             decoders.some(({ delivery }) => !delivery?.acknowledged || delivery.peak > capacity || delivery.expired);
           if (deliveryFailed) row.reason = '发送窗口未完成确认、超出上限或发生超时放行';
@@ -299,7 +341,7 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
         save();
         await page.locator('#btnStop').click();
         const stalled = row.rates.slowest < 5 || row.rates.streams.some((s) => s.longestGapMs >= 2000);
-        const observeCool = coolSeconds === 30 && (count === maximum || stalled);
+        const observeCool = coolSeconds > 3 && (count === maximum || stalled);
         const stopMs = observeCool ? await page.evaluate(() => performance.now()) : 0;
         await wait(500);
         const stopped = await read('stopped');
@@ -335,7 +377,8 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
           const cooldown = [{ elapsedMs: idleMs - stopMs, processes: idleProcesses }];
           Object.assign(row, { cooldown });
           let now = idleMs;
-          for (const target of [10, 20, 30]) {
+          for (const target of [10, 20, 30, 60]) {
+            if (target > coolSeconds) break;
             while (now - stopMs < target * 1000) {
               await wait(1000);
               now = await checkIdle('cooldown');
