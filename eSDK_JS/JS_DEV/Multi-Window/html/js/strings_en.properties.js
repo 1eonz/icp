@@ -187,6 +187,7 @@ let i18nEn = {
 "video.interfaces.reject":"",
 "video.interfaces.release":"",
 "video.interfaces.dispatchVideo":"",
+"video.interfaces.videoPoll":"Video Polling",
 "video.interfaces.cancelVideoDispatch":"",
 "video.interfaces.startVideoUploadWall":"",
 "video.interfaces.stopVideoUploadWall":"",
