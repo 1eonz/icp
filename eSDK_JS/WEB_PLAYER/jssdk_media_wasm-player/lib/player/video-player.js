@@ -678,8 +678,35 @@ setVideoWindowMode(mode) {
    * @param {number} height - 高度
    */
   changeVideResolution(width, height) {
-    this.containerBox.style.width = width + 'px';
-    this.containerBox.style.height = height + 'px';
+    const box = this.containerBox;
+    if (!box) return;
+    // DEMO 悬浮窗场景（.fw-window 内）：调整外层窗口尺寸，容器保持 100% 跟随窗口。
+    // 若把容器写成固定 px，之后再拖动窗口右下角缩放时画面不再跟随窗口（问题 b）。
+    const win = box.closest ? box.closest('.fw-window') : null;
+    if (win) {
+      const body = win.querySelector('.fw-body');
+      // 窗口除画面外的固定开销（标题栏 + 边框），用于把目标画面尺寸换算成窗口尺寸
+      const chromeHeight = win.offsetHeight - (body ? body.clientHeight : win.offsetHeight);
+      const chromeWidth = win.offsetWidth - (body ? body.clientWidth : win.offsetWidth);
+      // 目标分辨率可能超过屏幕，按窗口当前位置收缩到视口内：
+      // 必须同时考虑窗口 left/top，否则右下角拖拽热区会落到视口外，改完分辨率后无法继续拖动缩放
+      const winRect = win.getBoundingClientRect();
+      const maxWidth = Math.max(320, window.innerWidth - winRect.left - 8);
+      const maxHeight = Math.max(206, window.innerHeight - winRect.top - 8);
+      const targetWidth = Math.min(width + chromeWidth, maxWidth);
+      const targetHeight = Math.min(height + chromeHeight, maxHeight);
+      win.style.width = targetWidth + 'px';
+      win.style.height = targetHeight + 'px';
+      // 画面容器始终跟随窗口，右下角拖拽缩放继续生效
+      box.style.width = '100%';
+      box.style.height = '100%';
+      // 窗口尺寸变化由 ResizeObserver 防抖后按最终尺寸刷新一次画布，这里跳过去重拦截
+      this._resizeKey = null;
+      console.log('changeVideResolution: window resized to', targetWidth, 'x', targetHeight, 'target:', width, 'x', height);
+      return;
+    }
+    box.style.width = width + 'px';
+    box.style.height = height + 'px';
   }
   
   /**
@@ -719,8 +746,9 @@ setVideoWindowMode(mode) {
     // 设置 canvas 内部分辨率
     this.canvas.width = width * dpr;
     this.canvas.height = height * dpr;
-    // 宽度由 CSS 100% 跟随容器，避免固定 px 撑住父级最小宽度；高度同步 CSS 大小
-    this.canvas.style.height = `${height}px`;
+    // 宽度/高度均由 CSS 100% 跟随容器：拖动缩放窗口期间画布位图不重建（由 CSS 拉伸显示），
+    // 鼠标释放后再按最终尺寸重建一次，避免固定 px 导致拖动过程中画面不跟随窗口
+    this.canvas.style.height = '100%';
     this.glWidth = width;
     this.glHeight = height;
 
@@ -748,9 +776,25 @@ setVideoWindowMode(mode) {
         entries.forEach(entry => {
             const { width, height } = entry.contentRect;
             console.log(`元素新尺寸: ${width} x ${height}`);
-            
-            // 调用处理方法
-            this.handleResize(width, height);
+
+            // 拖动右下角灰框缩放窗口时尺寸会连续变化，若每次变化都重设 canvas.width/height，
+            // 画布内容会被清空并填黑，表现为拖动过程中黑屏闪烁（问题 a）。
+            // 这里只记录最新尺寸并做防抖：拖动期间画布位图保持不动（由 CSS 100% 拉伸显示），
+            // 等尺寸稳定（鼠标释放）后再按最终尺寸重建一次画布。
+            this._pendingResizeWidth = width;
+            this._pendingResizeHeight = height;
+            if (this._resizeDebounceTimer) clearTimeout(this._resizeDebounceTimer);
+            this._resizeDebounceTimer = setTimeout(() => {
+                this._resizeDebounceTimer = null;
+                const w = this._pendingResizeWidth;
+                const h = this._pendingResizeHeight;
+                if (w == null || h == null) return;
+                this._pendingResizeWidth = null;
+                this._pendingResizeHeight = null;
+                // 强制按最终尺寸刷新一次，避免与拖动前尺寸相同被去重逻辑跳过
+                this._resizeKey = null;
+                this.handleResize(w, h);
+            }, 200);
         });
     });
   
