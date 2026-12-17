@@ -158,6 +158,8 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 在多窗口免插件原链路中，解码 Worker 的 `handleAudioData(start, size, pts)` 把 PCM 和媒体时间戳传到页面，见 [video.play.worker.js](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/video.play.worker.js) 的 `handleAudioData`。页面收到后调用播放器 `handleAudioData`，播放器把样本转换后传给 PCM 播放队列。静态检查发现该播放器虽拿到 `pts`，随后调用 `pcmPlayer.feed(F)` 时没有把时间戳交给播放器。当前语音播放因而按解码回调的抵达时序顺次排入 Web Audio，不能据此把音频队列深度和视频 RTP 时钟对齐。
 
+这条 Worker 在源码里导入 `./wasm/sdk.js`。锁定的 `worker/wasm/sdk.js` 与 `sdk.wasm` 和 `WEB_PLAYER` 目录中的同名文件 SHA-256 相同，但现存 [`decoder.cpp`](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm-player/lib/wasm/decoder.cpp) 只展示 YUV 视频回调使用 `frame->pts`。它没有说明免插件音频回调的时钟来源或单位。Worker 以 Emscripten 签名 `viii` 注册 `handleAudioData`，因此 `pts` 经回调传递为 32 位整数；时钟频率、回绕方式和无效值标记仍未由可读的对应解码源码确认。不要把视频 90 kHz 时间戳或未展开的原始值直接换成音频微秒。
+
 旧播放器 `feed` 每次把旧 `samples` 和新块拼成一块新数组，`flush` 再切片剩余样本。默认 20 ms 定时器每次具备至少 40 ms 样本才播放，并沿 `startTime` 顺序安排 buffer source。若 JS 线程被占用，样本会晚到；现有静态代码也没有 PCM 总时长上限，过期语音可能排在队列中逐段播放。这是值得优先测量的候选解释，尚无现场语音采样和各段耗时，不能把它当成 1 至 2 秒延迟的已证实根因。
 
 [PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 是新的隔离候选，固定样本容量、溢出时丢弃最旧的完整采样帧，并报告排队毫秒、丢弃量和重锚次数。单测在合成 8 kHz、单声道、20 ms 样本输入中，模拟两秒未消费，只保留配置的 120 ms。120 ms 只是比较组参数，尚未选为业务值。此模块没有接到旧播放器、服务器或实时呼叫。
