@@ -128,12 +128,12 @@
             <div>
               <div class="form-group">
                   <label for="input-isdn">ISDN/User</label>
-                  <input class="form-control" id="input-isdn" placeholder="Enter isdn" value="2900034" readonly
+                  <input class="form-control" id="input-isdn" placeholder="Enter isdn" value="16420002" readonly
                          onfocus="this.removeAttribute('readonly');">
               </div>
               <div class="form-group">
                   <label for="input-password">Password</label>
-                  <input type="password" class="form-control" autocomplete="off" id="input-password" value="2900034" placeholder="Password" readonly
+                  <input type="password" class="form-control" autocomplete="off" id="input-password" value="1" placeholder="Password" readonly
                          onfocus="this.removeAttribute('readonly');">
               </div>
               <div class="form-group form-check">
@@ -263,6 +263,36 @@
           <div id="playerDiv33" class="video-box"></div>
           <div id="playerDiv34" class="video-box"></div>
           <div id="playerDiv35" class="video-box"></div>
+        </div>
+
+        <!-- ===== 免插件视频轮巡：到间隔整组释放再重开 ===== -->
+        <div id="video-poll-panel" style="display: none">
+          <div class="poll-header">
+            <span class="poll-title">视频轮巡</span>
+            <span id="poll-status" class="poll-status">空闲</span>
+          </div>
+
+          <div class="poll-config">
+            <textarea id="poll-isdns" class="poll-isdns" rows="2"
+              placeholder="输入ISDN, 以英文逗号分隔,例如2900001,2900002,..."></textarea>
+            <div class="poll-options">
+              <label>路数 <input id="poll-count" type="number" min="1" max="16" value="16" autocomplete="off" />路</label>
+              <label>轮巡间隔(秒) <input id="poll-interval" type="number" min="5" value="60" autocomplete="off" /></label>
+              <label>分辨率
+                <select id="poll-fmt">
+                  <option value="1080P" selected>1080P</option>
+                  <option value="720P">720P</option>
+                  <option value="D1">D1</option>
+                </select>
+              </label>
+              <button id="poll-start-btn" class="btn btn-primary btn-sm" type="button">开始轮巡</button>
+              <button id="poll-stop-btn" class="btn btn-secondary btn-sm" type="button" disabled>停止轮巡</button>
+              <span id="poll-countdown" class="poll-countdown"></span>
+            </div>
+          </div>
+
+          <!-- 格子数量由路数输入决定，由 script.js 在切换/启动时按需创建 -->
+          <div id="poll-grid"></div>
         </div>
 
 
@@ -419,7 +449,7 @@
     var btn = document.createElement('button');
     btn.id = 'btn-fakecam';
     btn.textContent = '模拟摄像头: 关';
-    btn.style.cssText = 'position:fixed;right:12px;bottom:12px;z-index:99999;padding:6px 14px;' +
+    btn.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:999;padding:6px 14px;' +
       'background:#6c757d;color:#fff;border:none;border-radius:4px;font-size:13px;cursor:pointer;';
     document.body.appendChild(btn);
 
@@ -531,7 +561,7 @@
       return null;
     }
 
-    // 根据容器调用对应视频业务的挂断接口：会议走 exitVideoConf，其余（监控/点呼）走 video.release
+    // 根据容器调用对应视频业务的挂断接口：会议按身份走 endConf/exitVideoConf，其余（监控/点呼）走 video.release
     function hangupByContainer(containerID) {
       var m = findMediaByContainer(containerID);
       if (!m) {
@@ -543,7 +573,19 @@
       };
       try {
         if (m.item && m.item.confId) {
-          cloudICP.dispatch.conf.exitVideoConf({ cid: m.cid, callback: cb });
+          // 会议：主席（创建者）不能被 exitVideoConf 离会，SDK 会返回 rsp=-5，
+          // 此时按 SDK 关闭窗口的统一行为改为 endConf 结束会议；普通成员仍走 exitVideoConf 离会。
+          var confId = m.item.confId;
+          cloudICP.dispatch.conf.exitVideoConf({
+            cid: m.cid,
+            callback: function (data) {
+              if (String(data && data.rsp) === '-5' && confId && String(confId) !== '0') {
+                cloudICP.dispatch.conf.endConf({ confId: String(confId), callback: cb });
+                return;
+              }
+              cb(data);
+            }
+          });
         } else {
           cloudICP.dispatch.video.release({ cid: m.cid, callback: cb });
         }
@@ -563,10 +605,21 @@
 
       var title = document.createElement('span');
       title.className = 'fw-title';
-      // 标题：视频窗口序号 - 容器ID - cid。cid 依赖媒体面建连，建连前先只显示前两段，建连后自动补全。
+      // 标题：视频窗口序号 - 容器ID - cid | 源 宽x高 | 窗口 宽x高
+      // cid 与视频源分辨率依赖媒体面建连/首帧解码，建连前先只显示前两段，之后自动补全。
+      // 源分辨率取 _mediaWssMap 条目的 width/height（SDK 在解码帧回调中写入：硬解为 bitmap 尺寸、软解为 displayWidth/Height）；
+      // 窗口大小取悬浮窗 getBoundingClientRect，拖动右下角缩放/改分辨率时实时刷新。
+      var lastTitle = '';
       function updateTitle() {
         var m = findMediaByContainer(box.id);
-        title.textContent = '视频窗口 ' + (idx + 1) + ' - ' + box.id + (m ? (' - cid(' + m.cid) : ')');
+        var src = (m && m.item && m.item.width && m.item.height)
+          ? (Math.round(m.item.width) + 'x' + Math.round(m.item.height)) : '-';
+        var r = win.getBoundingClientRect();
+        // 目标分辨率：点击"改变分辨率"后由播放器 changeVideResolution 记录，用于区分当前档位（超屏时窗口会等比缩放，尺寸可能与目标不同）
+        var tgt = (m && m.item && m.item.player && m.item.player._resTarget) ? m.item.player._resTarget : '-';
+        var txt = '视频窗口' + (idx + 1) + ' | ' + box.id + (m ? (' | cid(' + m.cid + ')') : '')
+          + ' | 源 ' + src + ' | 窗口 ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' | 目标 ' + tgt;
+        if (txt !== lastTitle) { lastTitle = txt; title.textContent = txt; title.setAttribute('title', txt); }
       }
       updateTitle();
 
@@ -639,6 +692,15 @@
       var mo = new MutationObserver(refreshFloatingWindow);
       mo.observe(box, { childList: true, subtree: true });
       refreshFloatingWindow();
+
+      // 窗口尺寸变化（拖动右下角灰框/改分辨率）实时刷新标题中的窗口大小与源分辨率
+      if (typeof ResizeObserver !== 'undefined') {
+        new ResizeObserver(updateTitle).observe(win);
+      }
+      // 源分辨率在首帧解码后才写入 _mediaWssMap，建连前显示 "-"，建连后由定时器补齐（仅窗口可见时）
+      setInterval(function () {
+        if (win.classList.contains('fw-active')) { updateTitle(); }
+      }, 500);
     });
   })();
   </script>
