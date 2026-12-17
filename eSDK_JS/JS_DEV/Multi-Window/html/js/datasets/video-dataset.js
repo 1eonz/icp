@@ -100,6 +100,12 @@ var video = {
                 callback: "function() {printLog(data);}"
             }
         },
+        videoPoll: {
+            header: "cloudICP.dispatch.video.videoPoll(param)",
+            params: {
+                callback: "function() {printLog(data);}"
+            }
+        },
         cancelVideoDispatch: {
             header: "cloudICP.dispatch.video.cancelVideoDispatch(param)",
             params: {
