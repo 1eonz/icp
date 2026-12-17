@@ -759,6 +759,9 @@ ICPSDK_Dispatch_NoPlugin.prototype.buildWebsocketCon = function (param, type, ha
 	var bccDomain = "eapp610.huawei.com:";
 	var mdcip = null;
 	var supportBdcDomain = cloudICP.userInfo["param"] === "bdc" ? true : false;
+	if (!cloudICP.userInfo["param"] || !cloudICP.userInfo["ws"]) {
+		console.log('[WARN] buildWebsocketCon: userInfo.param/ws empty, fallback to default domain (window without login context?)');
+	}
 	if (cloudICP.userInfo["ws"]) {
 		wsAddr = cloudICP.userInfo["ws"].split(",");
 		mdcip = wsAddr[0];
