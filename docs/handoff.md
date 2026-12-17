@@ -4,7 +4,7 @@
 
 ## 当前落点
 
-非插件 SDK 重构已开始以旁路模块迭代，插件和只读还原目录继续锁定不变。PCM 环形队列候选现已覆盖固定容量、旧音频丢弃、重叠裁切和迟到数据保护，77 项单元测试通过。它仍未连接实时 SDK，WASM 音频 `pts` 的单位和回绕也未确认。下一阶段先建立时间戳与队列的观测基线，再接入候选播放器并保留一键回退。
+非插件 SDK 重构已开始以旁路模块迭代，插件和只读还原目录继续锁定不变。PCM 环形队列候选现已覆盖固定容量、旧音频丢弃、重叠裁切和迟到数据保护，并新增显式时钟频率的 32 位时间戳展开器，81 项单元测试通过。它们仍未连接实时 SDK。WASM 音频 `pts` 的单位、无效值和回绕语义仍须从实际解码路径确认。下一阶段先建立时间戳与队列的观测基线，再接入候选播放器并保留一键回退。
 
 离线预览后台释放已补齐。隐藏时关闭编码器、解码器、待绘帧并释放画布，恢复从关键帧重建。Chrome 与 Firefox 各通过四路五轮受控可见性测试，没有重复的 SDK 请求。正式 SDK 页的资源仍由原运行时管理。详见[验证记录](validation.md)。
 
@@ -35,7 +35,7 @@ Chromium 159 与 Firefox 162 各通过 26 项工作台回归。Firefox 的四种
 | 帧释放 | 115 入队后绘制前断开，原版收到 1 张帧，关闭 0 张。两浏览器保护组均关闭 1 张。原组、组合组各 8 轮，含监控、点呼和会议。Firefox 仅保护建链时仍曾漏关帧 | [帧归还](../ICP-React/src/runtime/media/frame-owner.ts)、[隔离响应](../ICP-React/tests/e2e/media-fixture.ts) |
 | 多路与内存 | Chrome 九路 1080p 校正时基后，保护与轻量组播放时私有提交约 7062 和 2264 MiB。纯合成视频禁用解码 Worker 的 WASM 后，Chrome 两档分辨率跑到 24 路，Firefox 720p 跑到 24 路，1080p 跑到 16 路。均有卡顿，36 路未启动 | [分档测试](../ICP-React/tests/e2e/stream-ladder.ts)、[验证记录](validation.md)、[视频学习笔记](video-monitor.md) |
 | 九路分段 | Chrome 解码队列峰值 51 帧，缩短队列会拉长部分绘制间隔。Firefox 原水位峰值仅 1 到 2 帧，发送确认实验出现吞吐下降或超时。保留原调度、水位和消费方式 | [线程采样](../ICP-React/tests/e2e/decode-probe.ts)、[发送窗口](../ICP-React/src/runtime/media/frame-window.ts)、[实验参数](../ICP-React/src/runtime/media/README.md) |
-| 音频播放候选 | 原队列会拼接历史 PCM 且没有时长上限，`pts` 未进入播放调度。环形队列已处理容量、重叠与迟到数据，尚未接入 Web Audio，呼叫延迟根因未证实 | [音频链路](video-monitor.md#16-怎样定位语音播放积压)、[候选缓冲](../ICP-React/src/runtime/media/pcm-ring-buffer.ts)、[验证记录](validation.md) |
+| 音频播放候选 | 原队列会拼接历史 PCM 且没有时长上限，`pts` 未进入播放调度。环形队列和显式时钟展开器已完成合成单测，尚未接入 Web Audio，实际 `pts` 语义和呼叫延迟根因未证实 | [音频链路](video-monitor.md#16-怎样定位语音播放积压)、[候选缓冲](../ICP-React/src/runtime/media/pcm-ring-buffer.ts)、[时钟展开](../ICP-React/src/runtime/media/media-timestamp.ts)、[验证记录](validation.md) |
 | 交付缺口 | 缺少实际下发的正式包、单窗口配套材料和上级接入验收。未完成 `explore_one`、真机 MSP、真实会议与视频电话验收 | [构建与交付规范](build-contract.md) |
 
 ## 下一步按顺序推进

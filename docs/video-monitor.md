@@ -162,7 +162,7 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 旧播放器 `feed` 每次把旧 `samples` 和新块拼成一块新数组，`flush` 再切片剩余样本。默认 20 ms 定时器每次具备至少 40 ms 样本才播放，并沿 `startTime` 顺序安排 buffer source。若 JS 线程被占用，样本会晚到；现有静态代码也没有 PCM 总时长上限，过期语音可能排在队列中逐段播放。这是值得优先测量的候选解释，尚无现场语音采样和各段耗时，不能把它当成 1 至 2 秒延迟的已证实根因。
 
-[PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 是新的隔离候选，固定样本容量、溢出时丢弃最旧的完整采样帧，并报告排队毫秒、丢弃量和重锚次数。单测在合成 8 kHz、单声道、20 ms 样本输入中，模拟两秒未消费，只保留配置的 120 ms。120 ms 只是比较组参数，尚未选为业务值。此模块没有接到旧播放器、服务器或实时呼叫。
+[PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 是新的隔离候选，固定样本容量、溢出时丢弃最旧的完整采样帧，并报告排队毫秒、丢弃量和重锚次数。单测在合成 8 kHz、单声道、20 ms 样本输入中，模拟两秒未消费，只保留配置的 120 ms。配套 [MediaTimestampUnwrapper](../ICP-React/src/runtime/media/media-timestamp.ts) 要求调用方显式指定 tick 频率，支持 32 位有符号表示、回绕和迟到时间戳。其 8 kHz 与 90 kHz 仅用于验证算术。120 ms 也只是队列比较组参数，尚未选为业务值。这两个模块没有接到旧播放器、服务器或实时呼叫。
 
 真实 A/B 要同时记录到包、WASM 解码完成、跨 Worker 送达、PCM 入队、PCM 取出、AudioBufferSource 计划时刻、AudioContext 当前时钟和可用的 `baseLatency`/`outputLatency`。将 RTP 音频时钟与 90 kHz 视频时钟分别展开并映射到单调时钟，再比较合成测试与授权设备的端到端听感。只看 `AudioContext.currentTime` 不能等价于扬声器实际发声时间。
 

@@ -289,11 +289,11 @@ Firefox 原版 1080p 四路停流后 3 秒，线程为 0，收到 1828 张 Video
 
 静态检查锁定多窗口免插件文件：Worker 的 `handleAudioData` 会发送带 `pts` 的 PCM，页面调用播放器 `handleAudioData`，之后 PCM 播放器的 `feed` 只收到样本而忽略该参数。现有队列用新 Float32Array 复制拼接历史样本，且没有固定深度上限。页面每 20 ms 定时取出 40 ms PCM 并连续安排 Web Audio BufferSource。主线程忙时积压多久、设备播放延迟多少，仍待实测。上述静态路径为优先排查项，不是 1 至 2 秒实测根因。
 
-新增的 [PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 是免插件新运行时的内部候选接口，按样率、声道数和最大毫秒数分配定长空间，环形覆盖最旧音频并提供队列时间及媒体时间戳。现有合成用例模拟 8 kHz、单声道两秒持续输入且消费者停顿，仅保留设定 120 ms；另验证时间戳部分重叠时裁掉重复采样、整块迟到时保留较新队列。它没有接入 `MspPlayer`、AudioContext 或旧 Worker，不能据此宣称呼叫延迟改善。应先读清 WASM 时间戳单位，再采真实音频并比较不同队列上限。
+新增的 [PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 是免插件新运行时的内部候选接口，按样率、声道数和最大毫秒数分配定长空间，环形覆盖最旧音频并提供队列时间及媒体时间戳。现有合成用例模拟 8 kHz、单声道两秒持续输入且消费者停顿，仅保留设定 120 ms；另验证时间戳部分重叠时裁掉重复采样、整块迟到时保留较新队列。配套 [MediaTimestampUnwrapper](../ICP-React/src/runtime/media/media-timestamp.ts) 通过显式时钟频率测试 32 位回绕和迟到值锚点保护。8 kHz、90 kHz 和 120 ms 均为算术测试参数，不能据此认定实际 WASM 时基或业务队列上限。它们没有接入 `MspPlayer`、AudioContext 或旧 Worker，不能据此宣称呼叫延迟改善。应先读清 WASM 时间戳单位，再采真实音频并比较不同队列上限。
 
 ### 2026-12-18 本轮回归补充
 
-`npm run check` 通过，包含 15 个测试文件、77 项单元测试、类型检查、Lint、格式检查和运行材料校验。`npm run build` 与 `npm run verify:demo` 均通过，生成 3 个页面和 70 个锁定运行文件，整站 80 个文件与构建回执一致。`npm run test:e2e` 在本机 Chromium 159 通过 26 项，包含登录握手、双标签、免插件电话会议提前释放、快捷业务和四路后台释放。
+`npm run check` 通过，包含 15 个测试文件、81 项单元测试、类型检查、Lint、格式检查和运行材料校验。`npm run build` 与 `npm run verify:demo` 均通过，生成 3 个页面和 70 个锁定运行文件，整站 80 个文件与构建回执一致。`npm run test:e2e` 在本机 Chromium 159 通过 26 项，包含登录握手、双标签、免插件电话会议提前释放、快捷业务和四路后台释放。
 
 `npm run test:firefox` 在 Firefox 162 通过相同 26 项，四路页面隐藏/恢复后编解码器与画布资源按预期回收。另以 `ICP_BROWSER=firefox npm run test:media` 跑完 4 种锁定媒体链组合，覆盖直连、打包 WebCodecs、打包 WASM 和打包双路。均有模拟输出，停止后专用 Worker 为零。此处不含真实 MSP 或真实码流。
 

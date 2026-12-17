@@ -4,6 +4,7 @@
  */
 import { expect, test } from 'vitest';
 import { PcmRingBuffer } from '@/runtime/media/pcm-ring-buffer';
+import { MediaTimestampUnwrapper } from '@/runtime/media/media-timestamp';
 
 test('旧 PCM 积压越过容量时只保留最新样本并正确推进播放时间', () => {
   const queue = new PcmRingBuffer({ sampleRateHz: 8000, channels: 1, maxBufferMs: 100 });
@@ -91,4 +92,44 @@ test('无时间戳输入可使用容量控制，不捏造采样时钟', () => {
   queue.push(new Float32Array(3840));
   expect(queue.stats.queuedMs).toBe(40);
   expect(queue.take(960)).toMatchObject({ frames: 960, timestampUs: undefined });
+});
+
+/** 8 kHz 仅是测试时钟参数，用来证明 32 位计数器回绕后微秒时轴连续。 */
+test('媒体时间戳从无符号上界回绕后继续按显式频率展开', () => {
+  const clock = new MediaTimestampUnwrapper({ clockRateHz: 8000 });
+  const beforeWrapUs = clock.unwrap(0xffff_ff00);
+  const afterWrapUs = clock.unwrap(0x100);
+
+  expect(afterWrapUs - beforeWrapUs).toBe(64_000);
+});
+
+/** Emscripten i32 可能用负数呈现相同的 32 位位模式，展开时保留连续的低位计数。 */
+test('带符号 i32 表示在高位翻转时仍维持相邻时钟', () => {
+  const clock = new MediaTimestampUnwrapper({ clockRateHz: 90_000 });
+  const beforeSignChangeUs = clock.unwrap(0x7fff_ffff);
+  const afterSignChangeUs = clock.unwrap(-0x8000_0000);
+
+  expect(afterSignChangeUs - beforeSignChangeUs).toBeCloseTo(1_000_000 / 90_000);
+});
+
+/** 迟到帧不能回退代次锚点，否则下一张正常帧会被误判为跨回绕前的旧流。 */
+test('跨回绕后的迟到时间戳只返回旧时刻而不回退后续锚点', () => {
+  const clock = new MediaTimestampUnwrapper({ clockRateHz: 8000 });
+  const beforeWrapUs = clock.unwrap(0xffff_ff00);
+  const afterWrapUs = clock.unwrap(0x100);
+  const lateFrameUs = clock.unwrap(0xffff_ff80);
+  const nextFrameUs = clock.unwrap(0x180);
+
+  expect(afterWrapUs - beforeWrapUs).toBe(64_000);
+  expect(lateFrameUs).toBeLessThan(afterWrapUs);
+  expect(nextFrameUs - afterWrapUs).toBe(16_000);
+});
+
+test('流重置后重新锚定，拒绝未声明的无效值和时钟参数', () => {
+  const clock = new MediaTimestampUnwrapper({ clockRateHz: 8000 });
+  expect(clock.unwrap(1000)).toBe(125_000);
+  clock.reset();
+  expect(clock.unwrap(0)).toBe(0);
+  expect(() => clock.unwrap(-0x8000_0001)).toThrow('超出');
+  expect(() => new MediaTimestampUnwrapper({ clockRateHz: 0 })).toThrow('频率');
 });
