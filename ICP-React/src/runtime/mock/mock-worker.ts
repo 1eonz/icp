@@ -6,6 +6,8 @@ import type { Command, DemoProfile, MultiMode } from '@/contracts/mock';
 import { fields, initialState, type Action, type Update } from '@/contracts/runtime';
 import { notice, prepare, rejection } from './response';
 
+import { createSmsInterval, dispatchIssue } from '@/services/dispatch';
+
 interface Page {
   port: MessagePort;
   key: string;
@@ -25,6 +27,8 @@ let callNumber = 700000;
 let user = '';
 let profile: DemoProfile = 'sdk';
 let mode: MultiMode = 'explore_more';
+// 与原 Worker 的短信实例一样，同一入口的所有标签共享上次发送尝试的时刻。
+let allowSms = createSmsInterval();
 
 /** 主页面随端口加入顺序变化，次页面继承已有登录态，不触发第二次登录。 */
 function broadcast() {
@@ -95,6 +99,11 @@ function run(page: Page, action: Action) {
     send(page, { kind: 'trace', phase: 'error', method, id, data: '登录与登出由主标签页操作' });
     return;
   }
+  // .090 先登记时间，再检查登录和正文。被拒绝也刷新时刻，不能自动补发。
+  if (method === 'sms.sendDispSMS' && !allowSms(Date.now())) {
+    refuse('-4', '两次发送短信的间隔须大于 1 秒');
+    return;
+  }
   const denied = rejection(action, Boolean(user));
   if (denied) {
     respond(denied);
@@ -102,6 +111,11 @@ function run(page: Page, action: Action) {
   }
   if (!entry.sample.modes.includes(mode)) {
     refuse('-2', '此样例不适用于 ' + mode);
+    return;
+  }
+  const issue = dispatchIssue(method, input);
+  if (issue) {
+    refuse('-2', issue);
     return;
   }
   const target = String(input.to ?? input.confId);
@@ -189,7 +203,10 @@ self.addEventListener('connect', ((event: MessageEvent) => {
     if (!pages.delete(page)) return;
     clearPage(page);
     page.port.close();
-    if (!pages.size) user = '';
+    if (!pages.size) {
+      user = '';
+      allowSms = createSmsInterval();
+    }
     broadcast();
   }
   port.addEventListener('close', leave);

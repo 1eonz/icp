@@ -21,6 +21,8 @@ export function stringifyForDisplay(data: unknown, real = false) {
   let remaining = 420;
   function visit(value: unknown, key = '', depth = 0): unknown {
     if (secret.test(key)) return '••••';
+    // 离线短信也可能来自手填。请求参数和嵌套预览均隐藏正文与接收方，不改交给运行时的原值。
+    if (/^(content|dest|locationshare)$/i.test(key)) return '已隐藏';
     if (real && identity.test(key)) return '已隐藏';
     if (depth > 7 || --remaining < 0) return '…';
     if (typeof value === 'string') {

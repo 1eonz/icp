@@ -23,6 +23,7 @@ import { useWorkbench } from '@/hooks/use-workbench';
 import { useDemo } from '@/hooks/use-demo';
 import { isActive, type PageSession } from '@/session';
 import { containers, methodOf } from '@/services/monitor';
+import type { DispatchDraft } from '@/services/dispatch';
 import Directory from './components/directory';
 import Connection from './components/connection';
 import MonitorWall from './components/monitor-wall';
@@ -59,6 +60,8 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const [issue, setIssue] = useState('');
   // 仅保留本次离线文档内非认证 JSON，按目录记录（含重复序号）独立存放。不会写入浏览器存储。
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  // 快捷参数和手改 JSON 按接口独立保存，页面退出后不保留正文。
+  const [dispatchDrafts, setDispatchDrafts] = useState<Record<string, DispatchDraft>>({});
   const { running, begin } = useDemo(state, services, demo);
   const monitor = catalog.find((entry) => methodOf(entry) === 'video.monitorVideo');
   const entry = catalog.find((row) => row.id === selected) ?? monitor;
@@ -227,6 +230,8 @@ export default function Workbench({ session, runtime, demo }: Props) {
                 target={target}
                 fmt={fmt}
                 draft={drafts[entry.id]}
+                dispatchValues={dispatchDrafts[entry.id]}
+                onDispatchChange={(next) => setDispatchDrafts((previous) => ({ ...previous, [entry.id]: next }))}
                 onDraft={(text) => {
                   if (entry.domain !== 'auth' && mock) setDrafts((previous) => ({ ...previous, [entry.id]: text }));
                 }}

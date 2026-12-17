@@ -36,3 +36,10 @@ test('限长按 UTF-8 字节数和条目数同时生效，最旧记录先被淘�
   expect(logs.reduce((total, item) => total + item.bytes, 0)).toBeLessThanOrEqual(192 * 1024);
   expect(logs[0]?.key).toBe(320);
 });
+
+test('离线短信的目标和正文在多层预览中也不进入日志，原输入保持可编辑', () => {
+  const input = { dest: '8800002', content: '模拟正文', locationshare: '模拟位置' };
+  const log = stringifyForDisplay({ input, body: { param: { ...input } } });
+  expect(log).not.toMatch(/8800002|模拟正文|模拟位置/);
+  expect(input.content).toBe('模拟正文');
+});

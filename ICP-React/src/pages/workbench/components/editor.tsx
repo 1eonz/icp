@@ -8,6 +8,8 @@ import type { Action, Fields } from '@/contracts/runtime';
 import type { Snapshot } from '@/session';
 import type { Services } from '@/services';
 import { containers, methodOf, monitorInput, parseInput } from '@/services/monitor';
+import { dispatchDraft, dispatchInput, dispatchKind, type DispatchDraft } from '@/services/dispatch';
+import DispatchFields from './dispatch-fields';
 import styles from '../index.module.less';
 
 interface Props {
@@ -18,6 +20,8 @@ interface Props {
   target: string;
   fmt: string;
   draft?: string;
+  dispatchValues?: DispatchDraft;
+  onDispatchChange: (next: DispatchDraft) => void;
   onDraft: (value: string) => void;
   onTarget: (to: string) => void;
   onFormat: (fmt: string) => void;
@@ -40,6 +44,8 @@ export default function Editor({
   target,
   fmt,
   draft,
+  dispatchValues,
+  onDispatchChange,
   onDraft,
   onTarget,
   onFormat,
@@ -57,18 +63,27 @@ export default function Editor({
   const phone = rehearse && method === 'video.dialVideo';
   const conference = rehearse && method === 'conf.joinConf';
   const [number, setNumber] = useState(() => String(entry.sample.input.to ?? entry.sample.input.confId ?? ''));
-  const quick = monitor || phone || conference;
+  const dispatch = mock ? dispatchKind(method) : undefined;
+  const values = dispatchValues ?? dispatchDraft(entry);
+  const media = monitor || phone || conference;
+  const quick = media || !!dispatch;
   const destination = monitor ? target : number;
   const isAuth = method === 'auth.unifiedLogin' || method === 'auth.unifiedLogout';
   const allowed = entry.sample.modes.includes(state.mode);
   const events = eventsFor(entry);
   const simple = quick && !advanced;
+  // 短信回放只触发离线样例。真实入口保留原来的 JSON 编辑和明确的调用动作。
+  let executeLabel = mock ? '回放接口' : '调用原接口';
+  if (simple && dispatch)
+    executeLabel = { voice: '回放语音点呼', group: '回放加入组呼', sms: '回放发送短信' }[dispatch];
+  else if (simple) executeLabel = monitor ? '开始监控' : phone ? '发起点呼' : '加入会议';
   const disabled = state.status !== 'ready' || (!mock && !state.isLoggedIn) || !allowed || (!mock && isAuth) || poll;
   /** 首次展开 JSON 时带上用户的窗口和目标，后续切换保留手工参数，重新填充由用户主动触发。 */
   const [hasDraft, setHasDraft] = useState(draft !== undefined);
   function populate() {
     let input = entry.sample.input;
     if (monitor) input = monitorInput(entry, target, slot, state.mode, fmt);
+    if (dispatch) input = dispatchInput(entry, values);
     if (phone || conference) input = services.video.rehearsalInput(phone ? 'video' : 'conference', number, slot, fmt);
     const json = JSON.stringify(input, null, 2);
     setText(json);
@@ -83,7 +98,8 @@ export default function Editor({
   function execute() {
     try {
       onError('');
-      if (simple && monitor) services.video.monitor(target.trim(), slot, fmt, scenario);
+      if (simple && dispatch) services.invoke(entry, dispatchInput(entry, values), scenario);
+      else if (simple && monitor) services.video.monitor(target.trim(), slot, fmt, scenario);
       else if (simple) services.video.rehearse(phone ? 'video' : 'conference', number.trim(), slot, fmt, scenario);
       else {
         const input: Fields = parseInput(text);
@@ -131,7 +147,12 @@ export default function Editor({
           UMP 按原位置参数接收号码、分辨率、静音、确认、摄像头和容器，其余监控选项由组件内部管理。
         </p>
       )}
-      {simple ? (
+      {dispatch && advanced && (
+        <p className={styles.info}>当前按 JSON 回放。要同步刚修改的快捷字段，请选择「按快捷参数重填」。</p>
+      )}
+      {simple && dispatch ? (
+        <DispatchFields kind={dispatch} values={values} onChange={onDispatchChange} />
+      ) : simple ? (
         <div className={styles.parameters}>
           <label>
             {conference ? '会议号码' : '目标号码'}
@@ -180,7 +201,7 @@ export default function Editor({
           <Select
             aria-label="回放情景"
             value={scenario}
-            options={quick ? scenarios : scenarios.slice(0, 2)}
+            options={media ? scenarios : scenarios.slice(0, 2)}
             onChange={setScenario}
           />
         )}
@@ -188,10 +209,10 @@ export default function Editor({
         <Button
           type="primary"
           icon={<CaretRightOutlined aria-hidden="true" />}
-          disabled={disabled || (simple && (!destination.trim() || !state.isLoggedIn))}
+          disabled={disabled || (simple && (!state.isLoggedIn || (media && !destination.trim())))}
           onClick={execute}
         >
-          {simple ? (monitor ? '开始监控' : phone ? '发起点呼' : '加入会议') : mock ? '回放接口' : '调用原接口'}
+          {executeLabel}
         </Button>
       </div>
       {!mock && isAuth && <p className={styles.info}>请在上方使用专用登录或登出操作。</p>}

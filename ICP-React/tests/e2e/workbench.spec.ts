@@ -600,3 +600,68 @@ for (const [profile, path] of [
     if (profile === 'ump') await expect(page.getByRole('button', { name: '重新进入' })).toBeVisible();
   });
 }
+
+/** 调度表单只回放脱敏参数。跟踪请求、拒绝和稍后到达的通知，同时确认切换业务不重建监控容器。 */
+test('语音、群组和短信快捷回放保留旧字段、独立草稿与通知', async ({ page }) => {
+  await start(page);
+  const host = await page.locator('#playerDiv1').elementHandle();
+  const nav = page.getByRole('navigation', { name: '常用业务' });
+  const choose = (name: string) => nav.getByRole('button', { name, exact: true }).click();
+  const feed = page.getByTestId('event-feed');
+  const payload = page.getByTestId('payload');
+  await choose('语音');
+  await page.getByLabel('语音号码').fill('00123');
+  await page.getByRole('button', { name: '回放语音点呼' }).click();
+  await feed.locator('[data-phase="request"]').filter({ hasText: 'voice.dial' }).first().click();
+  await expect(payload).toContainText('"Answer-Mode": "1"');
+  await expect(payload).toContainText('"to": "00123"');
+  await expect(feed.locator('[data-phase="event"]').filter({ hasText: 'voiceNotify' })).toHaveCount(3);
+  await page.getByText('跟随最新').click();
+  await choose('群组');
+  await page.getByLabel('群组号码').fill('0');
+  await page.getByRole('button', { name: '回放加入组呼' }).click();
+  await expect(payload).toContainText('"rsp": "-2"');
+  await page.getByLabel('群组号码').fill('8800099');
+  await page.getByRole('button', { name: '回放加入组呼' }).click();
+  await expect(feed).toContainText('moduleNotify');
+  await choose('短信');
+  await page.getByLabel('收件号码').fill('880001;880002');
+  await page.getByLabel('短信正文').fill('A 中');
+  await expect(page.getByText('SDK 计数 7 / 10000')).toBeVisible();
+  await page.getByRole('button', { name: '编辑 JSON' }).click();
+  const json = page.getByLabel('接口参数 JSON');
+  expect(JSON.parse(await json.inputValue())).toEqual({
+    dest: '880001;880002',
+    content: 'A 中',
+    locationshare: '',
+    msgid: '',
+  });
+  await json.fill('{"custom":"03"}');
+  await page.getByRole('button', { name: '快捷参数', exact: true }).click();
+  await choose('语音');
+  await expect(page.getByLabel('语音号码')).toHaveValue('00123');
+  await choose('短信');
+  await expect(page.getByLabel('短信正文')).toHaveValue('A 中');
+  // 同一任务内触发两次，不依赖跨浏览器点击延时；只应产生一次请求和一次后续通知。
+  await page.getByRole('button', { name: '回放发送短信' }).evaluate((element: HTMLButtonElement) => {
+    element.click();
+    element.click();
+  });
+  await expect(feed.locator('[data-phase="callback"]').filter({ hasText: 'sms.sendDispSMS' })).toHaveCount(2);
+  await feed.locator('[data-phase="callback"]').filter({ hasText: 'sms.sendDispSMS' }).first().click();
+  await expect(payload).toContainText('"-4"');
+  await expect(feed).toContainText('msNotify');
+  await expect(feed.locator('[data-phase="request"]').filter({ hasText: 'sms.sendDispSMS' })).toHaveCount(1);
+  await page.getByRole('button', { name: '编辑 JSON' }).click();
+  await expect(json).toHaveValue('{"custom":"03"}');
+  await page.getByRole('button', { name: '快捷参数', exact: true }).click();
+  expect(await host?.evaluate((node) => node.isConnected)).toBe(true);
+  await expect(page.getByTestId('draw-stats')).toHaveCount(1);
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'dispatch.png', fullPage: true });
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(page.getByLabel('短信正文')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await page
+    .getByRole('region', { name: '接口参数' })
+    .screenshot({ path: 'dist/reports/' + prefix + 'dispatch-mobile.png' });
+});
