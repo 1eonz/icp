@@ -1,0 +1,167 @@
+/**
+ * 用可控时钟重排本地建链和关闭，不启动真实采集或信令。真实播放器、线程和编号复用另有浏览器测试。
+ * 成功组模拟原 SDK 在 await 返回之后挂载，因而释放只能发生在下一次事件循环。
+ */
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { installOpeningRelease } from '../../src/runtime/media/opening-release';
+
+type Runtime = NonNullable<Parameters<typeof installOpeningRelease>[0]>;
+type Build = Runtime['buildWebsocketCon'];
+type Link = NonNullable<ReturnType<Build>>;
+
+/** 按连接对象记录释放次数。数字和字符串通话号必须和 .090 的 Map 一致。 */
+function harness() {
+  const release = vi.fn((link: Link) => {
+    link.closedByRelease = true;
+  });
+  const close = vi.fn();
+  const host = Object.assign(new EventTarget(), { setTimeout, clearTimeout, releaseMediaSdkServerWs: release });
+  vi.stubGlobal('window', host);
+  const pending: Promise<unknown>[] = [];
+  const build: Build = function (params, _type, create) {
+    const link: Link = { readyState: 1 };
+    pending.push(create(link, params, {}));
+    return link;
+  };
+  const runtime: Runtime = { buildWebsocketCon: build, closeMspPlayerAndDom: close };
+  const uninstall = installOpeningRelease(runtime);
+  /** 返回独立的完成开关。测试可先完成后一次重开，再让上一次回调到达。 */
+  function open(cid: number | string = 7, rsp = 3003) {
+    let resolve!: (value: unknown) => void;
+    let reject!: (reason: Error) => void;
+    const promise = new Promise<unknown>((ok, fail) => {
+      resolve = ok;
+      reject = fail;
+    });
+    const link = runtime.buildWebsocketCon({ cid, rsp }, 'audioAndVideo', () => promise)!;
+    return { promise, resolve, reject, link };
+  }
+  return { runtime, uninstall, host, release, close, open, build, pending };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+test('建链本身超过 60 秒仍可提前挂断，连点仅延后一次本地释放，字符串 cid 独立', async () => {
+  const { open, runtime, close, release } = harness();
+  const call = open(7, 3006);
+  await vi.advanceTimersByTimeAsync(61000);
+  runtime.closeMspPlayerAndDom('7');
+  runtime.closeMspPlayerAndDom(7);
+  runtime.closeMspPlayerAndDom(7);
+  expect(close.mock.calls).toEqual([['7']]);
+  call.resolve({});
+  await call.promise;
+  expect(close).toHaveBeenCalledTimes(1);
+  await vi.runAllTimersAsync();
+  expect(close.mock.calls).toEqual([['7'], [7]]);
+  expect(release).not.toHaveBeenCalled();
+});
+
+test('建链一直不返回时只回收明确要求结束的一代，迟到回调不能关掉同号新连接', async () => {
+  const { open, runtime, close, release } = harness();
+  const old = open();
+  const stop = vi.fn();
+  expect(old.link.checkOpening?.({ stop })).toBe(true);
+  runtime.closeMspPlayerAndDom(7);
+  await vi.advanceTimersByTimeAsync(59999);
+  expect(stop).not.toHaveBeenCalled();
+  runtime.closeMspPlayerAndDom(7);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(release).toHaveBeenCalledExactlyOnceWith(old.link);
+  const next = open();
+  expect(old.link.checkOpening?.()).toBe(false);
+  old.resolve({});
+  next.resolve({});
+  await vi.runAllTimersAsync();
+  expect(close).not.toHaveBeenCalled();
+  runtime.closeMspPlayerAndDom(7);
+  expect(close).toHaveBeenCalledExactlyOnceWith(7);
+});
+
+test('建链拒绝与同步异常保留原失败，撤销与换页不向原运行时发送新请求', async () => {
+  const { open, pending, release, close, runtime, build, uninstall, host } = harness();
+  const call = open();
+  expect(pending[0]).toBe(call.promise);
+  call.reject(new Error('采集失败'));
+  await expect(call.promise).rejects.toThrow('采集失败');
+  expect(release).toHaveBeenCalledExactlyOnceWith(call.link);
+  expect(() =>
+    runtime.buildWebsocketCon({ cid: 8, rsp: '3003' }, 'audioAndVideo', () => {
+      throw new Error('同步失败');
+    }),
+  ).toThrow('同步失败');
+  const latest = open();
+  runtime.closeMspPlayerAndDom(7);
+  host.dispatchEvent(new Event('pagehide'));
+  uninstall();
+  latest.resolve({});
+  await vi.runAllTimersAsync();
+  expect(release).toHaveBeenCalledTimes(3);
+  expect(close).not.toHaveBeenCalled();
+  expect(runtime.buildWebsocketCon).toBe(build);
+  expect(runtime.closeMspPlayerAndDom).toBe(close);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('同号重开早于旧连接打开，晚到的打开、错误、关闭均不能进入原处理器', async () => {
+  const { release, uninstall } = harness();
+  uninstall();
+  const starts: (() => Promise<unknown>)[] = [];
+  const create = vi.fn(async () => ({}));
+  const events = vi.fn();
+  // 与原 Worker 一样，让建链函数同步返回连接对象，打开事件在后续任务中才到达。
+  const runtime: Runtime = {
+    buildWebsocketCon(params, _type, handler) {
+      const link: Link = { readyState: 1, onclose: events, onerror: events };
+      starts.push(() => handler(link, params, {}));
+      return link;
+    },
+    closeMspPlayerAndDom: vi.fn(),
+  };
+  const dispose = installOpeningRelease(runtime);
+  const begin = () => runtime.buildWebsocketCon({ cid: 7, rsp: 3006 }, 'audioAndVideo', create)!;
+  const old = begin();
+  const current = begin();
+  expect(release).toHaveBeenCalledExactlyOnceWith(old);
+  await expect(starts[0]!()).resolves.toBeNull();
+  old.onerror?.('旧错误');
+  old.onclose?.('旧关闭');
+  expect(events).not.toHaveBeenCalled();
+  await starts[1]!();
+  await vi.runAllTimersAsync();
+  expect(create).toHaveBeenCalledTimes(1);
+  current.onerror?.('新错误');
+  current.onclose?.('新关闭');
+  current.onclose?.('重复关闭');
+  expect(events.mock.calls).toEqual([['新错误'], ['新关闭']]);
+  dispose();
+});
+
+test('初始化期间取消后迟到的资源与处理器返回 null 时的半成品均交还原连接', async () => {
+  const { open, runtime, release, close } = harness();
+  const old = open();
+  const capture = { stop: vi.fn() };
+  expect(old.link.checkOpening?.(capture)).toBe(true);
+  runtime.closeMspPlayerAndDom(7);
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(capture.stop).toHaveBeenCalledTimes(1);
+  const current = open();
+  // 模拟 init 在上一次 stop 后才创建资源，检查新回来的资源也会立即释放。
+  expect(old.link.checkOpening?.(capture)).toBe(false);
+  expect(capture.stop).toHaveBeenCalledTimes(2);
+  old.resolve(null);
+  const other = { stop: vi.fn() };
+  expect(current.link.checkOpening?.(other)).toBe(true);
+  current.resolve(null);
+  await vi.runAllTimersAsync();
+  expect(other.stop).toHaveBeenCalledTimes(1);
+  expect(release.mock.calls).toEqual([[old.link], [current.link]]);
+  expect(close).not.toHaveBeenCalled();
+});

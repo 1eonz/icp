@@ -1,6 +1,6 @@
 /** UMP 单独装配。通过 UMPSDK.sdkRegister 接入通知，防止覆盖 UMP 自己的底层事件回调。 */
 import { fields, type Action, type Environment, type Fields } from '@/contracts/runtime';
-import { subscribeEvents, dispatch } from '../sdk/dispatch';
+import { dispatch } from '../sdk/dispatch';
 import { legacy, type UmpInstance } from '../sdk/loader';
 
 /**
@@ -51,15 +51,9 @@ export function createUmpReleases() {
 }
 
 /** UMP 原版在首次构造时启动登录，异步初始化阶段读取 pendingLoginData。 */
-export function startUmp(
-  environment: Environment,
-  input: Fields,
-  callback: (value: unknown) => void,
-  notify: (name: string, data: Fields) => void,
-) {
+export function startUmp(environment: Environment, input: Fields, callback: (value: unknown) => void) {
   const Ump = legacy.UMPSDK;
   if (!Ump) throw new Error('请先加载 UMP');
-  subscribeEvents((args) => Ump.sdkRegister(args), notify);
   const login = { isdn: input.user, isdnPwd: input.password };
   const instance = new Ump({
     ...login,

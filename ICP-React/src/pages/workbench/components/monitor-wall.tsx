@@ -1,5 +1,5 @@
 /** 播放墙中每个窗口保持一个稳定 DOM 节点。原 SDK/UMP 负责它的子树，React 仅操作旁边的状态与工具。 */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { AppstoreOutlined, BorderOutlined, VideoCameraOutlined, CloseOutlined } from '@ant-design/icons';
 import { Button } from 'antd';
 import { containers } from '@/services/monitor';
@@ -23,36 +23,63 @@ const labels = {
   failed: '调用失败',
 };
 
-/** 模拟通话接通后启动独立的软硬件能力实验。仅秒级摘要进入组件，退订时关闭编解码器和待绘帧。 */
-function Sample({ slot, call, onFirstDraw }: { slot: number; call: Monitor; onFirstDraw: Props['onFirstDraw'] }) {
+/** 画布随通话存在，单画面切换只卸载本地播放任务，不重建画布或下方的原播放器容器。 */
+function Sample({
+  slot,
+  call,
+  visible,
+  onFirstDraw,
+}: {
+  slot: number;
+  call: Monitor;
+  visible: boolean;
+  onFirstDraw: Props['onFirstDraw'];
+}) {
   const ref = useRef<HTMLCanvasElement>(null);
-  const [stats, setStats] = useState<SampleStats>();
-  const id = call.id;
-  useEffect(() => {
-    if (!ref.current) return;
-    return startPreview(ref.current, slot, (time) => onFirstDraw(id, time), setStats);
-  }, [slot, id, onFirstDraw]);
   return (
     <>
-      <canvas ref={ref} aria-label={'窗口 ' + (slot + 1) + ' 本地测试画面'} />
-      <small
-        className={styles.stats}
-        data-testid="draw-stats"
-        title={
-          stats
-            ? '累计绘制 ' + stats.drawn + ' 帧，编解码排队任务峰值 ' + stats.peak + '。只统计本地测试源。'
-            : undefined
-        }
-      >
-        {stats
-          ? stats.path + ' · ' + (stats.fps === null ? '采样中' : stats.fps + ' fps') + ' · 丢弃 ' + stats.dropped
-          : '准备测试源'}
-      </small>
+      <canvas ref={ref} width={0} data-preview-active={visible} aria-label={'窗口 ' + (slot + 1) + ' 本地测试画面'} />
+      {visible && <PreviewRun canvas={ref} slot={slot} id={call.id} onFirstDraw={onFirstDraw} />}
     </>
   );
 }
 
-/** 窗口顺序固定。单路放大时只调整 CSS，已有播放容器和子节点全部保留。 */
+/**
+ * 每次恢复都从新的关键帧和空统计开始。上一轮的 fps 在卸载时一起丢弃，不能用旧角标表示本轮已经出图。
+ * 只显示秒级摘要。编解码器、动画回调与待绘帧由 startPreview 返回的清理函数统一释放。
+ */
+function PreviewRun({
+  canvas,
+  slot,
+  id,
+  onFirstDraw,
+}: {
+  canvas: RefObject<HTMLCanvasElement | null>;
+  slot: number;
+  id: string;
+  onFirstDraw: Props['onFirstDraw'];
+}) {
+  const [stats, setStats] = useState<SampleStats>();
+  useEffect(() => {
+    if (!canvas.current) return;
+    return startPreview(canvas.current, slot, (time) => onFirstDraw(id, time), setStats);
+  }, [canvas, slot, id, onFirstDraw]);
+  return (
+    <small
+      className={styles.stats}
+      data-testid="draw-stats"
+      title={
+        stats ? '累计绘制 ' + stats.drawn + ' 帧，编解码排队任务峰值 ' + stats.peak + '。只统计本地测试源。' : undefined
+      }
+    >
+      {stats
+        ? stats.path + ' · ' + (stats.fps === null ? '采样中' : stats.fps + ' fps') + ' · 丢弃 ' + stats.dropped
+        : '准备测试源'}
+    </small>
+  );
+}
+
+/** 窗口顺序固定。单路放大时保留挂载点和 SDK 子节点，隐藏的离线源单独停止生产。 */
 export default function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw }: Props) {
   const [single, setSingle] = useState(false);
   const active = state.calls.filter(isActive);
@@ -94,6 +121,12 @@ export default function MonitorWall({ state, selected, onSelect, onStop, onFirst
           const running = call && isActive(call);
           const draw = call?.status === 'connected' && !original && call.scenario !== 'no-frame';
           const camera = state.cameras.find((c) => c.target === call?.target);
+          const label =
+            call?.preview === 'conference'
+              ? '视频会议'
+              : call?.preview === 'video'
+                ? '视频电话'
+                : camera?.name || '监控设备';
           return (
             <div key={id} className={styles.screen} data-selected={selected === i} data-testid={'window-' + i}>
               <button
@@ -104,7 +137,7 @@ export default function MonitorWall({ state, selected, onSelect, onStop, onFirst
                 onClick={() => onSelect(i)}
                 onDoubleClick={() => setSingle(!single)}
               >
-                <b>0{i + 1}</b> {running ? camera?.name || '监控设备' : '窗口 ' + (i + 1)}
+                <b>0{i + 1}</b> {running ? label : '窗口 ' + (i + 1)}
               </button>
               {!draw && (
                 <div className={styles.idle}>
@@ -123,11 +156,20 @@ export default function MonitorWall({ state, selected, onSelect, onStop, onFirst
                   )}
                 </div>
               )}
-              {draw && <Sample key={call.id} slot={i} call={call} onFirstDraw={onFirstDraw} />}
+              {draw && (
+                <Sample
+                  key={call.id}
+                  slot={i}
+                  visible={!single || selected === i}
+                  call={call}
+                  onFirstDraw={onFirstDraw}
+                />
+              )}
               <div id={id} className={styles.host} data-host-active={original && running ? 'true' : 'false'} />
               {!original && (
                 <button
                   aria-label={'切换至窗口 ' + (i + 1)}
+                  tabIndex={-1}
                   className={styles.hit}
                   onClick={() => onSelect(i)}
                   onDoubleClick={() => setSingle(!single)}

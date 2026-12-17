@@ -4,6 +4,8 @@ import { installPort, type TestWindow } from './legacy-port';
 
 const sdk = 'sdk/multi/index.html';
 const ump = 'ump/standalone/index.html';
+// 截图按浏览器隔离，保留两种引擎的布局与字体对照。
+const prefix = process.env.ICP_BROWSER === 'firefox' ? 'firefox-' : '';
 
 /** 发现意外外部请求即中断并报错；页面异常与资源错误和断言同等重要。 */
 test.beforeEach(async ({ context, baseURL }) => {
@@ -46,7 +48,7 @@ async function start(page: Page) {
 test('入口、登录、查询、首绘、单路重开与清空日志互不干扰', async ({ page }) => {
   await page.goto('./');
   await expect(page.getByRole('heading', { name: '接口与视频调试' })).toBeVisible();
-  await page.screenshot({ path: 'dist/reports/home.png', fullPage: true });
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'home.png', fullPage: true });
   await page.getByText('运行监控演示').click();
   await expect(page.getByTestId('draw-stats')).toBeVisible();
   await expect(page.getByTestId('event-feed')).toContainText('OnCallConnect');
@@ -56,7 +58,7 @@ test('入口、登录、查询、首绘、单路重开与清空日志互不干�
   await expect(page.getByTestId('draw-stats')).toHaveCount(2);
   // 接通仅代表信令建立。等两路都完成首绘再留下验收截图，避免只截到黑色画布。
   await expect(page.getByTestId('draw-stats')).toHaveText([/fps/, /fps/]);
-  await page.screenshot({ path: 'dist/reports/workbench.png', fullPage: true });
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'workbench.png', fullPage: true });
   const hosts = await page.locator('#playerDiv1').elementHandle();
   await page.getByRole('button', { name: '单画面', exact: true }).click();
   await page.getByRole('button', { name: '四画面', exact: true }).click();
@@ -156,8 +158,12 @@ for (const [name, path] of [
 
 test('手机布局不产生页面级横向滚动', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('./');
+  await expect(page.getByRole('link', { name: '运行监控演示' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'mobile-home.png', fullPage: true });
   await start(page);
-  await page.screenshot({ path: 'dist/reports/mobile.png', fullPage: true });
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'mobile.png', fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
@@ -317,6 +323,163 @@ test('监控失败、接通无画面、断流、原位重开', async ({ page }) 
   await expect(stage).toContainText(/首绘 \d+ ms/);
 });
 
+/** 同时开启四路，单画面暂停隐藏的测试源并保留挂载点。主标签登出后所有本地画布都必须释放。 */
+test('四路监控各自首绘，切换视图后主标签登出会释放全部画布', async ({ page }) => {
+  await start(page);
+  for (const name of ['园区大道', '西侧通道', '访客大厅']) {
+    await page.getByText(name).click();
+    await page.getByRole('button', { name: '开始监控' }).click();
+    await expect(page.getByTestId('monitor-stage')).toContainText(/首绘 \d+ ms/);
+  }
+  await expect(page.locator('canvas')).toHaveCount(4);
+  const original = await page.locator('canvas').first().elementHandle();
+  await page.getByRole('button', { name: '单画面', exact: true }).click();
+  await expect(page.locator('canvas')).toHaveCount(4);
+  // 核实隐藏的三路实际交还了绘图缓冲，恢复四画面时仍用原画布和原页面会话。
+  await expect(page.locator('canvas[width="0"]')).toHaveCount(3);
+  await expect(page.getByTestId('draw-stats')).toHaveCount(1);
+  await page.getByRole('button', { name: '四画面', exact: true }).click();
+  await expect(page.locator('canvas[width="640"]')).toHaveCount(4);
+  expect(await original?.evaluate((canvas) => canvas.isConnected)).toBe(true);
+  await expect(page.getByTestId('draw-stats')).toHaveText([/fps/, /fps/, /fps/, /fps/]);
+  // 取本地校准图黄色条中心的一个点。编码后允许色差，黑底、空画布或沿用旧角标均不能通过。
+  // 只对离线源做此检查，测试报告不传输、保存真实媒体像素。
+  await expect
+    .poll(() =>
+      page.locator('canvas').evaluateAll(
+        (canvases) =>
+          canvases.filter((element) => {
+            const canvas = element as HTMLCanvasElement;
+            const color = canvas.getContext('2d')!.getImageData(208, 136, 1, 1).data;
+            return color[0]! > 180 && color[1]! > 150 && color[2]! < 145;
+          }).length,
+      ),
+    )
+    .toBe(4);
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'four.png', fullPage: true });
+  await page.getByRole('button', { name: '登出' }).click();
+  await expect(page.locator('canvas')).toHaveCount(0);
+  await expect(page.getByTestId('camera-list').getByRole('button')).toHaveCount(0);
+});
+
+/** 目录筛选、快捷切换和日志变化共用同一会话，保留不同记录的未完成输入与视频容器。 */
+test('键盘搜索、跨接口草稿与快捷业务互不覆盖', async ({ page }) => {
+  await start(page);
+  const host = await page.locator('#playerDiv1').elementHandle();
+  await page.getByRole('button', { name: '接口目录' }).click();
+  await page.keyboard.press('Control+k');
+  const search = page.getByLabel('目录搜索');
+  await expect(search).toBeFocused();
+  await search.fill('queryCameras');
+  await page.getByTestId('api-query.queryCameras#1').press('Enter');
+  await page.getByLabel('接口参数 JSON').fill('{"custom":"03"}');
+  const nav = page.getByRole('navigation', { name: '常用业务' });
+  for (const [name, method] of [
+    ['语音', 'voice.dial'],
+    ['群组', 'group.joinTalkingGroup'],
+    ['短信', 'sms.sendDispSMS'],
+  ] as const) {
+    await nav.getByRole('button', { name, exact: true }).click();
+    await expect(page.getByRole('region', { name: '接口参数' })).toContainText(method);
+  }
+  await page.getByTestId('api-query.queryCameras#1').click();
+  await expect(page.getByLabel('接口参数 JSON')).toHaveValue('{"custom":"03"}');
+  expect(await host?.evaluate((node) => node.isConnected)).toBe(true);
+  await expect(page.getByTestId('draw-stats')).toHaveCount(1);
+});
+
+/** 样例的点呼 6 秒接通，入会 2 秒接通。提前停止后等待跨过原接通时间，确认旧定时器不会复活。 */
+test('免插件离线电话和会议提前挂断、原位重开、正常结束', async ({ page }) => {
+  test.setTimeout(65000);
+  await page.goto(sdk);
+  await page.getByText('Mock 登录').click();
+  const wall = page.getByTestId('monitor-stage');
+  const feed = page.getByTestId('event-feed');
+  for (const [business, startName, endMethod] of [
+    ['视频电话', '发起点呼', 'video.release'],
+    ['视频会议', '加入会议', 'conf.exitVideoConf'],
+  ] as const) {
+    await page.getByRole('navigation', { name: '常用业务' }).getByRole('button', { name: business }).click();
+    const launch = page.getByRole('button', { name: startName });
+    await launch.click();
+    await page.getByRole('button', { name: '释放窗口 1' }).click();
+    await expect(wall).toContainText('已释放');
+    await expect(feed.getByText(endMethod, { exact: true })).toHaveCount(2);
+    await launch.click();
+    await expect(wall).toContainText(/首绘 \d+ ms/, { timeout: 13000 });
+    await expect(feed.getByText('OnCallConnect', { exact: true })).toHaveCount(1);
+    await expect(page.getByTestId('window-0')).toContainText(business);
+    await page.getByRole('button', { name: '释放窗口 1' }).click();
+    await expect(wall).toContainText('已释放');
+    await expect(page.locator('canvas')).toHaveCount(0);
+    await page.getByText('清空', { exact: true }).click();
+  }
+});
+
+/** 离线断流以接通通知为起点。先检查接通和首绘，再确认同一窗口重新可用，避免误测成振铃时取消。 */
+test('视频电话与会议出图后断流，立即换业务仍可复用挂载点', async ({ page }) => {
+  await page.goto(sdk);
+  await page.getByRole('button', { name: 'Mock 登录' }).click();
+  const stage = page.getByTestId('monitor-stage');
+  const original = await page.locator('#playerDiv1').elementHandle();
+  for (const [name, launch] of [
+    ['视频电话', '发起点呼'],
+    ['视频会议', '加入会议'],
+  ] as const) {
+    await page.getByRole('navigation', { name: '常用业务' }).getByRole('button', { name }).click();
+    await page.getByLabel('回放情景').click();
+    await page.getByText('接通后断流', { exact: true }).last().click();
+    await page.getByRole('button', { name: launch }).click();
+    await expect(stage).toContainText(/接通 \d+ ms/, { timeout: 12000 });
+    await expect(stage).toContainText(/首绘 \d+ ms/);
+    await expect(stage).toContainText('已释放');
+    await expect(page.locator('canvas')).toHaveCount(0);
+    expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
+  }
+});
+
+/** 由同一份原版前端组装两种插件的请求。端口只在内存里应答，既不启动本地插件也不连服务器。 */
+for (const mode of ['window', 'wssflow']) {
+  test(mode + ' 插件模式按需注册一次通知，重复调用收到多次事件', async ({ page }) => {
+    await page.addInitScript(installPort);
+    await page.goto(sdk + '?runtime=original');
+    await page.getByRole('button', { name: /加载原 SDK/ }).click();
+    await page.getByLabel('服务地址').fill('127.0.0.1');
+    // 先选择 WASM，再改到插件。原生插件不能收到已隐藏的免插件解码偏好。
+    await page.getByLabel('解码偏好').click();
+    await page.getByText('WASM 软解', { exact: true }).last().click();
+    await page.getByLabel('接入方式').click();
+    await page.getByText(mode, { exact: true }).last().click();
+    await page.getByRole('button', { name: '连接 SDK' }).click();
+    await page.getByLabel('登录账号').fill('local-test-user');
+    await page.getByLabel('登录密码').fill('local-test-value');
+    await page.getByRole('button', { name: '登录真实环境' }).click();
+    await expect(page.getByText('已登录', { exact: true })).toBeVisible();
+    await expect(page.locator('[id^="yuv-player-00"]')).toHaveCount(mode === 'wssflow' ? 16 : 0);
+    await page.getByRole('button', { name: '接口目录' }).click();
+    await page.getByLabel('目录搜索').fill('hideVideoWindow');
+    await page.getByTestId('api-device.hideVideoWindow#1').click();
+    await page.getByText(/相关事件（/).click();
+    await expect(page.getByText('MSPNotify.OnHideVideoWindowResult')).toBeVisible();
+    const events = page.getByTestId('event-feed').getByText('OnHideVideoWindowResult', { exact: true });
+    for (const count of [1, 2]) {
+      await page.getByRole('button', { name: '调用原接口' }).click();
+      await expect(events).toHaveCount(count);
+    }
+    const records = await page.evaluate(() => (window as unknown as TestWindow).wireRecords);
+    const config = records.find((record) => record.op === 2)?.args;
+    expect(config?.mode).toBe(mode);
+    // 工程省略该字段，.090 构造器在 Windows 补 0、Linux x86 补 2，ARM 保持缺省。
+    const defaults: Record<string, number | undefined> = { windows: 0, amd64: 2, arm64: undefined };
+    expect(Object.keys(defaults)).toContain(config?.systemType);
+    expect(config?.decodeType).toBe(defaults[String(config?.systemType)]);
+    const subscriptions = records.filter((record) => record.funcId === 'MSPNotifyOnHideVideoWindowResult');
+    expect(subscriptions).toHaveLength(1);
+    expect(records.indexOf(subscriptions[0]!)).toBeLessThan(records.findIndex((record) => record.op === 916));
+    expect(records.filter((record) => record.op === 916)).toHaveLength(2);
+  });
+}
+
 // 两种原版构造入口都走到真实的页端 dispatch，只有 Worker 对端是仿真的。绝不向网络提交登录表单。
 for (const [profile, path] of [
   ['sdk', sdk],
@@ -328,6 +491,7 @@ for (const [profile, path] of [
     await page.getByRole('button', { name: /加载原/ }).click();
     await page.getByLabel('服务地址').fill('127.0.0.1');
     await page.getByRole('button', { name: profile === 'sdk' ? '连接 SDK' : '确认 UMP 配置' }).click();
+    await expect(page.getByRole('note')).toContainText('内置日志地址');
     await page.getByLabel('登录账号').fill('local-test-user');
     await page.getByLabel('登录密码').fill('local-test-value');
     await page.getByRole('button', { name: '登录真实环境' }).click();
@@ -335,6 +499,10 @@ for (const [profile, path] of [
     await page.getByRole('button', { name: '查询摄像头' }).click();
     await page.getByText('模拟入口', { exact: true }).click();
     await page.getByRole('button', { name: '开始监控' }).click();
+    // 模拟短信模块短暂断开，实际 SDK 或 UMP 事件处理器均须保留监控和登录。
+    await page.evaluate(() => (window as unknown as TestWindow).deliverModule('OnDisConnection', '1'));
+    await expect(page.getByTestId('event-feed')).toContainText('OnDisConnection');
+    await expect(page.getByText('已登录', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: '释放窗口 1' }).click();
     await expect(page.getByTestId('monitor-stage')).toContainText('等待释放');
     const read = () => page.evaluate(() => (window as unknown as TestWindow).wireRecords);
@@ -365,5 +533,10 @@ for (const [profile, path] of [
     await expect(page.locator('#playerDiv1 .ump-sdk-monitor-out-dialog')).toHaveCount(0);
     await page.getByTestId('event-feed').getByText('auth.unifiedLogin').last().click();
     await expect(page.getByTestId('payload')).not.toContainText(/local-test-user|local-test-value/);
+    // 心跳失效后两种入口均清理可见的会话信息，UMP 需要整页重入才能再执行一次登录。
+    await page.evaluate(() => (window as unknown as TestWindow).deliverModule('OnDisConnection', '5'));
+    await expect(page.getByText('未登录', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('camera-list').getByRole('button')).toHaveCount(0);
+    if (profile === 'ump') await expect(page.getByRole('button', { name: '重新进入' })).toBeVisible();
   });
 }

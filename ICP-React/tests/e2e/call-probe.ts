@@ -1,0 +1,220 @@
+/**
+ * 仅供原模拟器的隔离页面使用。通过同一个 3003 / 3006 建链入口覆盖监控、视频电话和视频会议。
+ * 沿用原 MspPlayer、VideoCapture、Worker 和 WASM。上行使用原脚本的无设备静默分支，
+ * 禁止真正请求摄像头、麦克风或远程服务。不把任何音频、像素或网络正文写入报告。
+ */
+export type MediaBusiness = 'monitor' | 'video' | 'conference';
+
+interface Counts {
+  calls: number;
+  mounted: number;
+  playersStopped: number;
+  captures: number;
+  capturesStarted: number;
+  capturesStopped: number;
+  audioCreated: number;
+  audioClosed: number;
+  requestedDevices: number;
+  workersCreated: number;
+  workersClosed: number;
+  intervals: number;
+  earlyRequests: number;
+  closeCalls: number;
+}
+
+export interface MediaWindow extends Window {
+  callStats: Counts;
+  chooseCall: (kind: MediaBusiness, early: boolean, rsp?: number) => void;
+  closeCall: () => void;
+  startEarly: () => void;
+}
+type Method = (...args: never[]) => unknown;
+type Constructor = new (...args: never[]) => Record<string, Method>;
+
+/** 先于原模拟页加载，统计定时器、线程与音频上下文生命周期。仅保存计数和仍在使用的定时器编号。 */
+export function trackMediaResources() {
+  const host = window as unknown as MediaWindow;
+  const stats: Counts = {
+    calls: 0,
+    mounted: 0,
+    playersStopped: 0,
+    captures: 0,
+    capturesStarted: 0,
+    capturesStopped: 0,
+    audioCreated: 0,
+    audioClosed: 0,
+    requestedDevices: 0,
+    workersCreated: 0,
+    workersClosed: 0,
+    intervals: 0,
+    earlyRequests: 0,
+    closeCalls: 0,
+  };
+  host.callStats = stats;
+  // 有意拒绝意外硬件访问。测试规定两份设备列表都为空，只检查无设备静默编码与播放端。
+  if (navigator.mediaDevices)
+    navigator.mediaDevices.getUserMedia = () => {
+      stats.requestedDevices++;
+      return Promise.reject(new DOMException('本地合成测试不访问采集设备', 'NotAllowedError'));
+    };
+  const timers = new Set<number>();
+  window.setInterval = new Proxy(window.setInterval, {
+    apply(original, target, args) {
+      const id = Reflect.apply(original, target, args);
+      timers.add(id);
+      stats.intervals = timers.size;
+      return id;
+    },
+  });
+  for (const key of ['clearTimeout', 'clearInterval'] as const) {
+    window[key] = new Proxy(window[key], {
+      apply(original, target, args) {
+        timers.delete(args[0]);
+        stats.intervals = timers.size;
+        return Reflect.apply(original, target, args);
+      },
+    });
+  }
+  // 模拟页本身也会 terminate，重复调用只计一次。实际退出另用 Playwright page.workers 核对。
+  const Native = window.Worker;
+  window.Worker = class extends Native {
+    ended = false;
+    constructor(url: string | URL, options?: WorkerOptions) {
+      super(url, options);
+      stats.workersCreated++;
+    }
+    override terminate() {
+      if (!this.ended) stats.workersClosed++;
+      this.ended = true;
+      super.terminate();
+    }
+  };
+  window.AudioContext = new Proxy(window.AudioContext, {
+    construct(original, args) {
+      const audio = Reflect.construct(original, args) as AudioContext;
+      stats.audioCreated++;
+      const observe = () => {
+        if (audio.state === 'closed') {
+          stats.audioClosed++;
+          audio.removeEventListener('statechange', observe);
+        }
+      };
+      audio.addEventListener('statechange', observe);
+      return audio;
+    },
+  });
+}
+
+/**
+ * 先按原模拟器成功启停一路，使包内模块就绪。随后只在测试用的原入口上切换合成业务参数。
+ * early 在原处理器已经开始、尚未登记播放器时调用一次原释放入口。该时机由处理器入口确定，
+ * 不依赖机器速度或随机延时。每次只创建一路，便于区分迟到的调用和下一代同号通话。
+ */
+export function observeBusiness() {
+  const host = window as unknown as MediaWindow & {
+    VideoCapture: Constructor;
+    MspPlayer: Constructor;
+    cloudICP: {
+      dispatch: {
+        noplugin: {
+          buildWebsocketCon: Method;
+          closeMspPlayerAndDom: (cid: number) => void;
+          hanndleData_3003_3006: Method;
+        };
+      };
+    };
+  };
+  const stats = host.callStats;
+  let kind: MediaBusiness = 'monitor';
+  let early = false;
+  let response = 3003;
+  let cid = 0;
+  const runtime = host.cloudICP.dispatch.noplugin;
+  host.chooseCall = (next, requestEarly, rsp = 3003) => {
+    kind = next;
+    early = requestEarly;
+    response = rsp;
+  };
+  host.closeCall = () => {
+    stats.closeCalls++;
+    runtime.closeMspPlayerAndDom(cid);
+  };
+  // 提前挂断没有首帧可等。单独调用原建链逻辑，使用已装好的本地 MockWebSocket，不启动喂包定时器。
+  // 每次复用同一个容器和号码，可以检测上一轮播放器、定时任务或通话条目没有收干净的情况。
+  host.startEarly = () => {
+    const box = document.createElement('div');
+    box.id = 'early-test-player';
+    box.style.cssText = 'width:480px;height:270px';
+    document.getElementById(box.id)?.remove();
+    document.body.appendChild(box);
+    const param = {
+      rsp: 3003,
+      cid: 4001,
+      video_ssrc: 520001,
+      audio_ssrc: 520002,
+      server_video: '127.0.0.1,8443',
+      websocketType: 'audioAndVideo',
+      fmt: '4',
+      videopttype: '102',
+      windowInfos: { playerContainerID: box.id, videoResizeMode: '0' },
+    };
+    Reflect.apply(runtime.buildWebsocketCon, runtime, [param, 'audioAndVideo', runtime.hanndleData_3003_3006]);
+  };
+  // 只在实例上包一层计数，不保留旧实例。保持 this、返回值和原方法执行顺序。
+  for (const key of ['VideoCapture', 'MspPlayer'] as const) {
+    const capture = key === 'VideoCapture';
+    host[key] = new Proxy(host[key], {
+      construct(original, args) {
+        const instance = Reflect.construct(original, args) as Record<string, Method>;
+        if (capture) stats.captures++;
+        const start = capture ? 'start' : 'mount';
+        const onStart = instance[start]!;
+        const onStop = instance.stop!;
+        let stopped = false;
+        instance[start] = function (...params) {
+          const result = Reflect.apply(onStart, instance, params);
+          if (capture) stats.capturesStarted++;
+          else stats.mounted++;
+          return result;
+        };
+        instance.stop = function (...params) {
+          const result = Reflect.apply(onStop, instance, params);
+          if (!stopped) {
+            if (capture) stats.capturesStopped++;
+            else stats.playersStopped++;
+          }
+          stopped = true;
+          return result;
+        };
+        return instance;
+      },
+    });
+  }
+  runtime.buildWebsocketCon = new Proxy(runtime.buildWebsocketCon, {
+    apply(original, target, args) {
+      const [param, type, handle] = args;
+      // 两种接通码均沿用样本内的无 opt 分支，避免模拟为不带画面的 audioAccept。
+      param.rsp = response;
+      cid = param.cid;
+      stats.calls++;
+      // .090 worker.js 的 callStatusMgr 规定 VIDEO=1、MONITOR=4、VIDEOCONF=8。
+      const callType = { video: 1, monitor: 4, conference: 8 }[kind];
+      param.call = { callType };
+      param.callStatusMgr = { VIDEO: 1, MONITOR: 4, VIDEOCONF: 8 };
+      param.audio = kind === 'monitor' ? '0' : '1';
+      if (kind === 'conference') param.confId = 7001;
+      if (kind === 'video') param.isVideoDial = 1;
+      const dispatch = new Proxy(handle, {
+        apply(fn, receiver, values) {
+          const result = Reflect.apply(fn, receiver, values);
+          if (early) {
+            stats.earlyRequests++;
+            host.closeCall();
+          }
+          return result;
+        },
+      });
+      return Reflect.apply(original, target, [param, type, dispatch]);
+    },
+  });
+}

@@ -13,7 +13,7 @@ import {
   type Runtime,
 } from '@/contracts/runtime';
 import { legacy, loadLegacy, preparePlayer, type SdkInstance, type UmpInstance } from './loader';
-import { dispatch, subscribeEvents } from './dispatch';
+import { dispatch, endsSession, subscribeEvents } from './dispatch';
 import { createUmpReleases, invokeUmp, startUmp } from '../ump/adapter';
 
 /** 原版按标签路由，主从关系交给其 SharedWorker。状态不够确定时保留“SDK 管理”，不另选一次主页。 */
@@ -23,7 +23,7 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
   let sdk: SdkInstance | undefined;
   let ump: UmpInstance | undefined;
   let env: Environment | undefined;
-  let registered = false;
+  let observeApi: ReturnType<typeof subscribeEvents> | undefined;
   let guard: number | undefined;
   let disposed = false;
   const releases = createUmpReleases();
@@ -45,13 +45,16 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
       data: '初始化失败或超时，请核对配置、网络和权限后重新进入。',
     });
   }
+  /** 局部模块断线仍要向日志分发。只有确认会话结束时才撤销延迟释放并清空登录态。 */
   function notify(name: string, data: Fields) {
     if (disposed) return;
     const cid = fields(data.value).cid;
     if (cid != null && (name === 'OnCallRelease' || name === 'OnDialOutFailure')) releases.cancel(String(cid));
-    if (name === 'OnDisConnection') {
+    if (endsSession(name, data)) {
       releases.cancel();
-      publish({ isLoggedIn: false });
+      // UMP 执行过一次登录后会忽略再次 loginUdc。沿用原 Demo 的重新进入流程，不重置组件内部标志。
+      const needsReload = profile === 'ump' || (name === 'OnDisConnection' && String(data.moduleType) === '3');
+      publish({ isLoggedIn: false, status: needsReload ? 'failed' : 'ready' });
     }
     report?.({ kind: 'trace', phase: 'event', eventName: name, method: 'dispatch.event', id: 'event', data });
   }
@@ -72,21 +75,23 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
       fail();
       return;
     }
-    if (!registered) {
-      registered = true;
-      subscribeEvents((config) => events.register?.(config), notify);
+    if (!observeApi) {
+      observeApi = subscribeEvents((config) => events.register?.(config), notify);
     }
     publish({ status: 'ready', isLoggedIn: state.isLoggedIn || Boolean(inherited && data.rsp === '0') });
   }
 
   /** 只观察原页面端口的生命周期消息，原 onmessage、回调和跨页选主逻辑保持不变。 */
   function onLifecycle(e: MessageEvent) {
-    if (typeof e.data !== 'string') return;
+    // SDK 已在 onmessage 解析全部消息。旁路只观察跨页登录广播，避免对媒体消息和大查询结果再次 JSON.parse。
+    if (disposed || typeof e.data !== 'string' || !e.data.includes('"lifecycle"')) return;
     try {
       const packet = JSON.parse(e.data);
       // 原 Worker 在登出失败时也广播相同的 msg。只有 rsp 成功才允许清空其他标签的设备和通话。
       if (packet.msg === 'user is logout!' && String(packet.value?.rsp) === '0') publish({ isLoggedIn: false });
-      if (packet.msg === 'cloudICP is Init, user is login!' && packet.isdn) publish({ isLoggedIn: true });
+      if (packet.msg === 'cloudICP is Init, user is login!' && packet.isdn && String(packet.value?.rsp) === '0') {
+        publish({ isLoggedIn: true });
+      }
     } catch {
       /* 其它类型的消息由原 SDK 自行处理。 */
     }
@@ -130,9 +135,15 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
       report?.({ kind: 'trace', phase: 'callback', method, id, data });
     };
     report?.({ kind: 'trace', phase: 'request', method, id: action.id, data: action.input });
+    // 先登记后调用，即使原方法同步产生回调也不会漏掉。UMP 的事件只通过原组件静态入口转发。
+    observeApi?.(action.entry);
     if (profile === 'ump') {
-      if (!ump && method === 'auth.unifiedLogin') ump = startUmp(env, action.input, callback, notify);
-      else if (ump && method === 'video.release') {
+      if (!ump && method === 'auth.unifiedLogin') {
+        const Ump = legacy.UMPSDK;
+        if (!Ump) throw new Error('请先加载 UMP');
+        observeApi ??= subscribeEvents((args) => Ump.sdkRegister(args), notify, 'ump');
+        ump = startUmp(env, action.input, callback);
+      } else if (ump && method === 'video.release') {
         releases.release(ump, String(action.input.cid ?? ''), () => {
           report?.({
             kind: 'trace',
@@ -181,6 +192,7 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
       releases.cancel();
       window.clearTimeout(guard);
       legacy.myWorker?.port.removeEventListener('message', onLifecycle);
+      observeApi = undefined;
       report = undefined;
       // 原 SDK 负责 beforeunload 的页面注销。此处不能登出、关闭共享端口或终止其它标签使用的线程。
     },

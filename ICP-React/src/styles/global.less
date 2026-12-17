@@ -10,8 +10,8 @@
   -moz-osx-font-smoothing: grayscale;
   font-optical-sizing: auto;
   font-size: 14px;
-  background: #f4f6f7;
-  color: #183448;
+  background: #f1f4f9;
+  color: #18283c;
 }
 
 // 限制在新页面根节点内，UMP 追加至 body 的原组件使用自己的盒模型。
@@ -39,15 +39,12 @@ select {
   font: inherit;
 }
 
-button:focus-visible,
-a:focus-visible,
-textarea:focus-visible,
-input:focus-visible {
-  outline: 2px solid #1e806b;
+:where(#root) :is(button, a, textarea, input, select, summary, pre):focus-visible {
+  outline: 2px solid #3567dd;
   outline-offset: 2px;
 }
 
 ::selection {
   color: #f5fffb;
-  background: #287e69;
+  background: #2459d3;
 }

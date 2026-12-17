@@ -1,0 +1,203 @@
+/**
+ * .090 多窗口免插件的可选实验。原 3003 / 3006 在等 DOM、采集与解码探测时先创建两个 Worker，
+ * 完成后才登记播放器。若原本地释放入口先被调用，会因为没有登记而直接返回。
+ * 保存每次建链的对象身份，成功登记后走原本地清理，失败或取消时仅回收未登记的专用资源。不会调用 video.release，
+ * 不发送第二次信令，不替换旧脚本、播放器、Worker、浏览器原型，也不接管别的标签。
+ */
+type Cid = string | number;
+interface MediaParams {
+  cid: Cid;
+  rsp?: string | number;
+}
+interface Link {
+  readyState?: number;
+  closedByRelease?: boolean;
+  /** 仅隔离测试文档在异步边界调用，真实 SDK 不识别此属性。 */
+  checkOpening?: (capture?: Capture) => boolean;
+  onclose?: (event: unknown) => void;
+  onerror?: (event: unknown) => void;
+}
+type Capture = { stop: () => void };
+type CreatePlayer = (connection: Link, data: MediaParams, config: unknown) => Promise<unknown>;
+interface LocalMedia {
+  buildWebsocketCon: (params: MediaParams, type: string, create: CreatePlayer) => Link | undefined;
+  closeMspPlayerAndDom: (cid: Cid) => void;
+}
+interface Opening {
+  requested: boolean;
+  retired?: boolean;
+  connection?: Link;
+  capture?: Capture;
+  registered?: boolean;
+  expiry?: number;
+  deferred?: number;
+}
+
+/**
+ * 只对当前页面私有的 noplugin 实例安装。传入实例便于无 DOM 测试，省略时从当前 SDK 读取。
+ * 返回撤销函数。原样调用不相关方法，保留原 this、同步返回和异步结果。原页不主动开启实验。
+ */
+export function installOpeningRelease(instance?: LocalMedia) {
+  const host = window as unknown as {
+    cloudICP?: { dispatch?: { noplugin?: LocalMedia } };
+    releaseMediaSdkServerWs?: (connection: Link) => void;
+  };
+  const runtime = instance ?? host.cloudICP?.dispatch?.noplugin;
+  if (!runtime || typeof runtime.buildWebsocketCon !== 'function' || typeof runtime.closeMspPlayerAndDom !== 'function')
+    throw new Error('当前 SDK 未提供已核对的本地媒体入口');
+  const build = runtime.buildWebsocketCon;
+  const close = runtime.closeMspPlayerAndDom;
+  const opening = new Map<Cid, Opening>();
+
+  /** 代次比较使用记录本身。旧异步结果即使迟到，也没有权限删除或结束同号新连接。 */
+  function forget(cid: Cid, entry: Opening) {
+    window.clearTimeout(entry.expiry);
+    window.clearTimeout(entry.deferred);
+    if (opening.get(cid) === entry) opening.delete(cid);
+  }
+
+  /** 只回收本次尚未登记的连接。此时按 cid 调原 close 会漏掉本路，甚至误关已复用号码的新路。 */
+  function cancel(cid: Cid, entry: Opening) {
+    if (opening.get(cid) !== entry) return;
+    forget(cid, entry);
+    const link = entry.connection;
+    if (!link) return;
+    if (entry.registered && link.readyState === 1 && !link.closedByRelease) {
+      close.call(runtime, cid);
+      return;
+    }
+    // 正常登记后的主动关闭也会同步调用 onclose。只有未登记的取消才提前屏蔽旧事件。
+    entry.retired = true;
+    link.readyState = 0;
+    try {
+      entry.capture?.stop();
+    } finally {
+      entry.capture = undefined;
+      // 原工具函数只结束这两个专用 Worker 和消息端口，不走异常断线的重拨分支。
+      if (!link.closedByRelease) host.releaseMediaSdkServerWs?.(link);
+    }
+  }
+
+  /** 原脚本按 Map 的严格键值登记，绝不把数字 cid、字符串 cid 合并或反向猜测设备。 */
+  const request: LocalMedia['closeMspPlayerAndDom'] = function (this: LocalMedia, cid) {
+    const pending = opening.get(cid);
+    if (!pending) return close.call(this, cid);
+    if (pending.requested) return;
+    pending.requested = true;
+    // 60 秒从用户明确要求本地关闭开始计算。等待权限本身没有新增的超时，重复点击也不续期。
+    pending.expiry = window.setTimeout(() => cancel(cid, pending), 60000);
+  };
+
+  const connect: LocalMedia['buildWebsocketCon'] = function (this: LocalMedia, params, type, create) {
+    const cid = params?.cid;
+    if (
+      type !== 'audioAndVideo' ||
+      !['3003', '3006'].includes(String(params?.rsp)) ||
+      cid == null ||
+      typeof create !== 'function'
+    )
+      return build.call(this, params, type, create);
+    const old = opening.get(cid);
+    if (old) cancel(cid, old);
+    const entry: Opening = { requested: false };
+    opening.set(cid, entry);
+    const observe: CreatePlayer = function (this: unknown, connection, data, config) {
+      // 原 SDK 重建媒体时可能复用上次保存的处理器。上一代包装只透传，不能接管重建后的资源。
+      if (entry.connection && entry.connection !== connection) return create.call(this, connection, data, config);
+      // 建链刚返回即同号重开时，旧 Worker 的打开消息可能还没处理。返回原失败值，禁止再次采集。
+      if (opening.get(cid) !== entry || entry.retired) return Promise.resolve(null);
+      entry.connection = connection;
+      connection.checkOpening = (capture) => {
+        if (opening.get(cid) !== entry) {
+          // init 可能在 stop 之后才获得设备或创建资源。仅当初始化确实返回时，再收回本代的采集器。
+          capture?.stop();
+          return false;
+        }
+        if (capture) entry.capture = capture;
+        if (!entry.retired && connection.readyState === 1 && !connection.closedByRelease) return true;
+        // 原 onclose 可在等待采集或解码探测时先执行。迟到的初始化不能再向 map 写入死连接。
+        cancel(cid, entry);
+        return false;
+      };
+      let result: Promise<unknown>;
+      try {
+        result = create.call(this, connection, data, config);
+      } catch (error) {
+        delete connection.checkOpening;
+        cancel(cid, entry);
+        throw error;
+      }
+      // 旁路监听，不改变原 await 的结果或先后。原处理器 resolve 后，外层还要保存线程并 mount。
+      // 下一事件循环才执行本地释放，避免在 SDK 继续访问已清空的连接时发生异常。
+      result.then(
+        (player) => {
+          delete connection.checkOpening;
+          if (opening.get(cid) !== entry) return;
+          if (!player) {
+            // 3003/3006 返回 null 表示建链失败。原外层只清 Worker，尚未登记的采集器也必须交还。
+            cancel(cid, entry);
+            return;
+          }
+          entry.registered = true;
+          entry.capture = undefined;
+          entry.deferred = window.setTimeout(() => {
+            if (opening.get(cid) !== entry) return;
+            forget(cid, entry);
+            if (!entry.requested || connection.readyState !== 1 || connection.closedByRelease) return;
+            close.call(runtime, cid);
+          }, 0);
+        },
+        () => {
+          delete connection.checkOpening;
+          cancel(cid, entry);
+        },
+      );
+      return result;
+    };
+    try {
+      const connection = build.call(this, params, type, observe);
+      if (!connection) forget(cid, entry);
+      else {
+        entry.connection = connection;
+        // 重建使用原处理器，避免连续断链时层层包裹。旧入口的拼写沿用 .090。
+        const saved = connection as Link & { hanndleData?: CreatePlayer };
+        if (saved.hanndleData === observe) saved.hanndleData = create;
+        // 原 error 和 close 都会按 cid 查表并释放资源。旧连接已回收后，迟到事件不能触碰同号新路。
+        const failed = connection.onerror;
+        if (failed) {
+          connection.onerror = function (event) {
+            if (!entry.retired) return failed.call(this, event);
+          };
+        }
+        const disconnected = connection.onclose;
+        if (disconnected) {
+          // 先让原 SDK 决定异常重连与通知。若创建仍在等待，补收原 map 查不到的半初始化采集器。
+          connection.onclose = function (event) {
+            if (entry.retired) return;
+            entry.retired = true;
+            try {
+              return disconnected.call(this, event);
+            } finally {
+              if (!entry.registered) cancel(cid, entry);
+            }
+          };
+        }
+      }
+      return connection;
+    } catch (error) {
+      cancel(cid, entry);
+      throw error;
+    }
+  };
+  runtime.buildWebsocketCon = connect;
+  runtime.closeMspPlayerAndDom = request;
+  /** 文档退出时只收回正在建立的本地专用资源，不代替原页面执行登出或关闭共享线程。 */
+  const uninstall = () => {
+    window.removeEventListener('pagehide', uninstall);
+    for (const [cid, entry] of opening) cancel(cid, entry);
+    if (runtime.buildWebsocketCon === connect) runtime.buildWebsocketCon = build;
+    if (runtime.closeMspPlayerAndDom === request) runtime.closeMspPlayerAndDom = close;
+  };
+  window.addEventListener('pagehide', uninstall, { once: true });
+  return uninstall;
+}

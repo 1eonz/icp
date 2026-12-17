@@ -26,9 +26,9 @@ function calibration(slot: number) {
   plate.width = width;
   plate.height = height;
   const ctx = plate.getContext('2d')!;
-  ctx.fillStyle = '#112731';
+  ctx.fillStyle = '#12233c';
   ctx.fillRect(0, 0, width, height);
-  ctx.strokeStyle = '#2b424c';
+  ctx.strokeStyle = '#304761';
   ctx.lineWidth = 1;
   ctx.beginPath();
   for (let x = 0; x <= width; x += 32) {
@@ -45,6 +45,11 @@ function calibration(slot: number) {
   ctx.beginPath();
   ctx.arc(320, 180, 143, 0, Math.PI * 2);
   ctx.stroke();
+  // 校准屏两侧的线对与首页示意图对应，便于肉眼比较不同画幅的缩放结果。
+  ctx.fillStyle = '#8da4bf';
+  for (const x of [56, 530]) {
+    for (let i = 0; i < 10; i++) ctx.fillRect(x + i * 6, 144, 3, 72);
+  }
   const colors = ['#d2deda', '#f2ce6c', '#5ed7de', '#5bc09e', '#b684bd', '#d6756e', '#5379b5'];
   colors.forEach((color, i) => {
     ctx.fillStyle = color;
@@ -270,6 +275,8 @@ export function startPreview(
     window.clearInterval(timer);
     releaseCodecs();
     target.clearRect(0, 0, width, height);
+    // React 在单画面中仍保留其它 canvas。清空位图尺寸让浏览器能够释放背后的绘图缓冲。
+    canvas.width = 0;
     plate.width = source.width = 0;
   };
 }

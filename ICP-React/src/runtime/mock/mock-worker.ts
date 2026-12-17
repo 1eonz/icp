@@ -12,6 +12,7 @@ interface Page {
   timers: Set<number>;
 }
 interface Call {
+  preview?: Action['preview'];
   page: Page;
   target: string;
   container: string;
@@ -86,8 +87,10 @@ function run(page: Page, action: Action) {
   const refuse = (rsp: string, desc: string) => respond({ rsp, desc });
   const login = method === 'auth.unifiedLogin';
   const logout = method === 'auth.unifiedLogout';
-  const opening = method === 'video.monitorVideo';
-  const closing = method === 'video.release';
+  const opening = method === 'video.monitorVideo' || !!action.preview;
+  // 目录中独立的退会样例沿用原回放，只有确实存在该通话时才检查归属并销毁定时器。
+  const leaving = method === 'conf.exitVideoConf' && calls.has(String(input.cid));
+  const closing = method === 'video.release' || leaving;
   if ((login || logout) && page !== firstPage()) {
     send(page, { kind: 'trace', phase: 'error', method, id, data: '登录与登出由主标签页操作' });
     return;
@@ -101,11 +104,16 @@ function run(page: Page, action: Action) {
     refuse('-2', '此样例不适用于 ' + mode);
     return;
   }
-  const target = String(input.to);
+  const target = String(input.to ?? input.confId);
   const container = String(input.playerContainerID);
   let cid = '';
   if (opening) {
     for (const call of calls.values()) {
+      // 演练使用单个独立会话，防止把并行接通误示为原运行时已允许监控、会议和点呼混开。
+      if (call.preview || action.preview) {
+        refuse('-2', '请先释放当前监控、视频电话或会议，再开始演练');
+        return;
+      }
       if (call.page === page && call.container === container) {
         refuse('-2', '播放容器已占用');
         return;
@@ -118,8 +126,9 @@ function run(page: Page, action: Action) {
     cid = String(++callNumber);
   } else if (closing) {
     cid = String(input.cid);
-    if (calls.get(cid)?.page !== page) {
-      refuse('-2', '本页面没有对应的监控通话');
+    const current = calls.get(cid);
+    if (current?.page !== page || leaving !== (current.preview === 'conference')) {
+      refuse('-2', '请在发起页面使用对应的释放操作');
       return;
     }
   }
@@ -132,7 +141,7 @@ function run(page: Page, action: Action) {
     user = login ? String(input.user || '8800001') : '';
     broadcast();
   }
-  if (opening) calls.set(cid, { page, target, container, timers: new Set() });
+  if (opening) calls.set(cid, { page, target, container, preview: action.preview, timers: new Set() });
   if (closing) forgetCall(cid);
   const call = calls.get(cid);
   for (const notification of entry.sample.notifications) {
@@ -147,9 +156,13 @@ function run(page: Page, action: Action) {
     );
   }
   if (opening && scenario === 'disconnect') {
+    // 点呼与入会的接通通知分别晚于发起约 6 秒和 2 秒。按本次样例里的接通时刻再延迟，
+    // 否则「接通后断流」会在振铃阶段取消全部通知，无法验证出图后的资源清理。
+    const connected = entry.sample.notifications.find((item) => item.cmd === 'videoNotify' && item.rsp === '3003');
+    const disconnectMs = (connected?.afterMs ?? 0) + 1200;
     later(
       page,
-      1200,
+      disconnectMs,
       () => {
         forgetCall(cid);
         send(page, {

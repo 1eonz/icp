@@ -33,8 +33,11 @@ export default function Connection({ runtime, state, services }: Props) {
   function submit(event: FormEvent) {
     event.preventDefault();
     if (state.status === 'loaded') {
+      // 切换到插件后不携带先前选择的免插件偏好。保留缺省字段的省略语义，数值 0 不能被当成空值。
+      const { decodeType, ...base } = env;
       runtime.connect?.({
-        ...env,
+        ...base,
+        ...(env.mode === 'explore_more' && decodeType !== undefined ? { decodeType } : {}),
         serverAddress: env.serverAddress.trim(),
         serverDomain: env.serverDomain.trim() || env.serverAddress.trim(),
       });
@@ -47,7 +50,7 @@ export default function Connection({ runtime, state, services }: Props) {
   if (state.status === 'failed')
     return (
       <div className={styles.connect}>
-        初始化或登录未完成，请核对地址、账号和权限。<Button onClick={() => location.reload()}>重新进入</Button>
+        初始化失败或会话已结束，请核对网络、账号和权限。<Button onClick={() => location.reload()}>重新进入</Button>
       </div>
     );
   if (state.status === 'starting') return <div className={styles.connect}>正在准备原运行时…</div>;
@@ -124,6 +127,12 @@ export default function Connection({ runtime, state, services }: Props) {
       ) : (
         <>
           <b>{ump ? 'UMP 登录将启动原组件' : 'SDK 已就绪'}</b>
+          {/* 原 Worker 的 serverLogger 独立于工作台日志。界面能提示风险，不能替调用方改变其通信逻辑。 */}
+          {state.mode === 'explore_more' && (
+            <p className={styles.loginWarning} role="note">
+              原免插件脚本会尝试将包含账号和口令的登录参数发送到内置日志地址。请先核对日志去向，仅使用获准的测试账号。
+            </p>
+          )}
           <Input
             required
             aria-label="登录账号"

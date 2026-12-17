@@ -4,6 +4,11 @@
  * 计数截止页面取得消息：Worker 与浏览器内部尚未送到页面的队列不在统计范围。
  */
 export interface FrameCounters {
+  /** 按模拟器串行建链顺序保存数字，解码线程重建时另算一路，压测会标记路数异常。 */
+  streams: StreamCounters[];
+  assemblers: number;
+  wasmRequests: number;
+  firstNal: number[];
   frameReceived: number;
   frameClosed: number;
   frameDrawn: number;
@@ -11,6 +16,7 @@ export interface FrameCounters {
   framePeak: number;
   yuvReceived: number;
   yuvAck: number;
+  invalidI420: number;
   decoderWorkers: number;
   closeAfterStop: number;
   queuedPeak: number;
@@ -19,10 +25,20 @@ export interface FrameCounters {
   objectUrls: number;
   revokedUrls: number;
 }
+export interface StreamCounters {
+  received: number;
+  drawn: number;
+  firstDrawMs: number | null;
+  lastDrawMs: number | null;
+  longestGapMs: number;
+  stalls: number;
+  width: number;
+  height: number;
+}
 export type ProbeWindow = Window & { icpMediaProbe: FrameCounters };
 
 /**
- * 在测试页加载前安装。默认只观察。实验开关仅用于单流单消费者，按原消息的 seq 回传 131；
+ * 在测试页加载前安装。默认只观察。实验开关仅用于每路单消费者，按原消息的 seq 向本路线程回传 131；
  * 对照两组可施加相同的页面消费延迟，不修改 RTP、压缩帧、解码器配置或服务端消息。
  */
 export function installFrameProbe(options: {
@@ -30,8 +46,15 @@ export function installFrameProbe(options: {
   delayMs: number;
   capacity?: number;
   revokeOnStop?: boolean;
+  checkI420?: boolean;
+  perStream?: boolean;
+  stopAtFrame?: number;
 }) {
   const counters: FrameCounters = {
+    streams: [],
+    assemblers: 0,
+    wasmRequests: 0,
+    firstNal: [],
     frameReceived: 0,
     frameClosed: 0,
     frameDrawn: 0,
@@ -39,6 +62,7 @@ export function installFrameProbe(options: {
     framePeak: 0,
     yuvReceived: 0,
     yuvAck: 0,
+    invalidI420: 0,
     decoderWorkers: 0,
     closeAfterStop: 0,
     queuedPeak: 0,
@@ -48,7 +72,7 @@ export function installFrameProbe(options: {
     revokedUrls: 0,
   };
   (window as unknown as ProbeWindow).icpMediaProbe = counters;
-  const owners = new WeakMap<VideoFrame, { worker: Worker; seq: number }>();
+  const owners = new WeakMap<VideoFrame, { worker: Worker; seq: number; stream: StreamCounters }>();
   const closed = new WeakSet<Worker>();
   const blobWorkers = new WeakMap<Worker, string>();
   const painted = new WeakSet<VideoFrame>();
@@ -74,9 +98,20 @@ export function installFrameProbe(options: {
     apply(original, target, args) {
       const result = Reflect.apply(original, target, args);
       const frame = args[0];
-      if (owners.has(frame) && !painted.has(frame)) {
+      const owner = owners.get(frame);
+      if (owner && !painted.has(frame)) {
         painted.add(frame);
         counters.frameDrawn++;
+        if (!options.perStream) return result;
+        // drawImage 成功才记首绘。500 ms 是本地观察阈值，含页面调度停顿，并不等于网络丢包。
+        const { stream } = owner;
+        const now = performance.now();
+        stream.firstDrawMs ??= now;
+        const gap = now - (stream.lastDrawMs ?? now);
+        if (gap >= 500) stream.stalls++;
+        stream.longestGapMs = Math.max(stream.longestGapMs, gap);
+        stream.lastDrawMs = now;
+        stream.drawn++;
       }
       return result;
     },
@@ -108,6 +143,17 @@ export function installFrameProbe(options: {
       if (options.revokeOnStop && String(url).startsWith('blob:')) blobWorkers.set(this, String(url));
       if (!String(url).includes('video.play.worker.js')) return;
       counters.decoderWorkers++;
+      const stream: StreamCounters = {
+        received: 0,
+        drawn: 0,
+        firstDrawMs: null,
+        lastDrawMs: null,
+        longestGapMs: 0,
+        stalls: 0,
+        width: 0,
+        height: 0,
+      };
+      if (options.perStream) counters.streams.push(stream);
       // 每一路各自持有正在等待的帧。普通测量不添加任何额外等待。
       const delayed = new Map<number, VideoFrame>();
       this.postMessage = new Proxy(this.postMessage, {
@@ -120,11 +166,40 @@ export function installFrameProbe(options: {
       });
       this.addEventListener('message', (event) => {
         const packet = event.data;
-        if (packet?.type === 112) counters.yuvReceived++;
+        if (packet?.icpLadder === 'assembler') counters.assemblers++;
+        // 当前分档若未预留 WASM 空间，降级请求和任何实例化尝试都必须触发停止。
+        if (packet?.icpLadder === 'requiresWasm' || packet?.type === 128) counters.wasmRequests++;
+        if (packet?.icpLadder === 'firstNal') counters.firstNal.push(packet.nalType);
+        if (packet?.type === 112) {
+          counters.yuvReceived++;
+          // 仅在固定 1080p WASM 实验检查接收端可见长度，排除把发送端已失效的缓冲区误当成完整画面。
+          if (
+            options.checkI420 &&
+            (packet.width !== 1920 ||
+              packet.height !== 1080 ||
+              packet.size !== (1920 * 1080 * 3) / 2 ||
+              !(packet.data instanceof Uint8Array) ||
+              packet.data.byteLength !== packet.size)
+          )
+            counters.invalidI420++;
+        }
         if (packet?.type !== 115 || !packet.frameDecData) return;
         const frame: VideoFrame = packet.frameDecData;
-        owners.set(frame, { worker: this, seq: packet.seq });
+        owners.set(frame, { worker: this, seq: packet.seq, stream });
+        if (options.perStream) {
+          stream.received++;
+          stream.width = frame.displayWidth;
+          stream.height = frame.displayHeight;
+        }
         counters.frameReceived++;
+        // 先让原 onmessage 把帧存入 bitmap，再在下一次定时绘制前同步按停止。
+        // 显式转发同一个事件并阻止再次派发，避免各浏览器对微任务检查点处理不同。
+        if (counters.frameReceived === options.stopAtFrame && this.onmessage) {
+          event.stopImmediatePropagation();
+          this.onmessage.call(this, event);
+          document.querySelector<HTMLButtonElement>('#btnStop')!.click();
+          return;
+        }
         const openCount = counters.frameReceived - counters.frameClosed;
         counters.framePeak = Math.max(counters.framePeak, openCount);
         counters.samplePeak = Math.max(counters.samplePeak, openCount);

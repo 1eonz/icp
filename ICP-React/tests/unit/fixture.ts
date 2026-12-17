@@ -52,13 +52,16 @@ export function harness(source: Source = 'mock') {
     emit({ kind: 'trace', method: entry.domain + '.' + entry.method, phase: 'callback', id, data });
   }
   function notify(index: number, name: string, cid = '42', callee = '8801001') {
+    // 原版可有不对应任何页面请求的持续事件。离线演练按操作号关联，不给电话或会议补监控类型。
+    const request = requests[index];
+    const method = request ? request.entry.domain + '.' + request.entry.method : 'video.monitorVideo';
     emit({
       kind: 'trace',
-      method: 'video.monitorVideo',
+      method,
       phase: 'event',
       id: source === 'mock' ? requests[index]!.id : 'event',
       eventName: name,
-      data: { value: { cid, callee, calltype: 'monitor' } },
+      data: { value: { cid, callee, ...(method === 'video.monitorVideo' ? { calltype: 'monitor' } : {}) } },
     });
   }
   return {

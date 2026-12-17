@@ -32,6 +32,8 @@ export interface RuntimeState {
 
 /** 每次调用都有自己的关联号。cid 在信令到达后才出现，不能在发起请求时假定已经接通。 */
 export interface Action {
+  /** 只在离线快捷操作中启用校准画面，通用目录仍按资料回放，真实调用不携带此字段。 */
+  preview?: 'video' | 'conference';
   id: string;
   entry: ApiEntry;
   input: Fields;

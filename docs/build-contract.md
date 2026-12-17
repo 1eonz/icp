@@ -1,14 +1,14 @@
 # ICP 构建与交付规范
 
-2026-12-16 · 配套[工程架构决策](architecture.md) · 下列命令、清单与输出目录为规划，尚未创建
+2026-12-16 · 配套[工程架构决策](architecture.md)和[验证记录](validation.md)
 
-**默认构建只生成独立 React Demo。** 原 SDK、原 Demo 和业务接入文件按入口整套保留。源码恢复、样本复用、重新编译与正式交付分别记录结果。下文路径以 `eSDK_JS/` 为根。
+**默认构建只生成独立 React Demo。** 下文 npm 命令、资源输入和输出路径均以 [ICP-React/](../ICP-React/) 为根。旧源码路径相对同级的只读目录 [eSDK_JS/](../eSDK_JS/)。原 SDK、原 Demo 和业务接入文件按入口整套保留。源码恢复、样本复用、重新编译与正式交付分别记录结果。
 
 ## 一、先分清构建输入
 
 本次可核对的基线为 `ICP-D` 分支备份，记录的提交为 `3196ed7d3a7c9513cdca04694dcd906c58c39f7e`。还原树包含 1,392 个文件和 123 个空目录。备份未包含 `JS_DEV/JS_DEV.zip` 和 Git 历史，无法据此证明线上归档的目录层级、文件内容或压缩参数。
 
-| 清单标识（拟定） | 现有样本入口 | 当前判断 | 用法 |
+| 入口名称 | 现有样本入口 | 当前判断 | 用法 |
 | --- | --- | --- | --- |
 | `sdk-multi` | [JS_DEV/Multi-Window/html/](../eSDK_JS/JS_DEV/Multi-Window/html/index.html) | 页端 SDK `026.100.090`，含独立的 `ump/` 子目录 | 新多窗口 Demo 首选对照组，子目录按另一清单管理 |
 | `ump-standalone` | [JS_DEV/ump/](../eSDK_JS/JS_DEV/ump/index.html) | 页端 SDK `026.100.090`，和多窗口页存在内容差异 | 新 UMP Demo 首选对照组 |
@@ -35,7 +35,7 @@
 
 **来源管理**采用每个入口一份清单，至少记录来源标识、实际入口、原相对路径、输出路径、文件大小、完整 SHA-256、脚本类型、加载先后、适用模式与是否交付。区分“原包完整清单”和“新 Demo 所需运行文件子集”。摘要从确认过的输入生成并独立保管，校验时禁止拿待测输出更新期望值。
 
-[现有 .gitignore](../eSDK_JS/.gitignore) 忽略了多份运行副本。实施时为这些文件准备带完整摘要的受控离线输入，登记可重取的版本和位置。干净检出时缺哪套就明确报告哪套。禁止静默换用 `NoPlugin/install` 或其他入口的同名文件。
+[运行时锁](../ICP-React/build/runtime-lock.json) 按 `sdk`、`ump`、`nested`、`single`、`mock` 分组记录文件大小和完整 SHA-256。前四组共 100 项对应旧工程入口，另有 10 项脱敏样例。[装配规则](../ICP-React/build/runtime.ts) 选出 81 项原运行材料进入 `vendor/`，其中 60 项用于新站点，21 项内嵌 UMP 文件只留作版本对照。旧 HTML、业务配置及模板等其余 19 项只读核对。脚本顺序由 [loader.ts](../ICP-React/src/runtime/sdk/loader.ts) 管理。禁止静默换用 `NoPlugin/install` 或其他入口的同名文件。
 
 ## 二、输出目录和不可变规则
 
@@ -45,15 +45,17 @@ dist/
 │  ├─ index.html                      入口选择
 │  ├─ ui/                             仅新页面的 JS、CSS 等，可使用内容 hash
 │  ├─ assets/audio/                   新调试站点的提示音，保持原相对层级
+│  ├─ mock/data/                      离线样例和接口目录，只提供脱敏 JSON
 │  ├─ sdk/multi/
 │  │  ├─ index.html                   React 多窗口调试页
+│  │  ├─ mock-monitor.html            旧样本自带的本地媒体对照入口
 │  │  └─ js/                          sdk-multi 运行子集，原名原内容
 │  └─ ump/standalone/
 │     ├─ index.html                   React UMP 调试页
 │     ├─ css/                         对应 UMP 样式
 │     └─ js/                          ump-standalone 运行子集，原名原内容
-├─ legacy/                            隔离装配区，按确认的真实包根目录复原
-├─ experiments/                       获准后的独立媒体实验，禁止混入交付
+├─ legacy/                            仅在独立清单和原包核验成功后暂存
+├─ experiments/                       预留，当前实验由测试进程注入，不创建发布文件
 └─ reports/                           文件差异、测试、版本与性能记录
 ```
 
@@ -77,7 +79,7 @@ dist/
 | `js/worker/multi_thread_wasm/{sdk.js,sdk.wasm}` | 原样保留已有多线程资源与随附说明。是否启用按原逻辑或独立实验确定，不能自动替换单线程路径 |
 | `../../assets/audio/` | [赋给 audioElement.src 的路径](../eSDK_JS/JS_DEV/Multi-Window/html/js/huaweiSDK/ICPSDK_ALL.js#L6466)按文档基准 URL 解析。验证 `cn/`、`en/`、`In.wav`、`ringback.wav` 与 `note.wav` |
 
-新站点特意将两个页面放在根目录下两级。例如 `/icp-demo/sdk/multi/index.html` 访问 `./js/huaweiSDK/worker.js` 时应落到 `/icp-demo/sdk/multi/js/huaweiSDK/worker.js`，访问 `../../assets/audio/In.wav` 应落到 `/icp-demo/assets/audio/In.wav`。页内用 hash 或标签切换，不设置改变解析基准的 `<base>`。现有独立 UMP 样本中未见同级音频目录，新站点拟用多窗口提示音作为额外站点资源，需先核对 UMP 语言、路径和播放效果，不能回写旧包。
+新站点特意将两个页面放在根目录下两级。例如 `/icp-demo/sdk/multi/index.html` 访问 `./js/huaweiSDK/worker.js` 时应落到 `/icp-demo/sdk/multi/js/huaweiSDK/worker.js`，访问 `../../assets/audio/In.wav` 应落到 `/icp-demo/assets/audio/In.wav`。页内用标签切换，不设置改变解析基准的 `<base>`。现有独立 UMP 样本中未见同级音频目录，新站点用多窗口提示音作为额外站点资源，已校验相对路径，仍需核对 UMP 语言和实际播放效果，不能回写旧包。
 
 ### 分入口装配
 
@@ -89,18 +91,39 @@ dist/
 
 ## 四、命令与构建流程
 
-下表是实施阶段要提供的命令契约。当前仓库还没有这些根命令。日常开发、测试和构建默认不接入实际服务器或 MSP，不下载发布配置，不上传产物。
+下表对应 [package.json](../ICP-React/package.json)。日常开发、测试和构建默认不接入业务服务器或 MSP，不下载发布配置，不上传产物。真机页由调试者主动操作，原 Worker 的 `serverLogger` 会尝试把包含登录参数的内容发往内置日志服务，使用前应核实环境和日志去向。新工作台的脱敏范围仅限自身记录。
 
-| 拟定命令 | 范围 | 验收结果 |
+| 命令 | 范围 | 验收结果 |
 | --- | --- | --- |
 | `npm run dev` | 启动 Vite 多页 Demo，默认模拟调试，真实环境单独选择 | 不修改旧目录。新页面重载后可重新进入 |
 | `npm run check` | 新代码类型、ESLint、格式检查及 Vitest | 失败返回非零状态，不自动改文件 |
-| `npm run verify:runtime` | 逐入口核对原样本清单、路径、字节与类型 | 列明可用、缺失、差异和未核验项。所选入口材料不齐时失败 |
+| `npm run verify:runtime` | 逐入口核对 81 个原运行文件和 10 份脱敏数据 | 文件缺失、字节或摘要不同即失败 |
+| `npm run verify:original` | 只读还原索引和同级 `eSDK_JS/`，另复核 100 项样本 | 检出缺失、多出、改动及空目录变化，须具有本机的完整备份 |
+| `npm run prepare:runtime` | 从同级还原目录按清单补充缺失的配套运行文件 | 先比较原件，遇到已存在且内容不同的副本时报错保留 |
 | `npm run build` | 默认等同 `npm run build:demo`，只构建已选的新页面，复制对应原运行文件并复核 | 生成 `dist/demo-react/`，不产生旧包 |
-| `npm run test:e2e` | 对静态构建结果做路径、页面、模拟事件和多标签测试 | 生成独立测试报告。真实设备和 MSP 另列结果 |
+| `npm run verify:demo` | 对照 `dist/reports/demo-files.json` 整站复核，再独立比对锁定资源 | UI 文件增删或字节改变也会失败。回执用于复核本次构建，不用于证明线上来源 |
+| `npm run preview` | 本地只读预览，默认 `127.0.0.1:4173` | 设置 `ICP_BASE=/icp-demo/` 可复核子路径部署 |
+| `npm run test:dev`、`npm run test:e2e` | 分别测试 Vite 根路径和静态站点子路径、模拟事件和多标签 | 浏览器断言通过，失败截图和轨迹在 `dist/reports/playwright/`。真实设备和 MSP 另列结果 |
 | `npm run stage:legacy` | 仅根据已确认的交付清单，在隔离目录还原原包结构 | 缺正式样本或来源不全时明确失败，禁止以调试样本代替 |
-| `npm run verify:legacy` | 与已确认的独立基线比较文件清单、摘要、加载关系和契约用例 | 输出逐项差异，未经允许的差异阻止进入交付 |
+| `npm run verify:legacy` | 与独立基线比较目录、名称、类型和完整摘要 | 首处差异以非零状态退出，加载关系及契约另做接入回归 |
 | `npm run test:media` | 运行固定输入的模拟监控对照，记录环境、路数和采样时长 | 按入口、版本和实验条件分别输出统计，缺少实测项保留为空 |
+| `npm run test:calls` | 原版与临时实验对照首帧前挂断、待绘帧释放、反复开停和同号复用 | `pending-*.json`、`calls-*.json` 区分首次本地释放与测试兜底。实验在页面实例和指定脚本响应内生效 |
+| `npm run test:ladder` | 按 1、2、4、9、16、24、36 路逐档测合成视频。默认上限 9 | `ladder-*.json` 分浏览器、尺寸、路径与时钟保存。启动预算不足的档标为 blocked，已启动但异常的档标为 failed。临时响应须先匹配运行锁和注入位置，不进入构建清单 |
+| `npm run test:compare` | 分开比较双路禁绘和单路 WASM 独占像素副本转移 | 实验只存在于临时测试文档与专用 Worker，分别生成 `render.json`、`transfer.json` |
+| `npm run test:flow`、`npm run test:cycles`、`npm run test:stability` | 慢消费、重复启停、连续播放和回落 | 实验与日常检查分开，JSON 报告仅保存在本机 |
+| `npm run test:all` | 顺序运行检查、构建、整站校验、打包浏览器用例、媒体冒烟 | 不运行真机联调、长时间实验或旧包暂存 |
+
+### 原件暂存的输入
+
+在独立位置准备已确认的原交付目录和清单。清单是 UTF-8 JSON，`kind` 固定为 `icp-legacy-v1`，`baseline` 是实际版本标识，`files` 数组列出每一个目录和文件。每行 `name` 相对包根，使用 `/` 分隔且保留大小写。目录的 `sha256` 填 `null`，文件填 64 位小写十六进制完整摘要。原 ZIP 需要整包保留时，将 ZIP 作为唯一文件登记，不做解压再压缩。
+
+```powershell
+# 两个变量均需指向实际核验过的文件或目录，根目录本身不写入清单。
+npm run stage:legacy -- --source "$env:ICP_LEGACY_SOURCE" --manifest "$env:ICP_LEGACY_MANIFEST"
+npm run verify:legacy -- --manifest "$env:ICP_LEGACY_MANIFEST"
+```
+
+命令只检查字节和目录一致性，无法判定清单由谁核准。既有 `dist/legacy/` 只重验，不覆盖。当前测试使用合成文件，未生成真实旧包。
 
 首期复用现成运行文件。以后需要从源码重建时，分别提供 SDK 页端、共享线程、UMP、播放器与 WASM 的独立构建目标。每个目标明确输入及顺序、工具链版本、编译参数、产物路径和验证样例，单独输出后再装配。单窗口 `ICPSDK.js` 的组合与多窗口 `JSSDK_interface`、`ICPSDK_Worker.js` 和 `ICPSDK_UMP.js` 的组合分开验证。不得用通配符将临时产物再次拼入源码。
 

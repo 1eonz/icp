@@ -26,7 +26,7 @@ export function stringifyForDisplay(data: unknown, real = false) {
     if (typeof value === 'string') {
       if (
         real &&
-        !/^(rsp|status|mode|calltype|eventName|eventType|fmt|camera|mute|confirm|videooffer|cmd|method|phase|count|summary|loginStatus)$/.test(
+        !/^(rsp|status|mode|moduleType|calltype|eventName|eventType|fmt|camera|mute|confirm|videooffer|cmd|method|phase|count|summary|loginStatus)$/.test(
           key,
         )
       )

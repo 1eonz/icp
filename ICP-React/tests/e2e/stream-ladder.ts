@@ -1,0 +1,369 @@
+/**
+ * 独立分档压测。依次复用同一页的合成源，各档都重新建链并等待停流，禁止跳过低档。
+ * 只在当前 Playwright 响应中配置 720p 测试源。SDK、播放器、Worker 和 WASM 来自同一锁。
+ */
+import type { Page } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
+import { setTimeout as wait } from 'node:timers/promises';
+import { installFrameProbe, type ProbeWindow } from './frame-probe';
+import { beginDecodeSample, traceCodec, traceWorker, withFrameWindow, withShortQueue } from './decode-probe';
+import {
+  fixtureScript,
+  substitute,
+  withFeedClock,
+  withFrameOwner,
+  withImmediateDraw,
+  withLightDemux,
+  withVideoOnly,
+} from './media-fixture';
+import { watchMemory, memoryBlock } from './ladder-memory';
+import { sampleProcesses } from './process-memory';
+
+const levels = [1, 2, 4, 9, 16, 24, 36];
+// 使用独立参数和文件后缀，避免计时对照覆盖旧数据，错误拼写也不能误跑原版。
+if (!['original', 'guard', 'light', 'video-only'].includes(process.env.ICP_LADDER_DEMUX || 'original'))
+  throw new Error('分档路径可选 original、guard、light、video-only');
+if (!['original', 'aligned'].includes(process.env.ICP_LADDER_CLOCK || 'original'))
+  throw new Error('喂流时钟可选 original、aligned');
+const aligned = process.env.ICP_LADDER_CLOCK === 'aligned';
+// 逐段计数与延长停流观察分别开启，报告后缀区分，原基线继续使用同样的脚本和三秒观察。
+if (!['0', '1'].includes(process.env.ICP_LADDER_TRACE || '0')) throw new Error('解码分段观察可选 0、1');
+const trace = process.env.ICP_LADDER_TRACE === '1';
+const coolSeconds = Number(process.env.ICP_LADDER_COOL_SECONDS || 3);
+if (![3, 30].includes(coolSeconds)) throw new Error('末档停流观察可选 3、30 秒');
+const videoOnly = process.env.ICP_LADDER_DEMUX === 'video-only';
+// 固定合成视频的独立队列实验。只允许与解码计数同时使用，不能把改变水位的结果混入原组。
+const shortQueue = process.env.ICP_LADDER_QUEUE === 'short';
+// 另一组只对已消费的 115 回原协议的 131，由 Worker 自己决定是否继续转移，保持解码队列原水位。
+const capacity = process.env.ICP_LADDER_QUEUE === 'window3' ? 3 : process.env.ICP_LADDER_QUEUE === 'window2' ? 2 : 0;
+const windowed = capacity > 0;
+const ackAfterClose = windowed || process.env.ICP_LADDER_QUEUE === 'ack';
+if (
+  !['original', 'short', 'ack', 'window2', 'window3'].includes(process.env.ICP_LADDER_QUEUE || 'original') ||
+  ((shortQueue || ackAfterClose) && !(trace && videoOnly))
+)
+  throw new Error('队列可选 original、short、ack、window2、window3，队列实验仅用于 video-only 且须开启分段观察');
+const light = videoOnly || process.env.ICP_LADDER_DEMUX === 'light';
+const guard = light || process.env.ICP_LADDER_DEMUX === 'guard';
+// 调度对照保持帧归还算法相同，禁止将两项变化一起算作调度收益。
+const immediate = process.env.ICP_LADDER_DRAW === 'immediate';
+if (!['timer', 'immediate'].includes(process.env.ICP_LADDER_DRAW || 'timer') || (immediate && !guard))
+  throw new Error('绘制可选 timer、immediate，同步绘制需要 guard、light 或 video-only 路径');
+const maximum = Number(process.env.ICP_LADDER_MAX || 9);
+const seconds = Number(process.env.ICP_LADDER_SECONDS || 10);
+if (!levels.includes(maximum) || !Number.isInteger(seconds) || seconds < 5 || seconds > 300)
+  throw new Error('分档上限可选 1/2/4/9/16/24/36，采样时长为 5 至 300 秒');
+
+type Host = ProbeWindow & { __tdiag?: { feed: { n: number } } };
+
+/** feedTick 一轮向所有路各送一张压缩帧，计数跨档累计；解码输出按实际交给页面的 115 计。 */
+function samplePage() {
+  const host = window as unknown as Host;
+  return {
+    now: performance.now(),
+    input: host.__tdiag?.feed.n ?? 0,
+    probe: host.icpMediaProbe,
+    failed: document.getElementById('log')?.textContent?.includes('启动失败'),
+    running: !document.querySelector<HTMLButtonElement>('#btnStop')!.disabled,
+  };
+}
+type Sample = ReturnType<typeof samplePage>;
+
+/** 稳定期按两次同源时钟的差计算。首绘时间从发起该档开始，首档另含一次测试源编码。 */
+export function ladderRates(start: Sample, from: Sample, to: Sample) {
+  const elapsedMs = to.now - from.now;
+  const fps = (count: number) => Number(((count * 1000) / elapsedMs).toFixed(2));
+  const streams = to.probe.streams.slice(start.probe.streams.length).map((stream, index) => {
+    const previous = from.probe.streams[start.probe.streams.length + index]!;
+    return {
+      firstMs: Math.round(stream.firstDrawMs! - start.now),
+      receiveFps: fps(stream.received - previous.received),
+      drawFps: fps(stream.drawn - previous.drawn),
+      longestGapMs: Math.round(Math.max(stream.longestGapMs, to.now - stream.lastDrawMs!)),
+      stalls: stream.stalls,
+      width: stream.width,
+      height: stream.height,
+    };
+  });
+  return {
+    elapsedMs,
+    inputFps: fps(to.input - from.input),
+    streams,
+    slowest: Math.min(...streams.map((s) => s.drawFps)),
+  };
+}
+
+/** 保留 4 Mbps、25 fps、每个 GOP 50 帧和原包建链顺序。时基对照需显式开启，和分辨率共用一次响应。 */
+async function prepare(page: Page, baseURL: string, height: number) {
+  if (guard)
+    await fixtureScript(page, baseURL, 'js/huaweiSDK/ICPSDK_ALL.js', immediate ? withImmediateDraw : withFrameOwner);
+  if (light || trace) {
+    // 组帧和计数针对同一响应，只验证和读取一次，避免后注册的路由覆盖禁用 WASM 的保护。
+    await fixtureScript(page, baseURL, 'js/worker/video.play.worker.js', (source) => {
+      const worker = videoOnly ? withVideoOnly(source) : light ? withLightDemux(source) : source;
+      if (!trace) return worker;
+      if (capacity) return traceWorker(withFrameWindow(worker, capacity), true);
+      return traceWorker(shortQueue ? withShortQueue(worker) : worker);
+    });
+    if (trace) await fixtureScript(page, baseURL, 'js/worker/webcodecs.js', traceCodec);
+  }
+  await page.addInitScript(installFrameProbe, {
+    ackAfterClose,
+    delayMs: 0,
+    perStream: true,
+    revokeOnStop: true,
+  });
+  if (height === 720 || aligned) {
+    await fixtureScript(page, baseURL, 'js/mock-monitor.js', (original) => {
+      const source = aligned ? withFeedClock(original) : original;
+      if (height !== 720) return source;
+      const sized = substitute(source, 'var SRC_W = 1920, SRC_H = 1080;', 'var SRC_W = 1280, SRC_H = 720;');
+      return substitute(sized, "fmt: '4',", "fmt: '3',").replaceAll('1080P', '720P');
+    });
+  }
+  await page.goto('sdk/multi/mock-monitor.html');
+  await page.locator('#selMode').selectOption('webcodecs');
+  await page.locator('#selPkg').selectOption('pkg');
+  await page.locator('#selBitrate').selectOption('4000000');
+}
+
+/** 每个分辨率独立冷启动。阶段一旦未完成即保留报告，资源不足为保护性停止，崩溃或指标不符则测试失败。 */
+export async function runLadder(page: Page, baseURL: string, height: number, metadata: object) {
+  const browser = page.context().browser()!;
+  const engine = browser.browserType().name();
+  const variant = videoOnly ? '-video-only' : light ? '-light' : guard ? '-guard' : '';
+  const suffix =
+    variant +
+    (aligned ? '-aligned' : '') +
+    (immediate ? '-immediate' : '') +
+    (trace ? '-trace' : '') +
+    (shortQueue ? '-short' : '') +
+    (windowed ? '-window' + capacity : ackAfterClose ? '-ack' : '') +
+    (coolSeconds === 30 ? '-cool30' : '');
+  const file = 'dist/reports/ladder-' + engine + '-' + height + suffix + '.json';
+  const processSession = engine === 'chromium' ? await browser.newBrowserCDPSession() : null;
+  const processes = () => (processSession ? sampleProcesses(processSession) : null);
+  const monitor = watchMemory();
+  const rows: object[] = [];
+  const save = () =>
+    writeFileSync(
+      file,
+      JSON.stringify(
+        {
+          ...metadata,
+          source: 'H.264 ' + height + 'p25 4 Mbps 合成下行，无音频',
+          light,
+          guard,
+          aligned,
+          videoOnly,
+          immediate,
+          trace,
+          shortQueue,
+          ackAfterClose,
+          windowed,
+          capacity,
+          coolSeconds,
+          engine,
+          maximum,
+          seconds,
+          rows,
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+  try {
+    await monitor.ready();
+    await prepare(page, baseURL, height);
+    for (const count of levels) {
+      if (count > maximum) break;
+      const before = monitor.read();
+      const reason = memoryBlock(before, count, videoOnly);
+      const row = {
+        count,
+        before,
+        status: reason ? 'blocked' : 'opening',
+        reason,
+        minFreeMiB: before.availableMiB,
+        minCommitMiB: before.commitMiB,
+        samples: [] as object[],
+        rates: undefined as ReturnType<typeof ladderRates> | undefined,
+      };
+      rows.push(row);
+      save();
+      if (reason) {
+        console.log(height, count, reason, before);
+        if (!before.commitMiB || before.commitMiB < 0) throw new Error(reason);
+        break;
+      }
+      // 定时检查与页面执行互相独立。即使页面 evaluate、启动或停止一直挂起也停止本档。
+      let heartbeat = performance.now();
+      let alarm: ReturnType<typeof setInterval> | undefined;
+      const watchdog = new Promise<never>((_, reject) => {
+        alarm = setInterval(() => {
+          const memory = monitor.read();
+          row.minFreeMiB = Math.min(row.minFreeMiB, memory.availableMiB);
+          if (memory.commitMiB !== null) row.minCommitMiB = Math.min(row.minCommitMiB!, memory.commitMiB);
+          const danger = memoryBlock(memory);
+          if (danger || performance.now() - heartbeat > 8000) reject(new Error(danger || '页面超过 8 秒无响应'));
+        }, 350);
+      });
+
+      /** 报告只存计数，防止崩溃时丢失最后一次成功的心跳。 */
+      async function read(phase: string) {
+        const result = await page.evaluate(samplePage);
+        heartbeat = performance.now();
+        if (result.failed) throw new Error('模拟源或媒体建链启动失败');
+        const { probe, now, input } = result;
+        row.samples.push({
+          phase,
+          now,
+          input,
+          workers: page.workers().length,
+          ...monitor.read(),
+          received: probe.frameReceived,
+          closed: probe.frameClosed,
+          acknowledged: probe.frameAck,
+          closedAfterStop: probe.closeAfterStop,
+          drawn: probe.frameDrawn,
+          urls: probe.objectUrls,
+          revoked: probe.revokedUrls,
+          assemblers: probe.assemblers,
+          wasmRequests: probe.wasmRequests,
+          firstNal: probe.firstNal,
+        });
+        save();
+        if (videoOnly && probe.wasmRequests) throw new Error('纯视频实验请求 WASM，终止本档');
+        return result;
+      }
+
+      /** 一次只运行一档。启动和停流均有硬截止，防止无首帧、冻结和线程未退出被平均值掩盖。 */
+      async function measure() {
+        await page.locator('#selStreams').evaluate((element: HTMLSelectElement, count) => {
+          if (![...element.options].some((option) => option.value === String(count)))
+            element.add(new Option(String(count)));
+          element.value = String(count);
+        }, count);
+        Object.assign(row, { startProcesses: await processes() });
+        const start = await read('start');
+        const offset = start.probe.streams.length;
+        await page.locator('#btnStart').click();
+        let from = start;
+        let warmed = false;
+        while (!warmed) {
+          await wait(500);
+          from = await read('warmup');
+          if (from.now - start.now > 60000) throw new Error('60 秒仍未全部出图');
+          if (
+            from.running &&
+            from.input - start.input > 200 &&
+            !from.probe.streams.slice(offset).some((stream) => stream.drawn)
+          )
+            throw new Error('已送入超过 4 组 GOP，仍然没有首绘');
+          const streams = from.probe.streams.slice(offset);
+          if (from.probe.yuvReceived || streams.length > count) throw new Error('出现 YUV 或线程重建，无法按原路计量');
+          warmed = from.running && streams.length === count && streams.every((stream) => stream.drawn > 0);
+        }
+        if (light && from.probe.assemblers - start.probe.assemblers !== count)
+          throw new Error('没有逐路进入实验组帧器，不能将原 WASM 结果计入实验');
+        row.status = 'playing';
+        // 线程与页面的读取时刻会有轻微偏差。分别记录时长，用各自时钟算速率。
+        const readDecoders = trace ? await beginDecodeSample(page, count) : undefined;
+        let to = from;
+        while (to.now - from.now < seconds * 1000) {
+          await wait(1000);
+          to = await read('playing');
+          const streams = to.probe.streams.slice(offset);
+          if (to.probe.yuvReceived || streams.length !== count || page.workers().length !== count * 2)
+            throw new Error('解码模式或线程数量改变');
+          if (streams.some((s) => !s.lastDrawMs || to.now - s.lastDrawMs > 3000))
+            throw new Error('某路连续 3 秒没有绘制');
+          if (streams.some((s) => s.height !== height || s.width !== (height * 16) / 9))
+            throw new Error('实际解码尺寸不符');
+        }
+        row.rates = ladderRates(start, from, to);
+        let deliveryFailed = false;
+        if (readDecoders) {
+          const decoders = await readDecoders();
+          Object.assign(row, { decoders });
+          if (decoders.some((d) => !d.markers || !d.assembled || !d.submitted || !d.output || !d.transferred))
+            throw new Error('稳定播放期间缺少解码阶段计数');
+          // 窗口超时按失败记录，仍须走正常停流路径。否则销毁页面后无法复核资源是否显式归还。
+          deliveryFailed =
+            windowed &&
+            decoders.some(({ delivery }) => !delivery?.acknowledged || delivery.peak > capacity || delivery.expired);
+          if (deliveryFailed) row.reason = '发送窗口未完成确认、超出上限或发生超时放行';
+        }
+        if (!deliveryFailed) Object.assign(row, { playingProcesses: await processes() });
+        row.status = 'stopping';
+        save();
+        await page.locator('#btnStop').click();
+        const stalled = row.rates.slowest < 5 || row.rates.streams.some((s) => s.longestGapMs >= 2000);
+        const observeCool = coolSeconds === 30 && (count === maximum || stalled);
+        const stopMs = observeCool ? await page.evaluate(() => performance.now()) : 0;
+        await wait(500);
+        const stopped = await read('stopped');
+        await wait(2500);
+        /** 先核对原三秒门限，延长观察不能把较早的残留覆盖成成功。 */
+        async function checkIdle(phase: string) {
+          const idle = await read(phase);
+          const probe = idle.probe;
+          // 按本档计算。已经终止的线程不能再收到确认，迟到的关闭从应答数中单独扣除。
+          const replies = probe.frameAck - start.probe.frameAck;
+          const eligible =
+            probe.frameClosed - start.probe.frameClosed - (probe.closeAfterStop - start.probe.closeAfterStop);
+          if (ackAfterClose ? replies !== eligible || !replies : replies !== 0)
+            throw new Error('115 帧关闭与 131 确认次数不符');
+          if (
+            page.workers().length ||
+            probe.frameReceived !== probe.frameClosed ||
+            probe.objectUrls !== probe.revokedUrls ||
+            probe.frameDrawn !== stopped.probe.frameDrawn
+          )
+            throw new Error('停流仍有线程、在途帧、壳 URL 或继续绘制');
+          return idle.now;
+        }
+        const idleMs = await checkIdle('idle');
+        const idleProcesses = await processes();
+        Object.assign(row, { idleProcesses });
+        if (deliveryFailed) throw new Error(row.reason);
+        if (row.rates.slowest <= 0 || row.rates.inputFps <= 0) throw new Error('稳定期无输入或无绘制');
+        // 仅用于避免在已经明显无法连续播放时加压，不代表业务帧率验收标准。
+        if (stalled) row.reason = '本档最慢一路低于 5 fps 或出现至少 2 秒绘制间隔，停止升档';
+        if (observeCool) {
+          // 只延长路数到顶或遇到卡顿保护的档位。保持页面心跳与系统内存保护，进程快照保留原三秒结果。
+          const cooldown = [{ elapsedMs: idleMs - stopMs, processes: idleProcesses }];
+          Object.assign(row, { cooldown });
+          let now = idleMs;
+          for (const target of [10, 20, 30]) {
+            while (now - stopMs < target * 1000) {
+              await wait(1000);
+              now = await checkIdle('cooldown');
+            }
+            cooldown.push({ elapsedMs: now - stopMs, processes: await processes() });
+            save();
+          }
+        }
+        row.status = 'complete';
+        console.log(height, count, row.rates.inputFps, row.rates.slowest, row.minFreeMiB, row.minCommitMiB, row.reason);
+      }
+      try {
+        await Promise.race([measure(), watchdog]);
+      } catch (error) {
+        row.status = 'failed';
+        row.reason = String(error).slice(0, 240);
+        save();
+        // 放弃本档时销毁测试文档，不等待已失去响应的页面自行点击停止。
+        await page.close().catch(() => undefined);
+        throw error;
+      } finally {
+        clearInterval(alarm);
+        save();
+      }
+      if (row.reason) break;
+    }
+  } finally {
+    monitor.dispose();
+    await processSession?.detach();
+  }
+}

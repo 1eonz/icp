@@ -31,6 +31,10 @@ function readCounters() {
 
 /** 只观察当前文档主线程的 V8 指标。没有采集显存、媒体进程、独立 Worker 堆或整机占用。 */
 async function memory(page: Page) {
+  // Firefox 使用 Gecko，不能通过 Chromium DevTools Protocol 读取 V8 堆。保留线程实数，内存标记未知。
+  if (page.context().browser()?.browserType().name() !== 'chromium') {
+    return { jsHeapBytes: null, backingBytes: null, workers: page.workers().length };
+  }
   const session = await page.context().newCDPSession(page);
   try {
     const { usedSize, backingStorageSize } = await session.send('Runtime.getHeapUsage');
@@ -48,7 +52,7 @@ const plans = [
 ] as const;
 
 for (const { chain, mode, count } of plans) {
-  const label = [chain, mode, count].join('-');
+  const label = (process.env.ICP_BROWSER === 'firefox' ? 'firefox-' : '') + [chain, mode, count].join('-');
   test('@media 原媒体链 ' + label + ' 首帧、连续输出与停流', async ({ page, context, baseURL, browser }) => {
     test.setTimeout(100000 + seconds * 1500);
     const issues: string[] = [];

@@ -1,6 +1,6 @@
 /** 查询结果与接口目录共用侧栏，筛选只改变列表，不干扰通话与消息订阅。 */
-import { useMemo, useState } from 'react';
-import { Button, Input, Select } from 'antd';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Button, Input, Select, type InputRef } from 'antd';
 import { SearchOutlined, VideoCameraOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons';
 import type { ApiEntry } from '@/contracts/mock';
 import { filterCatalog, findDuplicates } from '@/runtime/mock/catalog';
@@ -34,6 +34,19 @@ export default function Directory({ state, catalog, selected, onSelect, onTarget
   const [api, setApi] = useState(false);
   const [search, setSearch] = useState('');
   const [domain, setDomain] = useState('');
+  const searchRef = useRef<InputRef>(null);
+  // 使用带修饰键的组合，避免输入中文、编辑 JSON 或操作原 UMP 组件时被单字符快捷键抢焦点。
+  useEffect(() => {
+    if (state.source !== 'mock') return;
+    const focusSearch = (event: KeyboardEvent) => {
+      if (event.isComposing || event.defaultPrevented || event.altKey || event.shiftKey) return;
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return;
+      event.preventDefault();
+      searchRef.current?.focus({ cursor: 'all' });
+    };
+    document.addEventListener('keydown', focusSearch);
+    return () => document.removeEventListener('keydown', focusSearch);
+  }, [state.source]);
   const rows = useMemo(() => {
     const matches = filterCatalog(catalog, search);
     return domain ? matches.filter((row) => row.domain === domain) : matches;
@@ -64,7 +77,10 @@ export default function Directory({ state, catalog, selected, onSelect, onTarget
       </div>
       <div className={styles.search}>
         <Input
+          ref={searchRef}
           aria-label="目录搜索"
+          aria-keyshortcuts={state.source === 'mock' ? 'Control+k Meta+k' : undefined}
+          suffix={state.source === 'mock' ? <kbd>Ctrl K</kbd> : undefined}
           prefix={<SearchOutlined />}
           placeholder={api ? '方法名、用途' : '名称、号码'}
           allowClear

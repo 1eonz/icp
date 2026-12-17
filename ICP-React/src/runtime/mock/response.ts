@@ -97,8 +97,9 @@ export function notice(action: Action, n: Action['entry']['sample']['notificatio
   };
   const eventName = n.cmd === 'videoNotify' ? events[n.rsp] : undefined;
   const value = fields(expand(n.value, values));
-  if (values.cid) {
+  if (values.cid && n.cmd === 'videoNotify') {
     value.cid = values.cid;
+    if (action.preview === 'video') value.callee = values.input.to;
     if (action.entry.method === 'monitorVideo') {
       value.calltype = 'monitor';
       value.callee = values.input.to;

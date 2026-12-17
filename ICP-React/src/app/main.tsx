@@ -47,9 +47,9 @@ application.render(
       button={{ autoInsertSpace: false }}
       theme={{
         token: {
-          colorPrimary: '#0b7166',
-          borderRadius: 6,
-          colorText: '#173342',
+          colorPrimary: '#2459d3',
+          borderRadius: 5,
+          colorText: '#18283c',
           fontFamily: '"Segoe UI", "Microsoft YaHei", sans-serif',
           controlHeight: 34,
         },

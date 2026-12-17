@@ -1,3 +1,57 @@
 # 浏览器本地视频实验
 
-模拟画面仅用于验证首帧、队列与资源回收，真实媒体由 SDK 管理。
+先分清两种输入。工作台的离线窗口使用 [startPreview](preview.ts) 生成校准图，适合学习首绘、排队与释放。原版播放器性能在 `sdk/multi/mock-monitor.html` 里测，它使用另一套 H.264 视频源、原版 RTP 处理和解码 Worker。真实联调保留 SDK 的容器和播放逻辑，三者互不替换。
+
+## 从一张校准图读代码
+
+1. `calibration` 只建立一次静态网格。`feed` 在主线程为每路添加移动标记和单调时钟。测试图固定为 640 × 360，目标 15 fps。监控表单里的分辨率属于 SDK 请求参数，不改变这张图。
+2. 用 `VideoFrame` 包装画布，时间戳是自本路启动以来的微秒数。输入交给 `VideoEncoder.encode` 后在 `finally` 关闭本地引用。浏览器内部的编码任务继续运行。H.264 输出为 Annex B 字节流，编码器每两秒或恢复时请求关键帧。
+3. 编解码任务排队数合计达到 3 时，先跳过还没生成的输入。若异步返回的压缩块遇到解码队列已满，则设置 `waitingKey`，等待下一个关键帧再恢复。随意跳过一张参考帧后继续送依赖它的压缩帧，可能花屏或报错。
+4. 解码回调 `enqueue` 至多留一张待绘制的帧。新帧到达时关闭被替代的旧帧，下一次 `requestAnimationFrame` 触发后用 `drawImage` 提交。成功才记录首次绘制，绘制报错也在 `finally` 释放。该计时不包含显示器扫描输出。
+5. 标签隐藏时暂停生产，关闭待绘帧。重新可见时重置采样时间并请求关键帧。停止时取消定时器、动画回调、可见性监听并逐路关闭编解码器。迟到的帧仍由接收方关闭。
+6. 工作台切换单画面时保留四个挂载点。[Sample](../../pages/workbench/components/monitor-wall.tsx) 保留画布节点，隐藏路的 `PreviewRun` 卸载时停止测试源、清空本轮统计并将画布宽度归零。恢复四画面时重新申请绘图缓冲，从关键帧和新统计开始，原会话记录的首绘时间保持不变。离线点呼和会议复用这一入口。原版的子节点和媒体流由 SDK 管理。
+
+缺少 WebCodecs、编解码报错或持续 3.5 秒没有画出本地帧时，页面切到明确标注的 Canvas 绘制。回退仅用于校准图。队列峰值是两个编解码 API 待处理数之和，不包含显存或已转交浏览器的全部帧。
+
+## 自己验证
+
+在工程根目录运行 `npm run dev`，打开[离线监控](http://127.0.0.1:5173/sdk/multi/index.html?demo=1)。观察首绘、路径和帧率，切到其他标签几秒，再回来释放一路并重开。页面仅订阅低频统计，逐帧内容不会进入 React 状态或日志。
+
+需要定位原播放链时，先 `npm run build`，再运行以下独立测试。所有实验只在本机 Playwright 测试文档及其专用线程生效，不会写入 `vendor` 或交付物。
+
+| 观察点                                           | 命令与源码                                                                                                                                          |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 直连、打包、WASM 与双路是否能连续输出            | `npm run test:media`，见 [media.spec.ts](../../../tests/e2e/media.spec.ts)                                                                          |
+| 主线程晚消费 90 ms，如何区分关闭帧与确认消费     | `npm run test:flow`，见 [frame-probe.ts](../../../tests/e2e/frame-probe.ts)                                                                         |
+| 实际送入速率、禁绘后解码输出、转移独占 I420 副本 | `npm run test:compare`，见 [playback-sample.ts](../../../tests/e2e/playback-sample.ts) 及 [transfer-probe.ts](../../../tests/e2e/transfer-probe.ts) |
+| 重开后的线程数、内存回落与浏览器进程占用         | `npm run test:cycles` 和 `npm run test:stability`，见 [media-flow.spec.ts](../../../tests/e2e/media-flow.spec.ts)                                   |
+
+## 两类停流时序
+
+`npm run test:calls` 先让一张真实 `VideoFrame` 入队，在定时绘制前挂断，观察 `pending-*.json` 中收到与关闭的差。随后交替调用三类媒体，查看 `calls-*.json` 的 `remaining`、`afterRequest` 和 `closed`。前两项能区分首次释放与测试补救，最后一项检查收尾。设置 `ICP_CALL_ROUNDS=8` 以复测两轮完整组合。
+
+- [opening-release.ts](opening-release.ts) 只记录本次 3003 或 3006 的建链与本地释放意图。真正的采集器在原函数内，另需 [withOpeningChecks](../../../tests/e2e/media-fixture.ts) 检查异步边界。只安装外层观察器无法防止所有迟到的写入。
+- [frame-owner.ts](frame-owner.ts) 只管已经转移给页面的消息 115。断链前关闭待绘帧，共用画面时向每位同步消费者交付独立克隆。消息 112 的像素数据与确认仍用原处理器。
+
+## 多路压测
+
+Windows 上运行 `npm run test:ladder`，按 720p 和 1080p 各跑一组，从 1、2、4、9、16、24 到 36 路顺序建链。每档全部首绘后开始采样，停流后继续观察 3 秒。逐档报告在 `dist/reports/ladder-*.json`，保留前一次数据请在复测前另存。浏览器套件须串行执行。
+
+| PowerShell 环境变量                    | 范围                                                                                                                                                                                                   |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ICP_BROWSER`                          | 默认本机 Chrome，也可设 `firefox`。仅 Chrome 读取 CDP 进程工作集与私有提交                                                                                                                             |
+| `ICP_LADDER_MAX`、`ICP_LADDER_SECONDS` | 上限须为上述档位之一，默认 9 路。每档采样 5 至 300 秒，默认 10 秒                                                                                                                                      |
+| `ICP_LADDER_DEMUX`                     | `original` 原链，`guard` 只加待绘帧保护，`light` 再加 [H.264 组帧](h264-assembler.ts)，`video-only` 进一步移除该 Worker 的 WASM 工厂，遇到降级需求即失败退出                                           |
+| `ICP_LADDER_CLOCK`                     | `original` 沿用模拟器调度，`aligned` 仅校正喂流时基，报告另加 `-aligned`                                                                                                                               |
+| `ICP_LADDER_DRAW`                      | 默认为 `timer`。在启用待绘帧保护的分组可设置 `immediate`，仅对照 115 在消息回调内同步绘制，报告另加 `-immediate`                                                                                       |
+| `ICP_LADDER_TRACE`                     | 默认 `0`。设为 `1` 时按路统计帧尾、组帧、解码提交、输出、转移、队列水位与回调等待时间，报告另加 `-trace`                                                                                               |
+| `ICP_LADDER_QUEUE`                     | 默认为 `original`。只在 `video-only` 且开启分段观察时可选 `short`、`ack`、`window2`、`window3`。依次为解码水位 12/6、原水位下归还帧后回传 131、同样回传 131 并允许两张或三张未确认帧。报告追加对应后缀 |
+| `ICP_LADDER_COOL_SECONDS`              | 默认 `3`。设为 `30` 时，在达到指定上限或触发卡顿保护的档位继续观察到 30 秒，报告另加 `-cool30`。内存阻止启动下一档时不会回头补测                                                                       |
+
+分段观察读取 [decode-probe.ts](../../../tests/e2e/decode-probe.ts) 的每路计数。`rows[].decoders` 中各项独立按自身的 `elapsedMs` 换算帧率。检查 `evicted` 与 `unmatched` 后再解释 `meanMs`，两项都为零时可用 `pendingStart + submitted - output = pendingEnd` 核对在途帧。末档 `cooldown` 记录停止后的实际毫秒数，Chrome 另存进程快照。解码请求和页面接收的采样边界略有不同。
+
+在 `window2` 和 `window3` 组查看 [createFrameWindow](frame-window.ts) 和 `decoders[].delivery`。每路收到首条 131 后对新发送计数，不包含协商前的突发。统计从开启保护到稳定期结束，超时放行或峰值超过指定上限时会先检查停流，再标记失败。只在模拟器每路单消费者下试用。
+
+[保护预算](../../../tests/e2e/ladder-memory.ts)在启动前和播放中分别检查 Windows 可用物理内存与系统提交余量。出现停止原因请先检查报告，不跳过前档。关闭测试页即可撤销全部响应修改。轻量路径只覆盖固定头 H.264 合成视频，未经音频、多媒体同步和真实设备验证。
+
+相关原理见[视频笔记](../../../../docs/video-monitor.md)，实际设备、参数、数值和限制见[验证记录](../../../../docs/validation.md)。

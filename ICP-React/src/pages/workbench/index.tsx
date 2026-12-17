@@ -4,7 +4,17 @@
  */
 import { useState } from 'react';
 import { Button, Alert } from 'antd';
-import { ExperimentOutlined, SwapOutlined } from '@ant-design/icons';
+import {
+  ExperimentOutlined,
+  SwapOutlined,
+  PlayCircleOutlined,
+  VideoCameraOutlined,
+  PhoneOutlined,
+  TeamOutlined,
+  AudioOutlined,
+  MessageOutlined,
+  UsergroupAddOutlined,
+} from '@ant-design/icons';
 import Brand from '@/components/brand';
 import type { Runtime } from '@/contracts/runtime';
 import { profileModes, type ApiEntry } from '@/contracts/mock';
@@ -25,6 +35,16 @@ interface Props {
   demo: boolean;
 }
 
+/** 常用操作指向原目录的精确方法。点击仅选择，必须再次确认执行，不会因切换标签自动呼叫。 */
+const shortcuts = [
+  ['video.monitorVideo', '监控', VideoCameraOutlined],
+  ['video.dialVideo', '视频电话', PhoneOutlined],
+  ['conf.joinConf', '视频会议', TeamOutlined],
+  ['voice.dial', '语音', AudioOutlined],
+  ['group.joinTalkingGroup', '群组', UsergroupAddOutlined],
+  ['sms.sendDispSMS', '短信', MessageOutlined],
+] as const;
+
 /** 同一页面会话协调目录、参数、播放墙和时间线。离线模式按入口分隔，切换页面时释放本页资源。 */
 export default function Workbench({ session, runtime, demo }: Props) {
   const { state, catalog, services, error, retry } = useWorkbench(session);
@@ -34,6 +54,8 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const [fmt, setFmt] = useState('1080P');
   const [slot, setSlot] = useState(0);
   const [issue, setIssue] = useState('');
+  // 仅保留本次离线文档内非认证 JSON，按目录记录（含重复序号）独立存放。不会写入浏览器存储。
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const { running, begin } = useDemo(state, services, demo);
   const monitor = catalog.find((entry) => methodOf(entry) === 'video.monitorVideo');
   const entry = catalog.find((row) => row.id === selected) ?? monitor;
@@ -41,10 +63,10 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const title = state.profile === 'sdk' ? '多窗口 SDK' : '独立 UMP';
 
   /** 仅改变当前编辑的接口，保留监控窗口及事件记录。 */
-  function selectApi(item: ApiEntry) {
+  function selectApi(item: ApiEntry, reveal = true) {
     setSelected(item.id);
     setIssue('');
-    document.getElementById('operation')?.scrollIntoView({ block: 'nearest' });
+    if (reveal) document.getElementById('operation')?.scrollIntoView({ block: 'nearest' });
   }
   /** 优先分配空窗口，避免选择第二个设备时覆盖已接通的第一路。 */
   function chooseDevice(to: string) {
@@ -110,13 +132,12 @@ export default function Workbench({ session, runtime, demo }: Props) {
         ) : (
           <span>{state.mode}</span>
         )}
-        <span>
-          {mock ? '本地回放不连接 MSP，画面来自浏览器测试源。切换模式将重新进入。' : '原脚本可能连接真实业务环境。'}
-        </span>
+        <span>{mock ? '本地测试源 · 不连接 MSP，切换模式将重新进入' : '原脚本可能连接真实业务环境。'}</span>
         <div className={styles.spacer} />
         {mock && (
           <Button
-            type="link"
+            type="primary"
+            icon={<PlayCircleOutlined aria-hidden="true" />}
             size="small"
             onClick={begin}
             disabled={
@@ -155,7 +176,9 @@ export default function Workbench({ session, runtime, demo }: Props) {
             session.dismiss();
             setIssue('');
           }}
-          action={state.status === 'failed' ? <Button onClick={() => location.reload()}>重新进入</Button> : undefined}
+          action={
+            mock && state.status === 'failed' ? <Button onClick={() => location.reload()}>重新进入</Button> : undefined
+          }
         />
       )}
       <div className={styles.layout}>
@@ -169,14 +192,23 @@ export default function Workbench({ session, runtime, demo }: Props) {
           target={target}
         />
         <div className={styles.center}>
-          <MonitorWall
-            state={state}
-            selected={slot}
-            onSelect={setSlot}
-            onStop={(call) => services?.video.stop(call)}
-            onFirstDraw={session.noteFirstDraw}
-          />
           <div id="operation">
+            <nav className={styles.shortcuts} aria-label="常用业务">
+              {shortcuts.map(([method, name, Icon]) => {
+                const item = catalog.find((row) => methodOf(row) === method);
+                return (
+                  <button
+                    key={method}
+                    disabled={!item}
+                    aria-pressed={!!item && item === entry}
+                    onClick={() => item && selectApi(item, false)}
+                  >
+                    <Icon aria-hidden="true" />
+                    {name}
+                  </button>
+                );
+              })}
+            </nav>
             {entry && services ? (
               <Editor
                 key={entry.id}
@@ -186,6 +218,10 @@ export default function Workbench({ session, runtime, demo }: Props) {
                 slot={slot}
                 target={target}
                 fmt={fmt}
+                draft={drafts[entry.id]}
+                onDraft={(text) => {
+                  if (entry.domain !== 'auth' && mock) setDrafts((previous) => ({ ...previous, [entry.id]: text }));
+                }}
                 onFormat={setFmt}
                 onTarget={setTarget}
                 onError={setIssue}
@@ -194,6 +230,13 @@ export default function Workbench({ session, runtime, demo }: Props) {
               <p className={styles.empty}>正在读取接口样例…</p>
             )}
           </div>
+          <MonitorWall
+            state={state}
+            selected={slot}
+            onSelect={setSlot}
+            onStop={(call) => services?.video.stop(call)}
+            onFirstDraw={session.noteFirstDraw}
+          />
         </div>
         <LogPanel logs={state.logs} onClear={session.clear} />
       </div>

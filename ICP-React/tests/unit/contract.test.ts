@@ -2,11 +2,23 @@
 import { test, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fields } from '@/contracts/runtime';
-import { dispatch, subscribeEvents, lifecycleEvents } from '@/runtime/sdk/dispatch';
+import { dispatch, subscribeEvents, lifecycleEvents, endsSession } from '@/runtime/sdk/dispatch';
 import { filterCatalog, findDuplicates, indexCatalog } from '@/runtime/mock/catalog';
 import { prepare, rejection, notice, expand } from '@/runtime/mock/response';
 import { monitorInput, parseInput } from '@/services/monitor';
 import { command, entries, files } from './fixture';
+
+/** 同名断开事件含不同模块。逐项对照 worker.js 的 delModuleNotify、sendHeartbeat 与 dealMSPEvent。 */
+test('模块断线与明确登出分开处理，恢复通知不能自动把账号置为登录', () => {
+  for (const moduleType of ['1', '2', '4', '12', undefined])
+    expect(endsSession('OnDisConnection', { moduleType })).toBe(false);
+  for (const moduleType of ['3', 5]) expect(endsSession('OnDisConnection', { moduleType })).toBe(true);
+  expect(endsSession('OnConnection', { moduleType: '3' })).toBe(false);
+  for (const event of ['OnDispatchKickOutNotifyEvent', 'OnModifyPasswordNotify', 'OnDeleteAccountNotify']) {
+    expect(endsSession(event, {})).toBe(true);
+    expect(lifecycleEvents).toContainEqual(['ModuleNotify', event]);
+  }
+});
 
 test('十域记录保持原顺序和重复来源，目录以 dispatch 方法分组', () => {
   expect(files).toHaveLength(10);

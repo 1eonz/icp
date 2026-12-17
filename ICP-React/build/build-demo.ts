@@ -9,26 +9,13 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
-  readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { output, project, targets, verifyOutput, verifySources, within, sha256 } from './runtime.ts';
-
-/** 生成所有输出的字节清单，供下次替换时识别已有产物，区别于独立维护的运行时锁。 */
-function inventory(root: string) {
-  return readdirSync(root, { recursive: true, encoding: 'utf8' })
-    .sort()
-    .map((name) => {
-      const path = within(root, name);
-      const info = lstatSync(path);
-      if (info.isSymbolicLink()) throw new Error('拒绝覆盖链接 ' + name);
-      return { name: name.replaceAll('\\', '/'), sha256: info.isFile() ? sha256(readFileSync(path)) : null };
-    });
-}
+import { output, project, targets, verifyOutput, verifySources, within } from './runtime.ts';
+import { demoReceipt as marker, inventory, verifyDemoReceipt } from './inventory.ts';
 
 verifySources(false);
 const dist = dirname(output);
@@ -37,14 +24,11 @@ if (lstatSync(dist).isSymbolicLink()) throw new Error('输出根不能是链接'
 const reports = resolve(dist, 'reports');
 mkdirSync(reports, { recursive: true });
 if (lstatSync(reports).isSymbolicLink()) throw new Error('报告目录不能是链接');
-const marker = resolve(reports, 'demo-files.json');
 const replace = existsSync(output);
 if (replace) {
   if (lstatSync(output).isSymbolicLink() || !existsSync(marker))
     throw new Error('已有站点缺少本工程清单，请先保留该目录');
-  const old = JSON.parse(readFileSync(marker, 'utf8'));
-  if (old.name !== 'icp-react' || JSON.stringify(old.files) !== JSON.stringify(inventory(output)))
-    throw new Error('发现手动修改的站点，已保留');
+  verifyDemoReceipt(output);
 }
 const temp = mkdtempSync(resolve(dist, 'build-'));
 const next = resolve(temp, 'next');

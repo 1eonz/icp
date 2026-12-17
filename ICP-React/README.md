@@ -1,0 +1,91 @@
+# ICP React 联调台
+
+这是与 `eSDK_JS/` 同级的独立工程。一个 npm 项目管理 React 多页面、会话、SDK 与 UMP 适配、原版 Worker、播放器、WASM 和测试。原有上级应用继续使用已交付的脚本和目录。新调试站点可单独部署或撤下。
+
+继续开发请先读[交接文档和下一阶段计划](../docs/handoff.md)，复查结论时再看[实测记录](../docs/validation.md)。
+
+## 第一次运行
+
+使用 Node.js 26 和 npm 11。本机验证版本为 Node.js 26.8.1 和 npm 11.19.0。进入本目录执行以下命令。依赖已经装好时可直接运行 `npm run dev`。
+
+```powershell
+# 全新检出时按根锁文件安装。npm ci 会重建当前工程的 node_modules。
+npm ci
+npm run dev
+```
+
+打开 [开发首页](http://127.0.0.1:5173/) 或 [直接运行监控演示](http://127.0.0.1:5173/sdk/multi/index.html?demo=1)。使用支持 SharedWorker 的 Chrome，避免双击 HTML 文件。生产环境需提供同源 HTTPS、JavaScript MIME 和 `application/wasm`。不要只拷贝一个 HTML。
+
+1. 点击「运行监控演示」，观察右栏的登录、摄像头查询、监控回执和接通事件。下方的首绘计时只在浏览器真正画出本地测试图后出现。
+2. 选择另一台摄像头，点击「开始监控」。默认优先选择空闲窗口。用单画面、四画面、单路释放、全部释放检查播放状态。
+3. 切到单画面，其他离线测试源暂停，恢复四画面时从关键帧重开。真实播放器仍由原 SDK 管理。切换失败回执、接通无首帧或接通后断流，观察首绘与释放的区别。清空日志不会结束播放。
+4. 在离线 `explore_more` 下先「全部释放」，再选「视频电话 / 发起点呼」或「视频会议 / 加入会议」。样例分别在 6 秒和 2 秒后接通。可在振铃前释放，也可等出图后再释放并重开。演练只支持一路，使用本地校准图，不打开真实设备。手工 JSON 仅回放接口样例。
+5. 用 `Ctrl+K` 聚焦离线目录搜索。语音、群组和短信快捷入口直达对应 JSON。非认证 JSON 草稿按样例编号独立保存在当前离线页面，点击「按快捷参数重填」才会覆盖手填内容。切到原版联调不携带草稿。
+6. 同源打开第二个相同入口和相同模式的标签，观察登录继承和主标签移交。独立 UMP 与多窗口 SDK 分属不同文档，不能混用其全局实例。
+
+| 入口 | 用途 |
+| --- | --- |
+| `index.html` | 选择入口，默认不构造原 SDK |
+| `sdk/multi/index.html` | 多窗口，支持 `explore_more`、`window`、`wssflow` 三种离线模式 |
+| `ump/standalone/index.html` | 离线时回放底层 SDK 样例。原版联调时使用独立 UMP，保留 `UMPSDK`、`ICPUISDK` 和 `metting` |
+| `sdk/multi/mock-monitor.html` | 原版媒体模拟器，可分别验证直连 Worker、打包链、WebCodecs 与 WASM。建议先选单路、无音频 |
+| 上述 SDK 或 UMP 入口加 `?runtime=original` | 用户主动加载原文件、确认配置并发起登录，不从离线样例读取真实账号 |
+
+**真机登录前先核对日志去向。** 原免插件 Worker 的 `unifiedLogin` 会将含账号和口令的登录参数交给 `serverLogger`，后者尝试访问脚本内置的独立日志服务。工作台只对自己的可见记录脱敏，原脚本控制台及网络行为保持原样。正式联调前请核对原运行环境和日志授权，仅使用获准的测试账号。本工程的自动化测试不向真实服务器或 MSP 提交登录。
+
+## 工程入口与阅读顺序
+
+| 文件 | 负责什么 |
+| --- | --- |
+| [app/main.tsx](src/app/main.tsx) | 在 React 渲染外装配页面、适配器和会话，处理离开与后退重进 |
+| [pages/workbench](src/pages/workbench/index.tsx) | 协调目录、参数表单、播放墙和调试记录，私有组件与 Less 就近维护 |
+| [hooks/use-workbench.ts](src/hooks/use-workbench.ts) | 订阅页面快照，加载脱敏目录，失败可重试 |
+| [services/monitor.ts](src/services/monitor.ts) | 组装监控参数，保留字符串、数值、缺省字段和独立嵌套对象 |
+| [session](src/session/index.ts) | 按操作号、通话号和窗口关联回执、事件、首绘与提前释放 |
+| [runtime/sdk](src/runtime/sdk/index.ts) 与 [runtime/ump](src/runtime/ump/adapter.ts) | 分别加载原脚本，按原契约注册和调用，不在 React 中重写服务器或插件通信 |
+| [contracts/events.ts](src/contracts/events.ts) | 说明事件目录如何对照 Worker 注册名及 UMP 静态转发点 |
+| [runtime/mock](src/runtime/mock/mock-worker.ts) | 在本地共享线程回放业务，保留通知顺序与标签生命周期 |
+| [runtime/media](src/runtime/media/README.md) | 解释测试源的帧队列、首次绘制、降级与释放，区分原版媒体链 |
+| [diagnostics/safe-log.ts](src/diagnostics/safe-log.ts) | 可见历史最多 200 条，标题和内容的 UTF-8 总量最多 192 KiB，媒体只留摘要 |
+| [build/runtime.ts](build/runtime.ts) | 按入口装配运行文件和脱敏数据，原脚本、WASM 等按 SHA-256 验证 |
+
+### 样例与兼容范围
+
+- `mock/data/` 来自用户提供的 10 份业务数据，保留 209 条脱敏样例，其中 58 条资料标注有实测依据。摄像头只展示实际返回的 5 条明细，另显示样本声明的总量 157。样例数量不等于验收过的接口数。
+- `conf.exitVideoConf` 有两条记录，保留两条供对照。`video.videoPoll` 属于旧页面轮巡，原 SDK 未声明同名方法，界面保留说明并禁止误调。`video.switchWindow` 样例虽省略参数标记，调用仍按原方法传对象。
+- `vendor/sdk/` 和 `vendor/ump/` 都显示 `026.100.090`，页端和部分媒体实现字节不同。`vendor/nested/` 单独保留内嵌 `026.100.070`，不混入当前站点。原 `explore_one` 单窗口缺配套文件，尚未开放。
+- 原联调页只展示能观察到的阶段。接通时如果缺少原播放器首次绘制的可靠回调，首绘保留为「—」。离线画面为 640 × 360、目标 15 fps 的校准图，具备条件时使用 H.264 编解码，否则明确显示 Canvas。真实视频性能要在媒体模拟器或设备上另测。
+
+## 构建与验证
+
+```powershell
+# 类型、静态检查、格式、单元与契约测试、离线运行时摘要
+npm run check
+
+# 构建到 dist/demo-react，核对整站后开启本地预览
+npm run build
+npm run verify:demo
+npm run preview
+```
+
+预览地址为 [http://127.0.0.1:4173/](http://127.0.0.1:4173/)。只需将 `dist/demo-react/` 内的文件整套部署到调试站点。不要将 `dist/reports/`、缓存、原资料或测试文件放入上级交付目录。
+
+| 命令 | 验证范围 |
+| --- | --- |
+| `npm run test:dev`、`npm run test:e2e` | 本机 Chrome 无头测试，分别访问开发根路径和打包后的子路径 |
+| `npm run test:firefox` | 用 Playwright 配套 Firefox 验证打包工作台。Firefox 媒体用例需另外指定浏览器，见[验证记录](../docs/validation.md) |
+| `npm run report:api` | 按三套 SDK 的实际挂载名与原型声明核对样例，结果在 `dist/reports/api-coverage.json`，无法据此判定真机兼容 |
+| `npm run test:all` | 检查、构建、整站校验、打包页面回归和四组原媒体冒烟 |
+| `npm run test:calls` | 固定帧入队时挂断，再轮换监控、电话和会议，最后检查建链断开、同号复用和换页。默认 6 轮，设置 `ICP_CALL_ROUNDS=8` 可覆盖两次完整的接通码和开停时机组合 |
+| `npm run test:ladder` | Windows 本机分档压测，默认 1、2、4、9 路，每档全部首绘后采 10 秒。查看报告中的 `status` 与 `reason` 判断是否保护性停止。解码分段计数、停流 30 秒观察、消费确认和各组保护条件见[实验说明](src/runtime/media/README.md) |
+| `npm run test:flow` | 模拟页面消费变慢，比较基线、逐帧确认、限制等待队列 |
+| `npm run test:compare` | 双路 WebCodecs 正常与禁绘、单路 WASM 复制与转移独占 I420 缓冲区，分别交错运行三轮 |
+| `npm run test:cycles` | 默认 20 轮开停，`ICP_CONTROL` 可设为 `clear-log` 或 `revoke-url` 分别复测 |
+| `npm run test:stability` | 默认连续播放 180 秒并观察 30 秒，细节见[验证记录](../docs/validation.md) |
+| `npm run verify:original` | 有本地还原索引时，全量比对同级旧树。日常构建没有此依赖 |
+| `npm run prepare:runtime` | 缺失旧运行文件时，从同级完整旧树按锁补充，不覆盖不同版本 |
+| `npm run import:mock -- --source="含 data 的目录"` | 重新转换本批样例并更新 mock 摘要。仅在换资料时显式执行，需复核脱敏结果 |
+
+浏览器用例按顺序运行，共用 `dist/reports/playwright/`，性能 JSON 单独保存在 `dist/reports/`。新旧运行文件保持隔离。发现手工改动的既有站点时构建会退出，先把该站点与对应回执留存。回退时撤下新站即可，保留原应用及整套原运行时。正式旧包的 `stage:legacy`、`verify:legacy` 需要独立确认的清单，详见[构建与交付规范](../docs/build-contract.md)。
+
+进一步阅读 [架构决策](../docs/architecture.md)、[视频监控学习笔记](../docs/video-monitor.md) 和 [实测与待验收项](../docs/validation.md)。

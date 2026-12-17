@@ -2,6 +2,42 @@
 import { test, expect, vi } from 'vitest';
 import { harness } from './fixture';
 
+/** 原事件不含本地操作号。只有本次的 cid 能解除提前挂断的等待，旧通话结束或接通不能抢占新窗口。 */
+test('原版同设备重开后忽略已结束 cid 的迟到通知，挂断只发给新通话', () => {
+  const { services, notify, snapshot, requests } = harness('original');
+  services.video.monitor('8801001', 0, '720P', 'normal');
+  notify(0, 'OnCallConnect', 'old');
+  notify(0, 'OnCallRelease', 'old');
+  services.video.monitor('8801001', 0, '720P', 'normal');
+  services.video.stop(snapshot().calls[0]!);
+  notify(0, 'OnCallRelease', 'old');
+  notify(0, 'OnCallConnect', 'old');
+  expect(requests).toHaveLength(2);
+  expect(snapshot().calls[0]).toMatchObject({ status: 'stopping', cid: '' });
+  notify(1, 'OnDialOutProceeding', 'new');
+  expect(requests).toHaveLength(3);
+  expect(requests[2]?.input).toEqual({ cid: 'new' });
+  notify(0, 'OnCallRelease', 'old');
+  expect(snapshot().calls[0]?.status).toBe('stopping');
+  notify(2, 'OnCallRelease', 'new');
+  expect(snapshot().calls[0]?.status).toBe('released');
+});
+
+/** 同一设备的并发请求可由原 SDK 自行拒绝。回执未返回之前，一条接通不能把两路同时点亮。 */
+test('原版并发目标只关联一个窗口，真正的新进度可以重新使用旧 cid', () => {
+  const { services, notify, answer, snapshot } = harness('original');
+  services.video.monitor('8801001', 0, '720P', 'normal');
+  services.video.monitor('8801001', 1, '720P', 'normal');
+  notify(0, 'OnCallConnect');
+  expect(snapshot().calls.map((call) => call.status)).toEqual(['connected', 'calling']);
+  answer(1, { rsp: '-5' });
+  notify(0, 'OnCallRelease');
+  services.video.monitor('8801001', 1, '720P', 'normal');
+  notify(2, 'OnDialOutProceeding');
+  notify(2, 'OnCallConnect');
+  expect(snapshot().calls[1]).toMatchObject({ cid: '42', status: 'connected' });
+});
+
 test('接通先于回执时不退回等待，只有一次首绘，过期绘制不会污染复用窗口', () => {
   const { session, services, notify, answer, snapshot } = harness();
   services.video.monitor('8801001', 0, '720P', 'normal');
@@ -42,6 +78,37 @@ test.each(['mock', 'original'] as const)('%s 提前挂断等待 cid，重复通�
   notify(1, 'OnCallRelease');
   notify(0, 'OnCallConnect');
   expect(snapshot().calls[0]?.status).toBe('released');
+});
+
+/** 快捷演练只在离线执行。每次复制样例的窗口参数，同号重开时不沿用上次调用修改过的对象。 */
+test.each(['video', 'conference'] as const)('%s 取号后仅释放一次，按原方法重开且不污染样例', (kind) => {
+  const { services, requests, notify, snapshot } = harness();
+  const video = kind === 'video';
+  const launch = () => services.video.rehearse(kind, '00123', 2, '720P', 'normal');
+  launch();
+  const expected = video
+    ? { to: '00123', dialVideoParam: { fmt: '720P', mode: 'explore_more' } }
+    : { confId: '00123', fmt: '720P', isVideo: 'true', windowInfo: { mode: 'explore_more' } };
+  expect(requests[0]!.input).toMatchObject({ ...expected, playerContainerID: 'playerDiv3' });
+  const call = snapshot().calls[0]!;
+  services.video.stop(call);
+  services.video.stop(call);
+  expect(requests).toHaveLength(1);
+  notify(0, 'OnDialOutProceeding', '001');
+  notify(0, 'OnCallConnect', '001');
+  expect(requests).toHaveLength(2);
+  expect(requests[1]!.entry.method).toBe(video ? 'release' : 'exitVideoConf');
+  expect(requests[1]!.input).toEqual({ cid: '001' });
+  notify(1, 'OnCallRelease', '001');
+  const config = video ? 'dialVideoParam' : 'windowInfo';
+  (requests[0]!.input[config] as Record<string, unknown>).mode = 'window';
+  launch();
+  expect(requests[2]!.input).toMatchObject(expected);
+  notify(0, 'OnCallConnect', '001');
+  expect(snapshot().calls[0]).toMatchObject({ status: 'calling', cid: '' });
+  const real = harness('original');
+  expect(() => real.services.video.rehearse(kind, '00123', 2, '720P', 'normal')).toThrow('离线');
+  expect(real.requests).toHaveLength(0);
 });
 
 test('同步拒绝释放后原路可以重试，另一监控窗口不受影响', () => {

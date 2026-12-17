@@ -13,6 +13,7 @@ export interface WireRecord {
 export interface TestWindow extends Window {
   wireRecords: WireRecord[];
   deliverCall: (name: string, rsp: string) => void;
+  deliverModule: (name: string, moduleType: string) => void;
 }
 
 /** 必须在 page.addInitScript 调用。浏览器运行此函数时没有测试进程的 import 环境。 */
@@ -32,6 +33,9 @@ export function installPort() {
       function reply(value: Record<string, unknown>, type = 'response') {
         server.postMessage(JSON.stringify({ type, tabPageId: tab, value }));
       }
+      // 模块号位于事件顶层，不能按视频的 value.cid 结构读取。原页端按事件注册名查找回调。
+      host.deliverModule = (eventName, moduleType) =>
+        reply({ funcId: 'ModuleNotify' + eventName, eventName, moduleType }, 'event');
       host.deliverCall = (eventName, rsp) => {
         reply(
           {
@@ -48,6 +52,10 @@ export function installPort() {
         const { type, operateId: op, tabPageId, value } = JSON.parse(body);
         const { funcId, ...input } = value;
         const packet: WireRecord = { type, op, tab: tabPageId, funcId };
+        if (op === 2) {
+          // 原构造器会根据架构补默认值。只保留断言所需的枚举，不能把 SDK 初始化原配置挂在窗口上。
+          packet.args = { mode: input.mode, systemType: input.systemType, decodeType: input.decodeType };
+        }
         if (op === 301 || op === 305 || op === 810 || op === 315) packet.args = input;
         if (op === 101)
           packet.args = { force: input.force, userType: typeof input.user, passwordType: typeof input.password };
@@ -57,7 +65,19 @@ export function installPort() {
         else if (op === 101) reply({ rsp: '0', funcId });
         else if (op === 810) reply({ rsp: '0', funcId, list: [{ isdn: '8801001', name: '模拟入口' }], _listTotal: 1 });
         else if (op === 301) reply({ rsp: '0', funcId });
-        else if (op === 305) {
+        else if (op === 916) {
+          // 已受理和窗口真的隐藏是两次消息，后者通过事件注册的字符串 funcId 路由。
+          reply({ rsp: '0', funcId });
+          reply(
+            {
+              eventName: 'OnHideVideoWindowResult',
+              funcId: 'MSPNotifyOnHideVideoWindowResult',
+              rsp: '0',
+              value: { cid: input.cid },
+            },
+            'event',
+          );
+        } else if (op === 305) {
           reply({ rsp: '0', funcId });
           host.deliverCall('OnCallRelease', '3009');
         } else if (op === 102) reply({ rsp: '0', funcId });

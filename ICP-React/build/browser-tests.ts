@@ -4,6 +4,7 @@
  */
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createServer } from 'vite';
 import { createPreview } from './preview.ts';
@@ -13,6 +14,12 @@ const [kind, ...args] = process.argv.slice(2);
 const development = kind === 'dev';
 const base = development ? '/' : process.env.ICP_BASE || '/icp-demo/';
 const host = '127.0.0.1';
+// Firefox 使用 Playwright 配套的 Gecko 构建，避免误把 Chromium 的 channel 参数传给 Firefox。
+// 优先用户明确选择的浏览器缓存，其次才用项目的离线缓存。Chrome 默认沿用系统安装的正式浏览器。
+const firefox = kind === 'firefox' || process.env.ICP_BROWSER === 'firefox';
+const localBrowsers = resolve(project, '.cache/browsers');
+if (firefox && !process.env.PLAYWRIGHT_BROWSERS_PATH && existsSync(localBrowsers))
+  process.env.PLAYWRIGHT_BROWSERS_PATH = localBrowsers;
 
 /** 端口缺省由系统分配。开发模式用原 Vite 配置，并把热更新限制在本地。 */
 async function openServer() {
@@ -36,7 +43,15 @@ try {
   const address = site.server?.address();
   if (!address || typeof address === 'string') throw new Error('无法读取测试站点端口');
   // 慢消费实验与重复开停需要单独控制时长，常规冒烟不替代它们。
-  const suite: Record<string, string> = { media: '@media ', flow: '@media-flow', cycles: '@media-cycles' };
+  const suite: Record<string, string> = {
+    media: '@media ',
+    flow: '@media-flow',
+    cycles: '@media-cycles',
+    stability: '@media-stability',
+    compare: '@media-compare',
+    calls: '@media-calls',
+    ladder: '@media-ladder',
+  };
   const pattern = suite[kind ?? ''] ? ['--grep', suite[kind!]!] : ['--grep-invert', '@media'];
   const child = spawn(
     process.execPath,
@@ -44,7 +59,13 @@ try {
     {
       cwd: project,
       stdio: 'inherit',
-      env: { ...process.env, ICP_PORT: String(address.port), ICP_BASE: base, ICP_DEV: development ? '1' : '0' },
+      env: {
+        ...process.env,
+        ...(firefox ? { ICP_BROWSER: 'firefox' } : {}),
+        ICP_PORT: String(address.port),
+        ICP_BASE: base,
+        ICP_DEV: development ? '1' : '0',
+      },
     },
   );
   const [code] = await once(child, 'exit');

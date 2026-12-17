@@ -1,11 +1,13 @@
 /* 布局以可连续操作的监控画面为中心。辅助栏独立滚动，长记录和接口名不会撑开播放器。 */
-@ink: #163445;
-@quiet: #526d7a;
-@line: #d9e3e6;
-@accent: #0b7166;
+@ink: #18283c;
+@quiet: #536680;
+@line: #dce4ef;
+@accent: #2459d3;
+@panel: #12233c;
+@selected: #eaf1ff;
 .page {
   min-height: 100vh;
-  background: #eff3f5;
+  background: #f1f4f9;
   color: @ink;
   h2,
   p {
@@ -54,10 +56,10 @@
   gap: 12px;
 }
 .top {
-  min-height: 64px;
-  background: #fff;
-  border-bottom: 1px solid @line;
-  padding: 10px 22px;
+  min-height: 56px;
+  background: @panel;
+  color: white;
+  padding: 9px 20px;
   gap: 17px;
   .brand {
     display: flex;
@@ -65,20 +67,20 @@
     gap: 10px;
     font-size: 19px;
     font-weight: 700;
-    color: @ink;
+    color: white;
     text-decoration: none;
   }
   strong {
-    border-left: 1px solid @line;
+    border-left: 1px solid #43536d;
     padding-left: 18px;
     font-weight: 500;
   }
 }
 .source {
-  border-radius: 5px;
+  border-radius: 4px;
   padding: 4px 8px;
-  color: #076550;
-  background: #daf3e9;
+  color: #93f2dc;
+  background: #174553;
   font-size: 12px;
   &[data-real='true'] {
     color: #875505;
@@ -88,7 +90,7 @@
 .role,
 .login {
   font-size: 13px;
-  color: @quiet;
+  color: #d9e4f5;
 }
 .login {
   display: flex;
@@ -102,12 +104,12 @@
     border-radius: 50%;
   }
   &[data-ready='true']::before {
-    background: #129b73;
+    background: #53e1b7;
   }
 }
 // 离线入口切换会更换整个文档。用短标签保留实际的 SDK 枚举和键盘操作。
 .mode {
-  color: @accent;
+  color: @ink;
   font:
     600 13px Consolas,
     monospace;
@@ -121,9 +123,9 @@
 }
 .bar {
   gap: 18px;
-  padding: 9px 22px;
+  padding: 8px 20px;
   color: @quiet;
-  background: #f9fbfc;
+  background: white;
   border-bottom: 1px solid @line;
   font-size: 12px;
   > span:first-child {
@@ -165,20 +167,27 @@
   background: #e0edf6;
   border-bottom-color: #d0e1ed;
 }
+// 提示放在真实登录表单内，窄屏会独占一行，避免把说明挤到提交按钮之后。
+.loginWarning {
+  flex: 1 1 340px;
+  color: #844014;
+  line-height: 1.55;
+}
 .layout {
-  max-width: 1840px;
+  max-width: 1920px;
   margin: auto;
-  padding: 16px;
+  padding: 0;
   display: grid;
-  grid-template-columns: clamp(234px, 19vw, 310px) minmax(0, 1fr) clamp(280px, 23vw, 385px);
-  gap: 14px;
+  grid-template-columns: clamp(240px, 19vw, 320px) minmax(0, 1fr) clamp(300px, 24vw, 408px);
+  gap: 0;
   align-items: start;
 }
 .center {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
+  padding: 14px 18px;
 }
 .wall,
 .directory,
@@ -186,8 +195,40 @@
 .logPanel {
   min-width: 0;
   background: #fff;
-  border-radius: 9px;
-  border: 1px solid @line;
+}
+// 业务选择和参数共用一个连续面板，避免切换目录时画面位置跟着列表高度变化。
+.shortcuts {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 2px;
+  background: #fff;
+  border-bottom: 1px solid @line;
+  border-radius: 8px 8px 0 0;
+  padding: 0 10px;
+  button {
+    min-height: 44px;
+    padding: 0 2px;
+    color: @quiet;
+    border: 0;
+    border-bottom: 3px solid transparent;
+    background: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    font-size: 13px;
+    &:hover {
+      background: #f4f7ff;
+    }
+    &[aria-pressed='true'] {
+      color: @accent;
+      border-color: @accent;
+      font-weight: 600;
+    }
+  }
+}
+.wall {
+  border-radius: 8px;
 }
 .heading,
 .directoryMeta,
@@ -196,26 +237,32 @@
   justify-content: space-between;
 }
 .heading {
-  min-height: 50px;
-  padding: 10px 16px;
+  min-height: 44px;
+  padding: 8px 16px;
   flex-wrap: wrap;
 }
 .actions {
   gap: 5px;
   button[aria-pressed='true'] {
-    background: #e3f3ee;
+    background: @selected;
     color: @accent;
   }
 }
 .directory,
 .logPanel {
   position: sticky;
-  top: 14px;
+  top: 0;
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - 142px);
+  height: calc(100dvh - 101px);
   min-height: 530px;
   overflow: hidden;
+}
+.directory {
+  border-right: 1px solid @line;
+}
+.logPanel {
+  border-left: 1px solid @line;
 }
 .tabs {
   display: flex;
@@ -238,7 +285,7 @@
       font-weight: 600;
     }
     &:hover {
-      background: #f0f8f5;
+      background: #f4f7ff;
     }
   }
 }
@@ -248,6 +295,16 @@
 }
 .search {
   padding: 14px 12px 6px;
+  kbd {
+    color: @quiet;
+    font:
+      11px 'Segoe UI',
+      sans-serif;
+    border: 1px solid @line;
+    background: #f5f7fc;
+    border-radius: 3px;
+    padding: 1px 5px;
+  }
 }
 .directoryMeta,
 .directoryFoot {
@@ -263,7 +320,7 @@
 .directoryRows {
   overflow: auto;
   flex: 1;
-  padding: 0 6px 12px;
+  padding: 0 10px 12px;
   button {
     display: flex;
     align-items: center;
@@ -273,21 +330,23 @@
     background: transparent;
     border: 0;
     width: 100%;
-    padding: 10px;
-    border-radius: 6px;
+    padding: 12px;
+    border-radius: 5px;
+    margin-bottom: 2px;
     &:hover {
-      background: #f4f8f8;
+      background: #f5f7fb;
     }
     &[aria-pressed='true'] {
-      background: #e6f4ef;
-      color: #096f61;
+      background: @selected;
+      color: @accent;
+      box-shadow: inset 3px 0 @accent;
     }
     > span:first-child:not(:last-child) {
       min-width: 0;
     }
     > span:last-child {
       font-size: 11px;
-      color: #789299;
+      color: #657b9a;
       margin-left: auto;
     }
     b,
@@ -296,7 +355,7 @@
       overflow-wrap: anywhere;
     }
     b {
-      font-size: 13px;
+      font-size: 14px;
       font-weight: 600;
     }
     small {
@@ -319,10 +378,10 @@
 .screens {
   margin: 0 12px;
   display: grid;
-  background: #182d39;
+  background: #45536c;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3px;
-  border-radius: 6px;
+  gap: 1px;
+  border-radius: 4px;
   overflow: hidden;
   &[data-single='true'] {
     grid-template-columns: 1fr;
@@ -337,16 +396,16 @@
   aspect-ratio: 16/9;
   isolation: isolate;
   overflow: hidden;
-  background: radial-gradient(ellipse at center, #203746, #152936);
+  background: #182840;
   &[data-selected='true'] {
-    box-shadow: inset 0 0 0 2px #4bd4b4;
+    background: #1b304d;
   }
   &[data-selected='true']::after {
     content: '';
     position: absolute;
     inset: 0;
     pointer-events: none;
-    border: 2px solid #4bd4b4;
+    border: 2px solid #659bff;
     z-index: 4;
   }
   // 仅定位我们直接创建的校准画布，避免选择到 UMP 子树内由原播放器计算尺寸的 canvas。
@@ -395,7 +454,7 @@
   .selectWindow {
     left: 10px;
     b {
-      color: #84e3ce;
+      color: #9fc3ff;
       font-family: Consolas, monospace;
       font-weight: 600;
     }
@@ -413,10 +472,6 @@
     pointer-events: none;
     font-size: 11px;
   }
-}
-.screen button:focus-visible {
-  outline: 2px solid #affbed;
-  outline-offset: -4px;
 }
 .idle {
   position: absolute;
@@ -460,21 +515,23 @@
 
 /* 请求示例与回执各自滚动，超长 JSON 可换行复制，播放过程中不会扩展父级宽度。 */
 .editor {
-  padding: 0 16px 14px;
+  padding: 0 18px 12px;
+  border-radius: 0 0 8px 8px;
   .heading {
-    padding: 9px 0;
+    padding: 8px 0;
+    min-height: 40px;
   }
 }
 .signature {
   font-size: 12px;
   color: @quiet;
   padding: 8px 11px;
-  background: #eff5f7;
+  background: #f3f6fb;
   border-radius: 5px;
   code {
     font-family: Consolas, monospace;
     font-size: 13px;
-    color: #1d526a;
+    color: #244e9b;
     overflow-wrap: anywhere;
   }
   span {
@@ -485,7 +542,7 @@
   display: grid;
   grid-template-columns: 1.4fr 1fr 1fr;
   gap: 12px;
-  margin-top: 14px;
+  margin-top: 11px;
   label {
     min-width: 0;
     font-size: 12px;
@@ -508,11 +565,18 @@
     monospace !important;
 }
 .conditions {
-  border-top: 1px solid #e9eef0;
-  padding-bottom: 0;
-  margin-top: 14px;
+  padding: 0;
+  margin-top: 10px;
+  &:not([open]) {
+    display: inline-block;
+    margin-right: 14px;
+  }
   summary {
     cursor: pointer;
+  }
+  // 会议接口的事件名较长，手机窄屏需要允许在历史名称内部换行。
+  code {
+    overflow-wrap: anywhere;
   }
   ol {
     max-height: 160px;
@@ -521,7 +585,7 @@
   }
 }
 .execute {
-  margin-top: 15px;
+  margin-top: 12px;
   flex-wrap: wrap;
   gap: 10px;
   font-size: 12px;
@@ -548,10 +612,11 @@
     background: white;
     color: @ink;
     &:hover {
-      background: #f6fafa;
+      background: #f5f7fb;
     }
     &[aria-pressed='true'] {
-      background: #eaf6f3;
+      background: @selected;
+      box-shadow: inset 3px 0 @accent;
     }
     > span {
       display: flex;
@@ -578,7 +643,8 @@
     }
     em {
       font-style: normal;
-      color: #3b6392;
+      font-weight: 600;
+      color: #28478b;
     }
     &[data-phase='event'] em {
       color: #93600c;
@@ -587,7 +653,7 @@
       color: #a43032;
     }
     &[data-phase='callback'] em {
-      color: @accent;
+      color: #08735d;
     }
   }
 }
@@ -609,18 +675,18 @@
   flex: 1;
   margin: 0;
   padding: 14px;
-  background: #f6f9fa;
-  color: #335569;
+  background: #f5f7fc;
+  color: #254068;
   overflow: auto;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font:
-    12px/1.7 Consolas,
+    13px/1.65 Consolas,
     'Microsoft YaHei',
     monospace;
 }
 
-/* 中等宽度把诊断放在下一行；手机保持目录、画面、参数、记录的自然阅读顺序。 */
+/* 中等宽度把诊断放在下一行。窄屏保留目录、参数、画面、记录的顺序，避免隐藏真实挂载点。 */
 @media (max-width: 1100px) {
   .layout {
     grid-template-columns: 240px minmax(0, 1fr);
@@ -633,6 +699,9 @@
     grid-column: 1/-1;
     min-height: 390px;
     height: 480px;
+  }
+  .center {
+    padding: 12px;
   }
   .bar {
     gap: 10px;
@@ -663,14 +732,38 @@
   .bar .spacer {
     display: none;
   }
+  // 将模式和演示放在第一行，另两项保留足够触控面积，避免链接只剩一项换行。
+  .bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    > a {
+      min-height: 28px;
+      justify-content: center;
+    }
+    .mode {
+      min-height: 30px;
+    }
+  }
   .bar > span:nth-child(2) {
     order: 4;
+    grid-column: 1/-1;
     width: 100%;
   }
   .layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 10px;
     padding: 10px;
+  }
+  .center {
+    padding: 0;
+  }
+  .shortcuts {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    padding: 0 4px;
+    button {
+      min-height: 38px;
+      gap: 5px;
+    }
   }
   .directory {
     position: static;
@@ -709,6 +802,9 @@
     .selectWindow {
       top: 4px;
       left: 5px;
+      max-width: calc(100% - 55px);
+      white-space: nowrap;
+      overflow: hidden;
     }
     .close {
       top: 4px;
@@ -717,6 +813,8 @@
     .stats {
       left: 4px;
       bottom: 4px;
+      padding: 1px 3px;
+      max-width: calc(100% - 8px);
     }
   }
   .screens[data-single='true'] .screen {
@@ -737,10 +835,24 @@
   .editor {
     padding: 0 12px 12px;
   }
+  .signature {
+    gap: 4px;
+    code {
+      font-size: 12px;
+    }
+  }
+  .search kbd {
+    display: none;
+  }
   .logPanel {
     height: 590px;
   }
   .connect {
     padding: 12px;
   }
+}
+// 页面全局焦点使用蓝色。深底视频上的操作改为亮色内描边，保证裁切容器内仍能辨认。
+.page .screen button:focus-visible {
+  outline: 2px solid #bde7ff;
+  outline-offset: -3px;
 }

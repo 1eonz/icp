@@ -1,10 +1,10 @@
 # ICP React 工程架构决策
 
-2026-12-16 · 设计基线 v1 · 仅方案，未创建新工程
+2026-12-17 · 联调台和隔离媒体实验 · [独立工程使用说明](../ICP-React/README.md)
 
-**在 `eSDK_JS/` 下建一个私有 npm 工程。React 负责调试页面，原 SDK 继续负责业务和通信，原播放器负责媒体。** 新页面与旧交付物分别构建、分别验收。上级应用继续按原路径引入原文件，不需要装 React、npm 或改调用方式。
+**React 工程位于 `ICP-React/`，与只读还原目录 `eSDK_JS/` 同级。** 单工程统一管理适配层、会话、业务、Demo、原运行文件和媒体实验。React 负责调试页面，原 SDK 继续负责业务和通信，原播放器负责真实媒体。上级应用继续按原路径引入原文件，无需安装 React、npm 或改调用方式。
 
-第一个可用版本只打通多窗口的登录、摄像头查询、监控、事件和释放。保留全部旧 Demo 作为对照。先量出原链路的解码和内存表现，再决定要改哪一段。具体文件、构建命令与验收见[构建与交付规范](build-contract.md)。
+首版已打通多窗口的离线登录、摄像头查询、监控、事件、释放和重开。原 SDK 与独立 UMP 有各自的联调入口，已分层验证页端、共享线程与原媒体样本，仍需真实接口和设备验收。具体文件和命令见[构建与交付规范](build-contract.md)，测试边界见[验证记录](validation.md)。
 
 ## 一、确定的边界
 
@@ -20,10 +20,10 @@
 
 ## 二、工程布局与依赖方向
 
-以下树以 `eSDK_JS/` 为根。标注“已有”的目录保持原位，其他均为规划。工作区外层的三个备份文件不参与构建。
+以下树以 `ICP-React/` 为根。开发和构建只读取新工程内的文件。只有首次提取运行材料和全量复核原件时才读取同级旧工程或还原索引。
 
 ```text
-eSDK_JS/
+ICP-React/
 ├─ package.json、package-lock.json    私有工程，统一开发、测试、构建命令
 ├─ vite.config.ts、tsconfig*.json     页面、浏览器逻辑、Node 工具各自的类型范围
 ├─ demo/                             Vite 多页入口
@@ -31,23 +31,24 @@ eSDK_JS/
 │  ├─ sdk/multi/index.html           多窗口 SDK
 │  └─ ump/standalone/index.html      独立 UMP
 ├─ src/
-│  ├─ app/                           每个页面的启动、依赖装配、错误边界
+│  ├─ app/                           每个页面的启动、依赖装配及离开时清理
 │  ├─ contracts/                     旧接口类型、事件、配置、回调、数据样例定义
 │  ├─ runtime/                       原脚本加载、浏览器环境与 DOM 适配
 │  │  ├─ sdk/                        ICPSDK 和 cloudICP 的访问入口
-│  │  └─ ump/                        UMPSDK 和 ICPUISDK 的访问入口
+│  │  ├─ ump/                        UMPSDK 和 ICPUISDK 的访问入口
+│  │  ├─ mock/                       目录解析、离线 SharedWorker、多标签分发
+│  │  └─ media/                      本地 H.264 编解码、Canvas 回退与资源回收
 │  ├─ session/                       页面会话、事件分发、订阅清理、通话关联
-│  ├─ services/                      auth、query、video、voice 等业务操作
+│  ├─ services/                      auth、query、video 快捷操作及目录调用
 │  ├─ hooks/                         React 订阅和跨页面复用逻辑
-│  ├─ components/                    复用的参数表单、播放容器、日志面板
-│  ├─ pages/                         按业务组织，私有内容就近放置
+│  ├─ components/                    跨页共用组件
+│  ├─ pages/                         home 与 workbench，表单、播放墙、日志就近放置
 │  └─ diagnostics/                   脱敏、限长日志、性能摘要，限新 Demo
 ├─ build/                            Node 工具、各入口文件清单、装配与校验
 ├─ tests/                            脱敏样例、契约、浏览器、交付和媒体回归
-├─ JS_DEV/                           已有，单窗口、多窗口和 UMP Demo 样本
-├─ JS_SDK/                           已有，接口、业务、共享线程、免插件模块
-├─ JS_UMP_SDK/                       已有，UMP 源码、样式与模板
-└─ WEB_PLAYER/                       已有，播放器、C/C++、WASM 与实验工程
+├─ mock/data/                        10 组脱敏后的业务样例
+├─ vendor/{sdk,ump,nested}/          旧 SDK、Worker、播放器、WASM 配套文件，按入口区分
+└─ dist/                             独立站点与报告，旧包另行暂存
 ```
 
 **依赖方向**为 `页面 / 组件 → Hooks → 业务服务 → 页面会话 → SDK 或 UMP 适配器 → 原运行时`。`app` 创建并注入会话，`contracts` 可被各层引用。通用组件只接收 props 与 `onXxx`。简单页面可直接调用已注入的服务，无需给每个 SDK 方法再写一个 Hook。
@@ -71,7 +72,7 @@ eSDK_JS/
 
 [JS_SDK/ICPSDK_UMP.js](../eSDK_JS/JS_SDK/ICPSDK_UMP.js) 是多窗口共享线程使用的 SDK 核心。面向上级的 UMP 界面入口在 [JS_UMP_SDK](../eSDK_JS/JS_UMP_SDK/ump-demo/html/js/huaweiSDK/UMP_JS_SDK.js)。保持两者职责清晰，避免按文件名把界面和线程一起打包。
 
-页面以 `pages/video-monitor/index.tsx` 和 `index.module.less` 为入口，私有内容放同级 `components/`、`constant/`、`utils/`。复杂监控页可拆为参数表单、画面网格、单个播放容器、事件时间线。表单和日志更新时保留原播放节点，列表的 key 使用稳定的窗口标识。新增代码与测试按[工程约定](../AGENTS.md)写详细中文注释，视频代码还需解释线程、输入输出、时间单位、数据所有权、释放责任和观测方法。
+工作台入口为 [pages/workbench/index.tsx](../ICP-React/src/pages/workbench/index.tsx) 和同级 `index.module.less`。私有的连接表单、目录、参数编辑器、播放墙和记录面板放在同级 `components/`。表单和日志更新时保留原播放节点，列表的 key 使用稳定的窗口标识。新增代码与测试按[工程约定](../AGENTS.md)写详细中文注释，视频代码还需解释线程、输入输出、时间单位、数据所有权、释放责任和观测方法。
 
 ## 三、运行时与数据流
 
@@ -83,13 +84,21 @@ eSDK_JS/
 4. **分发事件。** 先挂本地监听，再按该版本握手时机向 SDK 注册。[注册逻辑](../eSDK_JS/JS_SDK/JSSDK_interface/ICPSDK_ALL.js#L2709)在初始化前可能直接返回，并按 `eventType + eventName` 保存回调。同一事件保留一个底层订阅，向多个组件分发。原 Demo 的直接注册路径及媒体专用回调要分别核对，避免重复注册或覆盖内置处理。
 5. **结束与清理。** 组件卸载只清理自己的订阅、定时器和视图资源。活动窗口跨面板切换保持挂载。用户明确停止时调用原释放接口，等释放事件或按原失败路径处理后再回收节点。页面关闭遵循原握手和移交逻辑。主窗口登出、关闭标签、隐藏面板是三种动作。
 
-React 开发模式重复挂载、热更新和二次进入页面必须覆盖测试。会话在 React 树外创建并持有，Context 仅传递稳定引用，必要时用 `useSyncExternalStore` 订阅低频状态快照。播放器、DOM 用稳定 ref 对接。会话或运行时本身热更新时采用整页重载，避免新旧实例同时存活。
+会话由 [app/main.tsx](../ICP-React/src/app/main.tsx) 在 React 树外创建，以 props 传递稳定引用。[useWorkbench](../ICP-React/src/hooks/use-workbench.ts) 用 `useSyncExternalStore` 订阅低频状态快照。播放器、DOM 用稳定的 ID 和 ref 对接。页面离开时解绑观察者、撤销延迟任务，后退缓存恢复时重新握手。原 SDK 自己处理注销。开发模式的严格检查和返回重进已纳入测试，真实业务会话中的热更新仍应避免。
 
 [主从页判断](../eSDK_JS/JS_SDK/ICPSDK_Worker.js#L468)沿用原 SharedWorker。首个登记的页面成为主页，统一登录和登出有主页限制，关闭时按原逻辑转移。不要用本地存储再选一个主页。同一组合的标签要在相同浏览器分区、同源、相同 Worker URL 和名称下验证共享。新旧 Demo、不同组合的 Worker URL 不同，不能承诺跨入口共享登录态。若业务必须跨入口共享，需要单独验证部署映射和版本匹配。
 
-### 一次监控怎样走完整条链路
+### 怎样选择入口、编辑和切换画面
 
-首版调试页沿用原 Demo 的操作习惯。顶部选择配置、模式和登录操作，左侧选择接口和编辑参数，中间放画面，右侧按调用、回执、持续事件、错误分类展示。窗口与参数面板独立，改变筛选、翻页或切换接口不能中断播放。保留停止单路、清空日志、重新进入等操作，清空日志仅清理展示记录。
+[首页](../ICP-React/src/pages/home/index.tsx)按 SDK、UMP 和媒体实验区分入口，可直接启动离线监控。[工作台](../ICP-React/src/pages/workbench/index.tsx)顶部选择模式与登录，左侧查询设备或接口，中间先选业务、编辑参数并执行，再看四画面，右侧按请求、回执、事件和错误查看详情。离线目录支持 Ctrl+K，非认证 JSON 按记录编号在当前文档内保留，切换运行时不继承。窗口保持稳定的 ID，筛选与清日志不影响活动通话。放大单路时只暂停不可见的离线测试源并归还其画布缓冲，不销毁挂载点，不干预真实播放器。
+
+[监控墙](../ICP-React/src/pages/workbench/components/monitor-wall.tsx)将离线画布和本轮播放分开管理。`Sample` 随通话保留画布，`PreviewRun` 只在窗口可见时持有测试源和帧率统计。切回四画面后重新采样，页面会话仍保留首次接通和首绘时间。
+
+### 离线电话和入会如何退出
+
+[业务服务](../ICP-React/src/services/index.ts)基于样例另建窗口参数。仅离线 `explore_more` 的快捷参数使用单路演练，点呼为 `video.dialVideo`，入会为 `conf.joinConf`。本地共享线程按样例定时派发进度。页面等待通话号再调用一次对应的 `video.release` 或 `conf.exitVideoConf`。结束时共享线程取消这一路尚未发送的通知，离页时按端口清理，主标签登出才清理整个离线会话。模拟断流以本次接通时刻为起点，避免在振铃中就跳过播放。演练与监控互斥仅为本地演示限制，手工样例和原 SDK 保持各自调用入口。
+
+### 原监控请求与媒体链
 
 调试菜单按入口维护，登记原方法名、适用模式、参数样例、参数类型、调用条件、回调类型及关联事件。参考原 [query 数据集](../eSDK_JS/JS_DEV/Multi-Window/html/js/datasets/query-dataset.js#L88)和 [video 数据集](../eSDK_JS/JS_DEV/Multi-Window/html/js/datasets/video-dataset.js#L3)。首版优先提供可编辑参数和分类型结果，监控等有容器或持续事件的业务另配专用组件。模拟与真实适配器遵守同一组契约，页面明确显示当前数据来源。
 
@@ -110,12 +119,12 @@ React 开发模式重复挂载、热更新和二次进入页面必须覆盖测�
 
 ## 四、依赖选型
 
-以下为 2026-12-16 查询到的候选版本。版本用于首轮复现，仍需在实施时做干净安装、类型检查和浏览器验证。新根工程使用 npm，设置 `private: true`，直接依赖固定版本并提交锁文件，后续使用 `npm ci`。现有 Demo 的锁文件保留。
+以下为本机 2026-12-16 已安装并用于构建、类型检查和浏览器验证的组合。新根工程使用 npm，设置 `private: true`，直接依赖固定版本并使用一个 [package-lock.json](../ICP-React/package-lock.json)。后续用 `npm ci` 复现。现有 Demo 的锁文件保留。
 
 | 范围 | 推荐组合 | 选择依据 |
 | --- | --- | --- |
-| 开发环境 | Node.js 26 LTS、npm 11 | 统一开发机与构建机，实施时锁定经过验证的补丁版。上级部署静态文件无需 Node |
-| 新 Demo 运行依赖 | `react`、`react-dom` 同为 19.3.1，`antd` 6.7.4 | 用函数组件和 Hooks。表单、选择、表格和日志复用成熟组件。自定义播放容器，禁止弹窗销毁、虚拟滚动等机制回收活动画面 |
+| 开发环境 | Node.js 26.8.1、npm 11.19.0 | Node 直接执行工程内可擦除类型的 TS 脚本。上级部署静态文件无需 Node |
+| 新 Demo 运行依赖 | `react`、`react-dom` 同为 19.3.1，`antd` 6.7.4、`@ant-design/icons` 6.3.4 | 用函数组件和 Hooks。表单、选择和图标复用成熟组件。自定义播放容器，禁止弹窗销毁、虚拟滚动等机制回收活动画面 |
 | 构建及样式 | `vite` 8.4.4、`@vitejs/plugin-react` 6.3.1、`less` 4.9.1 | 多页构建、局部 Less、静态部署。新样式使用 CSS Modules，UMP 保留原 CSS 顺序和选择器，不引入全局重置 |
 | 类型 | `typescript` 6.0.3，`@types/react` 19.3.4、`@types/react-dom` 19.3.0、`@types/node` 26.6.12 | 新代码启用严格模式，浏览器和 Node 分开检查。编译与 `tsc --noEmit` 分开执行 |
 | 静态检查与格式 | `eslint` 10.17.0、`@eslint/js` 10.0.1、`typescript-eslint` 8.76.0、`eslint-plugin-react-hooks` 7.1.1、`prettier` 3.10.3 | 检查类型、Hooks 与依赖数组。`typescript-eslint` 的 TypeScript 范围为 `>=4.8.4 <6.1.0`，首期采用 6.0.3 |
@@ -124,11 +133,11 @@ React 开发模式重复挂载、热更新和二次进入页面必须覆盖测�
 
 候选依据包括 [Node 发布记录](https://nodejs.org/dist/index.json)、[React DOM](https://registry.npmjs.org/react-dom/19.3.1)、[Vite React 插件](https://registry.npmjs.org/@vitejs%2fplugin-react/6.3.1)、[typescript-eslint](https://registry.npmjs.org/typescript-eslint/8.76.0)、[Vitest](https://registry.npmjs.org/vitest/5.1.2) 的版本及依赖声明。浏览器支持范围按现有上级环境和真机矩阵确定，工具链的 Node 版本不能用来推断浏览器能力。
 
-**先控制直接依赖。** 新 Demo 用多页入口加页内标签或 hash，避免路由改变相对路径。状态优先组件 state、`useReducer` 和稳定会话引用。首期不引入 Umi、路由库、MobX、Redux、Axios、请求缓存库、事件总线或通用视频播放库。没有对应问题前保持现有通信和播放实现。旧 jQuery、YUV、编解码及 UMP 配套文件按原清单加载，禁止混用 npm 新版。后续如要在源码直接使用图标，再显式增加图标依赖。
+**先控制直接依赖。** 新 Demo 用多页入口加页内标签，避免路由改变相对路径。状态优先组件 state 和稳定会话引用。首期不引入 Umi、路由库、MobX、Redux、Axios、请求缓存库、事件总线或通用视频播放库。旧 jQuery、YUV、编解码及 UMP 配套文件按原清单加载，禁止混用 npm 新版。
 
 ## 五、视频与内存优化顺序
 
-**首轮先查积压和释放。** React 重构可以降低界面更新开销，无法直接修复解码器或 WASM 的资源问题。下面是静态排查线索，尚无真机性能结论。原理和源码练习见[从一帧视频读懂免插件监控](video-monitor.md)。
+**首轮先查积压和释放。** React 管理界面，解码器与 WASM 的问题需要在媒体链单独验证。离线慢消费对照中，逐帧确认会明显降低绘制吞吐，有界等待队列更值得继续验证。以下是各项的源码依据，实测数值、条件和未测范围见[验证记录](validation.md)，原理和源码练习见[从一帧视频读懂免插件监控](video-monitor.md)。
 
 | 顺序 | 现有证据与待验证问题 | 隔离实验与判断依据 |
 | --- | --- | --- |
@@ -139,6 +148,10 @@ React 开发模式重复挂载、热更新和二次进入页面必须覆盖测�
 | 5. 评估更大改动 | [C++ 的 DECODER](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm/web_player_wasm.cpp#L12)及时间戳等有共享状态 | 评估线程复用前先做逐流状态隔离、乱序和串流测试。绘制成为瓶颈再试 OffscreenCanvas。多线程 WASM 单独验证跨源隔离和嵌入影响，默认配置保持不变 |
 
 数据流中，`VideoFrame.close()` 释放当前持有的帧资源，ACK 通知发送方本次消息已消费。二者各有职责。即使确认数正常，也要结合绘制结果和画面延迟判断流畅度。
+
+[隔离实验](../ICP-React/tests/e2e/media-fixture.ts)仅匹配测试页指定的脚本路径、原始 SHA-256 和唯一逻辑片段。建链观察器记录每代连接，异步检查阻止失效采集器和播放器进入同号新通话。待绘帧保护在断链前清空暂存并关闭句柄。轻量组帧仅处理指定的合成 H.264 视频，纯视频压力对照另禁用 WASM 工厂，遇到降级请求即停止。注入点、实验回执和测量工具不进入站点。关闭测试文档后仍然加载整套原文件。
+
+[解码分段计数](../ICP-React/tests/e2e/decode-probe.ts)通过 Playwright 在稳定期首尾读取每个解码线程的数字快照。分别计量解码请求队列、已提交但尚未输出的任务、115 成功转移和页面收帧及绘制。浏览器内部排队只能结合多项数据推断。解码水位、消费确认和[发送窗口](../ICP-React/src/runtime/media/frame-window.ts)是独立对照，默认都关闭。
 
 **怎样判断解码方式。** 当前多窗口 [Worker 的首次初始化](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/video.play.worker.js#L423)只传三个参数，[解码器初始化](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/webcodecs.js#L50)支持的第四个参数 `forceAcceleration` 在这里没有传入。调试页应分别标出用户选择、实际传给解码器的偏好、浏览器能力探测和实测证据。`prefer-hardware` 仅表达偏好。没有底层证据时，实际硬件加速状态显示未知。
 
@@ -157,4 +170,4 @@ React 开发模式重复挂载、热更新和二次进入页面必须覆盖测�
 | 4 · 媒体专项 | 阶段 1 有基线且允许改内部文件后，可与业务迁移分开推进。每次实验只变一个因素 | 输出对照数据、兼容差异、回退结果。合格后再决定是否纳入新运行组合 |
 | 5 · 正式交付 | 对照真实交付包，确认构建来源、归档结构、部署路径和上级回归 | 满足[分级验收](build-contract.md#五验收与回退)后才可进入原发布流程 |
 
-当前最值得先拿到的是一份实际发给上级的完整包及对应部署路径，其次是目标浏览器、设备和典型监控规格。这些信息用于确定正式验收边界。当前架构和首个调试页面可以独立推进。
+已完成样本固定、独立工程、离线监控和单路视频电话与入会演练，独立 UMP 可加载原组件。语音、群组和短信可直达样例，专用交互及全业务事件尚未逐项迁移。后续接入验收需要实际发给上级的完整包、对应部署路径、目标浏览器和典型设备规格。媒体实验与原 SDK 分开，未替换生产算法。

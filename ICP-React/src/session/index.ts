@@ -15,6 +15,7 @@ import {
   type Update,
 } from '@/contracts/runtime';
 import { appendLog, stringifyForDisplay, type LogEntry } from '@/diagnostics/safe-log';
+import { CallRouting } from './call-routing';
 
 export interface Camera {
   target: string;
@@ -22,6 +23,8 @@ export interface Camera {
 }
 export type CallStatus = 'calling' | 'accepted' | 'connected' | 'stopping' | 'released' | 'failed';
 export interface Monitor {
+  /** 缺省仍是原监控。离线入会必须用 exitVideoConf，不能调用结束全体会议的 endConf。 */
+  preview?: Action['preview'];
   id: string;
   target: string;
   container: string;
@@ -60,6 +63,7 @@ export class PageSession {
   private started = false;
   // 仅存未拿到通话号的释放意图，以操作号隔离同一容器的两代呼叫，绝不缓存认证或媒体载荷。
   private readonly pendingStops = new Map<string, ApiEntry>();
+  private readonly routing = new CallRouting();
 
   constructor(profile: DemoProfile, source: Source, runtime: Runtime) {
     this.runtime = runtime;
@@ -106,10 +110,13 @@ export class PageSession {
       if (ended) {
         this.queryId = '';
         this.pendingStops.clear();
+        this.routing.clear();
+        clearTimeout(this.authTimer);
+        this.authId = '';
       }
       this.update({
         ...message.state,
-        ...(ended ? { cameras: [], total: 0, calls: [], queryStatus: 'idle' as const } : {}),
+        ...(ended ? { cameras: [], total: 0, calls: [], authBusy: false, queryStatus: 'idle' as const } : {}),
       });
       return;
     }
@@ -141,7 +148,10 @@ export class PageSession {
               (!real && reply.desc ? String(reply.desc) : '调用失败，请检查参数与会话状态');
         this.update({ error: method + ' · ' + detail });
         this.mapCalls((call) => {
-          if (call.id === id && isActive(call) && call.connected === undefined) return { ...call, status: 'failed' };
+          if (call.id === id && isActive(call) && call.connected === undefined) {
+            this.routing.remember(call.cid);
+            return { ...call, status: 'failed' };
+          }
           if (call.stopId === id && isActive(call))
             return {
               ...call,
@@ -154,7 +164,7 @@ export class PageSession {
         return;
       }
       if (cameraQuery) this.setCameras(reply);
-      if (method === 'video.monitorVideo')
+      if (method === 'video.monitorVideo' || method === 'video.dialVideo' || method === 'conf.joinConf')
         this.mapCalls((call) => (call.id === id && call.status === 'calling' ? { ...call, status: 'accepted' } : call));
     }
     if (phase === 'event') this.applyEvent(message);
@@ -186,19 +196,20 @@ export class PageSession {
     const target = String(value.callee ?? value.to ?? '');
     const { id, eventName } = event;
     const ended = eventName === 'OnCallRelease' || eventName === 'OnDialOutFailure';
-    if (!ended && !['OnCallConnect', 'OnDialOutProceeding', 'OnDialOutRinging'].includes(eventName ?? '')) return;
+    if (!eventName || (!ended && !['OnCallConnect', 'OnDialOutProceeding', 'OnDialOutRinging'].includes(eventName)))
+      return;
     if (value.calltype && value.calltype !== 'monitor') return;
+    const active = this.snapshot.calls.filter(isActive);
+    const selected =
+      this.snapshot.source === 'mock'
+        ? active.find((call) => call.id === id || call.stopId === id)
+        : this.routing.find(active, eventName, cid, target);
+    if (!selected) return;
     let ready: ApiEntry | undefined;
     this.mapCalls((call) => {
-      if (!isActive(call)) return call;
-      const match =
-        this.snapshot.source === 'mock'
-          ? call.id === id || call.stopId === id
-          : call.cid
-            ? cid === call.cid
-            : call.target === target;
-      if (!match) return call;
+      if (call !== selected) return call;
       if (ended) {
+        this.routing.remember(cid || call.cid);
         this.pendingStops.delete(call.id);
         return { ...call, status: eventName === 'OnCallRelease' ? 'released' : 'failed' };
       }
@@ -237,9 +248,15 @@ export class PageSession {
   }
 
   /** 调用参数只进入一次性请求，不把登录对象或完整原始事件保存在快照里。 */
-  invoke(entry: ApiEntry, input: Fields, scenario: Action['scenario'] = 'normal') {
+  invoke(entry: ApiEntry, input: Fields, scenario: Action['scenario'] = 'normal', preview?: Action['preview']) {
     if (this.disposed) return;
     const method = entry.domain + '.' + entry.method;
+    // 视频电话与入会快捷演练只绑定离线校准图，不把其参数或本地关联规则带进原始 SDK。
+    if (
+      preview &&
+      (this.snapshot.source !== 'mock' || method !== (preview === 'video' ? 'video.dialVideo' : 'conf.joinConf'))
+    )
+      throw new Error('当前入口不支持该离线演练');
     const id = 'op-' + ++this.nextId;
     this.update({ error: '' });
     if (method === 'auth.unifiedLogin' || method === 'auth.unifiedLogout') {
@@ -255,7 +272,7 @@ export class PageSession {
       this.queryId = id;
       this.update({ queryStatus: 'loading' });
     }
-    if (method === 'video.monitorVideo') {
+    if (method === 'video.monitorVideo' || preview) {
       const container = String(input.playerContainerID ?? '');
       const conflict = this.snapshot.calls.some((c) => c.container === container && isActive(c));
       // 同步拒绝时保留原窗口的画面，离线请求也要让用户看到 -2。
@@ -278,8 +295,9 @@ export class PageSession {
       if (old) this.pendingStops.delete(old.id);
       const call: Monitor = {
         id,
+        preview,
         container,
-        target: String(input.to ?? ''),
+        target: String(input.to ?? input.confId ?? ''),
         cid: '',
         status: 'calling',
         scenario,
@@ -288,7 +306,10 @@ export class PageSession {
       const calls = this.snapshot.calls.filter((item) => item.container !== container);
       this.update({ calls: [...calls, call] });
     }
-    if (method === 'video.release' && input.cid) {
+    if (
+      (method === 'video.release' || (this.snapshot.source === 'mock' && method === 'conf.exitVideoConf')) &&
+      input.cid
+    ) {
       this.mapCalls((call) =>
         call.cid === String(input.cid) && isActive(call)
           ? { ...call, stopId: id, stopRequested: true, status: 'stopping' }
@@ -296,7 +317,7 @@ export class PageSession {
       );
     }
     try {
-      this.runtime.invoke({ entry, input, id, scenario });
+      this.runtime.invoke({ entry, input, id, scenario, ...(preview ? { preview } : {}) });
     } catch {
       this.receive({
         kind: 'trace',
@@ -315,6 +336,7 @@ export class PageSession {
     this.disposed = true;
     clearTimeout(this.authTimer);
     this.pendingStops.clear();
+    this.routing.clear();
     this.listeners.clear();
     this.runtime.close();
   }
