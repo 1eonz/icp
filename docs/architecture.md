@@ -94,6 +94,10 @@ ICP-React/
 
 [监控墙](../ICP-React/src/pages/workbench/components/monitor-wall.tsx)将离线画布和本轮播放分开管理。`Sample` 随通话保留画布，`PreviewRun` 只在窗口可见时持有测试源和帧率统计。切回四画面后重新采样，页面会话仍保留首次接通和首绘时间。
 
+### 轮巡的业务边界
+
+多窗口 SDK 的免插件页面将 `video.videoPoll` 解析为面板入口。调度器 [VideoPolling](../ICP-React/src/session/video-polling.ts) 由页面会话创建，单个计时器依次拉起独立的 `pollCell`、等回执、倒计时、等释放，再确认播放器映射和容器清空。UI 只展示低频状态，重渲染不会重复启动。停止和登出取消待执行任务，切换业务保留活动宿主。普通监控墙的全部释放只作用于常规窗口。重复目标、主席退会以及配套 Worker 版本差异见[上游对照](upstream-sync.md)。
+
 ### 离线电话和入会如何退出
 
 [业务服务](../ICP-React/src/services/index.ts)基于样例另建窗口参数。仅离线 `explore_more` 的快捷参数使用单路演练，点呼为 `video.dialVideo`，入会为 `conf.joinConf`。本地共享线程按样例定时派发进度。页面等待通话号再调用一次对应的 `video.release` 或 `conf.exitVideoConf`。结束时共享线程取消这一路尚未发送的通知，离页时按端口清理，主标签登出才清理整个离线会话。模拟断流以本次接通时刻为起点，避免在振铃中就跳过播放。演练与监控互斥仅为本地演示限制，手工样例和原 SDK 保持各自调用入口。

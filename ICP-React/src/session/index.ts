@@ -16,6 +16,7 @@ import {
 } from '@/contracts/runtime';
 import { appendLog, stringifyForDisplay, type LogEntry } from '@/diagnostics/safe-log';
 import { CallRouting } from './call-routing';
+import { idlePoll, VideoPolling, type PollState } from './video-polling';
 
 export interface Camera {
   target: string;
@@ -34,10 +35,13 @@ export interface Monitor {
   started: number;
   connected?: number;
   firstDraw?: number;
+  /** 进度通知可以先于接口回执到达，轮巡等待单独观察回执。 */
+  replied?: boolean;
   stopId?: string;
   stopRequested?: boolean;
 }
 export interface Snapshot extends RuntimeState {
+  poll: PollState;
   logs: LogEntry[];
   cameras: Camera[];
   total: number;
@@ -64,11 +68,19 @@ export class PageSession {
   // 仅存未拿到通话号的释放意图，以操作号隔离同一容器的两代呼叫，绝不缓存认证或媒体载荷。
   private readonly pendingStops = new Map<string, ApiEntry>();
   private readonly routing = new CallRouting();
+  readonly polling: VideoPolling;
 
   constructor(profile: DemoProfile, source: Source, runtime: Runtime) {
     this.runtime = runtime;
+    // 离线 Worker 按端口先销毁通话再发事件。原版额外要求 SDK 媒体映射和 DOM 均已清空。
+    this.polling = new VideoPolling(
+      this,
+      (poll) => this.update({ poll }),
+      (hosts) => !this.disposed && (source === 'mock' || runtime.pollHostsFree?.(hosts) === true),
+    );
     this.snapshot = {
       ...initialState(profile, source),
+      poll: idlePoll,
       logs: [],
       cameras: [],
       total: 0,
@@ -108,6 +120,7 @@ export class PageSession {
     if (message.kind === 'state') {
       const ended = this.snapshot.isLoggedIn && !message.state.isLoggedIn;
       if (ended) {
+        this.polling.reset();
         this.queryId = '';
         this.pendingStops.clear();
         this.routing.clear();
@@ -116,7 +129,9 @@ export class PageSession {
       }
       this.update({
         ...message.state,
-        ...(ended ? { cameras: [], total: 0, calls: [], authBusy: false, queryStatus: 'idle' as const } : {}),
+        ...(ended
+          ? { poll: idlePoll, cameras: [], total: 0, calls: [], authBusy: false, queryStatus: 'idle' as const }
+          : {}),
       });
       return;
     }
@@ -165,7 +180,11 @@ export class PageSession {
       }
       if (cameraQuery) this.setCameras(reply);
       if (method === 'video.monitorVideo' || method === 'video.dialVideo' || method === 'conf.joinConf')
-        this.mapCalls((call) => (call.id === id && call.status === 'calling' ? { ...call, status: 'accepted' } : call));
+        this.mapCalls((call) =>
+          call.id === id && isActive(call)
+            ? { ...call, replied: true, status: call.status === 'calling' ? 'accepted' : call.status }
+            : call,
+        );
     }
     if (phase === 'event') this.applyEvent(message);
   };
@@ -247,7 +266,7 @@ export class PageSession {
     this.mapCalls((item) => (item.id === call.id ? { ...item, status: 'stopping', stopRequested: true } : item));
   }
 
-  /** 调用参数只进入一次性请求，不把登录对象或完整原始事件保存在快照里。 */
+  /** 返回内部操作号供轮巡关联同步回执。未登记请求时返回 undefined，不改变原 SDK 的方法返回值。 */
   invoke(entry: ApiEntry, input: Fields, scenario: Action['scenario'] = 'normal', preview?: Action['preview']) {
     if (this.disposed) return;
     const method = entry.domain + '.' + entry.method;
@@ -327,6 +346,7 @@ export class PageSession {
         data: '该调用在当前运行时不可用，请核对登录状态、方法和参数。',
       });
     }
+    return id;
   }
   clear = () => this.update({ logs: [], error: '' });
   dismiss = () => this.update({ error: '' });
@@ -334,6 +354,7 @@ export class PageSession {
   close() {
     if (this.disposed) return;
     this.disposed = true;
+    this.polling.reset();
     clearTimeout(this.authTimer);
     this.pendingStops.clear();
     this.routing.clear();

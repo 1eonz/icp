@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react';
 import { AppstoreOutlined, BorderOutlined, VideoCameraOutlined, CloseOutlined } from '@ant-design/icons';
 import { Button } from 'antd';
 import { containers } from '@/services/monitor';
+import { pollHosts } from '@/session/video-polling';
 import { startPreview, type SampleStats } from '@/runtime/media/preview';
 import { isActive, type Monitor, type Snapshot } from '@/session';
 import styles from '../index.module.less';
@@ -24,7 +25,7 @@ const labels = {
 };
 
 /** 画布随通话存在，单画面切换只卸载本地播放任务，不重建画布或下方的原播放器容器。 */
-function Sample({
+export function Sample({
   slot,
   call,
   visible,
@@ -82,7 +83,8 @@ function PreviewRun({
 /** 窗口顺序固定。单路放大时保留挂载点和 SDK 子节点，隐藏的离线源单独停止生产。 */
 export default function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw }: Props) {
   const [single, setSingle] = useState(false);
-  const active = state.calls.filter(isActive);
+  // 普通监控墙和轮巡分别管理释放，避免误停轮巡或让计数超过四个常规挂载点。
+  const active = state.calls.filter((call) => isActive(call) && !pollHosts.includes(call.container));
   const original = state.source === 'original';
   const current = state.calls.find((call) => call.container === containers[selected]);
   const flow = original && state.profile === 'sdk' && state.mode === 'wssflow';

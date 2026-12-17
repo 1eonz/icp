@@ -52,7 +52,8 @@ npm run dev
 ### 样例与兼容范围
 
 - `mock/data/` 来自用户提供的 10 份业务数据，保留 209 条脱敏样例，其中 58 条资料标注有实测依据。摄像头只展示实际返回的 5 条明细，另显示样本声明的总量 157。样例数量不等于验收过的接口数。
-- `conf.exitVideoConf` 有两条记录，保留两条供对照。`video.videoPoll` 属于旧页面轮巡，原 SDK 未声明同名方法，界面保留说明并禁止误调。`video.switchWindow` 样例虽省略参数标记，调用仍按原方法传对象。
+- `conf.exitVideoConf` 有两条记录，保留两条供对照。`video.switchWindow` 样例虽省略参数标记，调用仍按原方法传对象。
+- 多窗口 SDK 的 `explore_more` 登录后，选择“轮巡”或目录中的 `video.videoPoll`，设置 1 至 16 路、至少 5 秒间隔和分辨率。离线可点“填入模拟号码”。每秒启动一路，整组释放并确认清理后才重新启动。普通四画面和轮巡分别停止。释放超时后可点“复查释放”。页面复用 `monitorVideo` 和 `release`，未新增 SDK 接口。详见[上游对照](../docs/upstream-sync.md)。
 - `vendor/sdk/` 和 `vendor/ump/` 都显示 `026.100.090`，页端和部分媒体实现字节不同。`vendor/nested/` 单独保留内嵌 `026.100.070`，不混入当前站点。原 `explore_one` 单窗口缺配套文件，尚未开放。
 - 原联调页只展示能观察到的阶段。接通时如果缺少原播放器首次绘制的可靠回调，首绘保留为「—」。离线画面为 640 × 360、目标 15 fps 的校准图，具备条件时使用 H.264 编解码，否则明确显示 Canvas。真实视频性能要在媒体模拟器或设备上另测。
 
@@ -82,7 +83,7 @@ npm run preview
 | `npm run test:compare` | 双路 WebCodecs 正常与禁绘、单路 WASM 复制与转移独占 I420 缓冲区，分别交错运行三轮 |
 | `npm run test:cycles` | 默认 20 轮开停，`ICP_CONTROL` 可设为 `clear-log` 或 `revoke-url` 分别复测 |
 | `npm run test:stability` | 默认连续播放 180 秒并观察 30 秒，细节见[验证记录](../docs/validation.md) |
-| `npm run verify:original` | 有本地还原索引时，全量比对同级旧树。日常构建没有此依赖 |
+| `npm run verify:original` | 有本地还原索引时，严格比对同级旧树。同步至 `e106fe6` 后已知 9 个上游差异，日常构建没有此依赖 |
 | `npm run prepare:runtime` | 缺失旧运行文件时，从同级完整旧树按锁补充，不覆盖不同版本 |
 | `npm run import:mock -- --source="含 data 的目录"` | 重新转换本批样例并更新 mock 摘要。仅在换资料时显式执行，需复核脱敏结果 |
 

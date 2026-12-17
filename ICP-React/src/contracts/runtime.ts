@@ -57,6 +57,8 @@ export interface Runtime {
   invoke: (action: Action) => void;
   /** 只解绑当前页面自己的资源。 */
   close: () => void;
+  /** 仅原版多窗口 SDK 轮巡复用容器前读取。映射未知时禁止自动重开。 */
+  pollHostsFree?: (hosts: readonly string[]) => boolean;
   /** 显式加载或连接仅在原运行时模式提供。 */
   load?: () => Promise<void>;
   connect?: (environment: Environment) => void;

@@ -22,7 +22,7 @@ export function command(name: string): Action {
  * 可控的回调顺序。生产适配器保留多次回调，测试里主动投递迟到事件和同步拒绝，
  * 无需依赖 setTimeout 抢在浏览器或设备之前发送下一条消息。
  */
-export function harness(source: Source = 'mock') {
+export function harness(source: Source = 'mock', pollHostsFree?: Runtime['pollHostsFree']) {
   const requests: Action[] = [];
   let emit: Report = () => {
     throw new Error('未启动测试会话');
@@ -30,6 +30,8 @@ export function harness(source: Source = 'mock') {
   let starts = 0;
   let closes = 0;
   const runtime: Runtime = {
+    // 原 SDK 的释放事件和媒体映射可分步清理，轮巡用例单独控制映射是否可复用。
+    pollHostsFree,
     start(listener) {
       starts++;
       emit = listener;

@@ -4,6 +4,8 @@
 
 ## 当前落点
 
+已快进接收至 `e106fe6` 的 18 个上游提交。先看[上游对照](upstream-sync.md)。免插件工作台支持独立 1 至 16 路轮巡和整组释放复用。严格原树校验与初始备份有 9 个已核对的上游文件差异，原版站点锁定文件不变。不要重新导入或提交本地 MSP 文件。
+
 **首页、工作台和离线电话会议演练已完成本轮重构，媒体层已在本机复现并隔离验证两类停流问题。** 原版 SDK、Worker、WASM 和交付路径保持不变。实验需由 Playwright 明确加载，直接运行新 Demo 仍使用原文件。现场崩溃的根因未确定。
 
 - 开发在 [ICP-React/](../ICP-React/)，与只读的 `eSDK_JS/` 同级。分支 `main`，React 初始基线为 `aa38235`，同级 MSP 工程在 `5698a4b` 导入。调试台、隔离实验源码和配套文档随仓库管理。换会话先看 `git status --short --branch` 和 `git log -3 --oneline`，保留本地未提交及未跟踪文件。原始测试报告、浏览器轨迹及截图保存在本机，另行复测前请保留需要的证据。
@@ -25,7 +27,7 @@
 ## 下一步按顺序推进
 
 1. **P0 查长时间回落与崩溃。** Chrome 九路已追到停流后 30 秒，三秒后仍有回落。保留本轮报告，按相同输入和同样喂流时钟交错多轮，延长播放和停流观察。分别记录页面收到的帧与显式关闭数、专用线程、音频、采集、定时器、提交量和工作集。结合目标设备的脱敏崩溃时间和浏览器诊断记录定位，避免强行制造内存耗尽。
-2. **P0 继续定位多路瓶颈。** 分段计数已覆盖 RTP 帧尾、组帧、实际解码提交、输出、转移、接收和绘制。下一步用同一路序号追踪成功发送、页面开始处理和 131 返回，区分首条确认前的突发、跨线程等待和消费时间。保留超时失败报告，不放宽原有 1000 ms 门限。另需核对 Firefox 送包不足与帧尾到组帧的差额。未运行的档位不能线性外推，原 SDK 的 130 个能力单位与模拟器性能分开解释。需补音频、H.265、乱序、真实丢包、软解回退、截图、录像、媒体透传和多消费者场景。
+2. **P0 继续定位多路瓶颈。** 已按本路 115 序号追到关闭和 131 返回。Firefox 九路 30 秒启动限流降低交付等待，最慢绘制无提升。帧尾至组帧的本轮差额可由入口保护解释。下一步交错复测并分离送包不足、页面调度和解码开销，保留超时失败报告与 1000 ms 门限。未运行的档位不能线性外推，原 SDK 的 130 个能力单位与模拟器性能分开解释。需补音频、H.265、乱序、真实丢包、软解回退、截图、录像、媒体透传和多消费者场景。
 3. **P1 继续业务迁移。** 离线取号和挂断已覆盖，后续用脱敏验收材料核对真实点呼和会议的拒绝条件、重连、退会及多标签语义，补齐语音、群组和消息的专用操作。真实授权前不碰账号或内置日志通道。继续保留三个独立入口和稳定播放容器。
 4. **交付前核验。** 需要真实上级交付清单、单窗口成套材料、目标浏览器设备与获准的联调环境。实验不会自动进入原 SDK。保留旧交付整套文件作为回退基线，新增站点可以独立撤下。
 
@@ -74,6 +76,20 @@ $env:ICP_LADDER_TRACE = '1'
 $env:ICP_LADDER_COOL_SECONDS = '30'
 npm run test:ladder -- --grep '分档播放与安全停止 1080'
 Remove-Item Env:ICP_LADDER_DEMUX, Env:ICP_LADDER_CLOCK, Env:ICP_LADDER_TRACE, Env:ICP_LADDER_COOL_SECONDS
+
+# 逐帧交付对照，前面每档 10 秒，九路采 30 秒。保留旧报告后再运行。
+$env:ICP_BROWSER = 'firefox'
+$env:ICP_LADDER_DEMUX = 'video-only'
+$env:ICP_LADDER_CLOCK = 'aligned'
+$env:ICP_LADDER_TRACE = '1'
+$env:ICP_LADDER_TIMELINE = '1'
+$env:ICP_LADDER_LAST_SECONDS = '30'
+foreach ($variant in @('original', 'startup')) {
+  $env:ICP_LADDER_QUEUE = $variant
+  npm run test:ladder -- --grep '分档播放与安全停止 1080'
+}
+Remove-Item Env:ICP_BROWSER, Env:ICP_LADDER_DEMUX, Env:ICP_LADDER_CLOCK, Env:ICP_LADDER_TRACE
+Remove-Item Env:ICP_LADDER_TIMELINE, Env:ICP_LADDER_LAST_SECONDS, Env:ICP_LADDER_QUEUE
 ```
 
 报告在本地 `ICP-React/dist/reports/`，Git 忽略此目录。复测会覆盖同名报告。改界面时运行 `npm run dev`，打开[离线监控演示](http://127.0.0.1:5173/sdk/multi/index.html?demo=1)。完成一个阶段就更新本页的当前落点与[验证记录](validation.md)。

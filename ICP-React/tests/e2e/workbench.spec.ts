@@ -77,6 +77,66 @@ test('入口、登录、查询、首绘、单路重开与清空日志互不干�
   await expect(page.getByText('Mock 登录')).toBeVisible();
 });
 
+/** 保持普通监控已连接，验证轮巡分组释放、切换面板后的宿主身份和停止入口。 */
+test('轮巡跨轮复用挂载点，切换接口后停止不误挂普通监控', async ({ page }) => {
+  await start(page);
+  await page.getByRole('button', { name: '轮巡', exact: true }).click();
+  const panel = page.getByRole('region', { name: '视频轮巡' });
+  await expect(panel.locator('[id^=pollCell]')).toHaveCount(16);
+  await panel.getByLabel('路数').fill('2');
+  await panel.getByLabel('间隔（秒）').fill('5');
+  await panel.getByLabel('轮巡 ISDN').fill('8801002，8801002');
+  await panel.getByText('开始轮巡').click();
+  await expect(panel.getByRole('status')).toContainText('ISDN 重复');
+  await panel.getByLabel('轮巡 ISDN').fill('8801002，8801003');
+  const host = await page.locator('#pollCell1').elementHandle();
+  await panel.getByText('开始轮巡').click();
+  // 画布有宽度时首帧仍可能在途。实际取校准图黄色条中心像素，确认两路都已绘制再截屏。
+  const checkFrames = () =>
+    expect
+      .poll(() =>
+        panel.locator('canvas').evaluateAll(
+          (canvases) =>
+            canvases.filter((element) => {
+              const canvas = element as HTMLCanvasElement;
+              if (!canvas.width) return false;
+              const pixel = canvas.getContext('2d')!.getImageData(208, 136, 1, 1).data;
+              return pixel[0]! > 180 && pixel[1]! > 150 && pixel[2]! < 145;
+            }).length,
+        ),
+      )
+      .toBe(2);
+  await checkFrames();
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'poll.png', fullPage: true });
+  await expect(panel.getByRole('heading')).toContainText('第 2 轮', { timeout: 12000 });
+  await checkFrames();
+  await page.getByRole('button', { name: '监控', exact: true }).click();
+  expect(await host?.evaluate((node) => node.isConnected)).toBe(true);
+  await panel.getByText('停止轮巡').click();
+  await expect(panel).toHaveCount(0);
+  await expect(page.getByTestId('window-0').locator('canvas[width="640"]')).toHaveCount(1);
+  await expect(page.getByTestId('event-feed')).not.toContainText('video.videoPoll');
+  await page.getByText('全部释放').click();
+  await expect(page.locator('canvas')).toHaveCount(0);
+});
+
+/** 通过旧资料的同名目录记录进入，验证窄屏溢出和错峰期停止，避免隐式调用伪接口。 */
+test('手机轮巡输入、目录入口和逐路启动中停止', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(sdk);
+  await page.getByText('Mock 登录').click();
+  await page.getByRole('button', { name: '接口目录' }).click();
+  await page.getByLabel('目录搜索').fill('videoPoll');
+  await page.getByTestId('api-video.videoPoll#1').click();
+  await page.getByText('填入模拟号码').click();
+  await page.getByText('开始轮巡').click();
+  await page.getByText('停止轮巡').click();
+  await expect(page.getByTestId('poll-status')).toContainText('已停止');
+  await expect(page.locator('canvas')).toHaveCount(0);
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'poll-mobile.png', fullPage: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 test('跨标签共享、主页面移交、UMP 入口隔离', async ({ page, context }) => {
   await start(page);
   const secondary = await context.newPage();

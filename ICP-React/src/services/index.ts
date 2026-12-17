@@ -2,6 +2,7 @@
 import type { ApiEntry } from '@/contracts/mock';
 import { fields, type Action, type Fields } from '@/contracts/runtime';
 import type { Monitor, PageSession } from '@/session';
+import type { PollInput } from '@/session/video-polling';
 import { containers, getAction, monitorInput } from './monitor';
 
 /** 所有快捷入口和手工 JSON 调用共用相同的契约，禁止复用旧 SDK 已改写的对象。 */
@@ -28,6 +29,10 @@ export function createServices(session: PageSession, catalog: ApiEntry[]) {
     },
     query: { cameras: () => send('query.queryCameras', {}) },
     video: {
+      /** 页面轮巡组合两条原方法，不执行目录中只作导航的 videoPoll。 */
+      startPolling: (input: PollInput) =>
+        session.polling.start(input, lookup('video.monitorVideo'), lookup('video.release')),
+      stopPolling: session.polling.stop,
       rehearsalInput,
       monitor(to: string, slot: number, fmt: string, scenario: Action['scenario']) {
         const entry = lookup('video.monitorVideo');
@@ -55,7 +60,7 @@ export function createServices(session: PageSession, catalog: ApiEntry[]) {
     invoke(entry: ApiEntry, input: Fields, scenario: Action['scenario']) {
       if (entry.method === 'monitorVideo' && !containers.some((id) => id === input.playerContainerID))
         throw new Error('请选择 playerDiv1 至 playerDiv4 中的一个挂载点');
-      if (entry.method === 'videoPoll') throw new Error('videoPoll 是旧页面的轮巡面板，未登记为 SDK 方法。');
+      if (entry.method === 'videoPoll') throw new Error('请使用视频轮巡面板，videoPoll 未登记为 SDK 方法。');
       session.invoke(entry, input, scenario);
     },
   };

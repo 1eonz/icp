@@ -16,6 +16,18 @@ import { legacy, loadLegacy, preparePlayer, type SdkInstance, type UmpInstance }
 import { dispatch, endsSession, subscribeEvents } from './dispatch';
 import { createUmpReleases, invokeUmp, startUmp } from '../ump/adapter';
 
+// 原页面经典脚本以顶层 const 声明映射，不能从 window 同名属性读取。仅声明类型，不向全局写入。
+declare const _mediaWssMap: ReadonlyMap<unknown, { playerContainerID?: string }>;
+
+/** 与原 monitorVideo 的容器占用检查对应。只返回布尔值，不保留播放器、连接或其他标签页的 cid。 */
+export function pollHostsFree(hosts: readonly string[]) {
+  if (typeof _mediaWssMap === 'undefined' || !(_mediaWssMap instanceof Map)) return false;
+  for (const item of _mediaWssMap.values()) {
+    if (item?.playerContainerID && hosts.includes(item.playerContainerID)) return false;
+  }
+  return hosts.every((id) => document.getElementById(id)?.childElementCount === 0);
+}
+
 /** 原版按标签路由，主从关系交给其 SharedWorker。状态不够确定时保留“SDK 管理”，不另选一次主页。 */
 export function createOriginalRuntime(profile: DemoProfile): Runtime {
   let state = initialState(profile, 'original');
@@ -187,6 +199,7 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
       player.then(init).catch(fail);
     },
     invoke,
+    pollHostsFree,
     close() {
       disposed = true;
       releases.cancel();

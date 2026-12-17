@@ -9,6 +9,7 @@ import {
   SwapOutlined,
   PlayCircleOutlined,
   VideoCameraOutlined,
+  SyncOutlined,
   PhoneOutlined,
   TeamOutlined,
   AudioOutlined,
@@ -25,6 +26,7 @@ import { containers, methodOf } from '@/services/monitor';
 import Directory from './components/directory';
 import Connection from './components/connection';
 import MonitorWall from './components/monitor-wall';
+import PollPanel from './components/poll-panel';
 import LogPanel from './components/log-panel';
 import Editor from './components/editor';
 import styles from './index.module.less';
@@ -38,6 +40,7 @@ interface Props {
 /** 常用操作指向原目录的精确方法。点击仅选择，必须再次确认执行，不会因切换标签自动呼叫。 */
 const shortcuts = [
   ['video.monitorVideo', '监控', VideoCameraOutlined],
+  ['video.videoPoll', '轮巡', SyncOutlined],
   ['video.dialVideo', '视频电话', PhoneOutlined],
   ['conf.joinConf', '视频会议', TeamOutlined],
   ['voice.dial', '语音', AudioOutlined],
@@ -59,6 +62,8 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const { running, begin } = useDemo(state, services, demo);
   const monitor = catalog.find((entry) => methodOf(entry) === 'video.monitorVideo');
   const entry = catalog.find((row) => row.id === selected) ?? monitor;
+  const showPoll = entry?.method === 'videoPoll' && state.profile === 'sdk' && state.mode === 'explore_more';
+  const polling = state.poll.phase !== 'idle';
   const role = { main: '主标签页', secondary: '次标签页', sdk: 'SDK 管理' }[state.pageRole];
   const title = state.profile === 'sdk' ? '多窗口 SDK' : '独立 UMP';
 
@@ -120,7 +125,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
             className={styles.mode}
             value={state.mode}
             aria-label="离线回放模式"
-            disabled={state.status !== 'ready' || running || state.authBusy || state.calls.some(isActive)}
+            disabled={state.status !== 'ready' || polling || running || state.authBusy || state.calls.some(isActive)}
             onChange={(event) => location.assign('./index.html?mode=' + event.target.value)}
           >
             {profileModes[state.profile].map((mode) => (
@@ -142,6 +147,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
             onClick={begin}
             disabled={
               running ||
+              polling ||
               !services ||
               state.status !== 'ready' ||
               (!state.isLoggedIn && state.pageRole !== 'main') ||
@@ -195,6 +201,8 @@ export default function Workbench({ session, runtime, demo }: Props) {
           <div id="operation">
             <nav className={styles.shortcuts} aria-label="常用业务">
               {shortcuts.map(([method, name, Icon]) => {
+                if (method === 'video.videoPoll' && (state.profile !== 'sdk' || state.mode !== 'explore_more'))
+                  return null;
                 const item = catalog.find((row) => methodOf(row) === method);
                 return (
                   <button
@@ -209,7 +217,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
                 );
               })}
             </nav>
-            {entry && services ? (
+            {showPoll ? null : entry && services ? (
               <Editor
                 key={entry.id}
                 entry={entry}
@@ -230,6 +238,10 @@ export default function Workbench({ session, runtime, demo }: Props) {
               <p className={styles.empty}>正在读取接口样例…</p>
             )}
           </div>
+          {/* 切换到其他接口时保留所有轮巡宿主和停止入口。关闭轮巡并确认释放后才可以卸载。 */}
+          {services && (showPoll || polling) && (
+            <PollPanel state={state} services={services} onFirstDraw={session.noteFirstDraw} />
+          )}
           <MonitorWall
             state={state}
             selected={slot}

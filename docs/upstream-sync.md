@@ -1,0 +1,37 @@
+# 旧工程更新与 React 对照
+
+2026-12-17。对照范围为 `89f9494..e106fe6`，共 18 个上游提交。以 Git 快进接收上游文件。开发和验证仍使用 [runtime-lock.json](../ICP-React/build/runtime-lock.json) 指定的组合，未从相邻工程重新导入。以下旧工程路径相对 `eSDK_JS/`。
+
+## 变化清单
+
+| 上游提交 | 核对到的行为 | 新工程对应处理 |
+| --- | --- | --- |
+| `15ea045`、`cba1f0b` | 多窗口 Demo 的 CSS、HTML 增加轮巡参数、独立宫格、悬浮窗和会议挂断相关处理 | [轮巡面板](../ICP-React/src/pages/workbench/components/poll-panel.tsx)和[监控墙](../ICP-React/src/pages/workbench/components/monitor-wall.tsx)各管自己的容器。真实登录参数留空，不导入任何账号或口令 |
+| `9579209` | [script.js](../eSDK_JS/JS_DEV/Multi-Window/html/js/script.js) 组合监控和释放、切换面板，改用事件注册入口 | [VideoPolling](../ICP-React/src/session/video-polling.ts) 负责轮次。原适配器的 [subscribeEvents](../ICP-React/src/runtime/sdk/dispatch.ts) 已按对象注册和去重 |
+| `8be255b`、`bf6ef0b`、`d4ec141` | 中英文条目和视频数据集新增 `videoPoll` 导航项 | 现有脱敏目录已有 `video.videoPoll#1`。增加中文工作台入口，保留原样例数和通用调用保护。没有新增 SDK 方法 |
+| `336d914` | [SharedWorker 源文件](../eSDK_JS/JS_SDK/ICPSDK_Worker.js) 在已登录时向新端口发 `loginContext`，并去掉端口判空，主页退出改用 `this._localDeamonWs.send` | 锁定的页面与线程文件没有同步升级。保留原握手、主从移交与登录广播，禁止把上下文拷到 React、日志或存储 |
+| `bf45b95` | 免插件 `buildWebsocketCon` 在缺少 `userInfo.param/ws` 时增加警告 | 本次差异不改变域名选择和报文。未把警告当作补充会话或重试的指令 |
+| `2749d59` | [播放器源码](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm-player/lib/player/video-player.js) 的 `changeVideResolution` 在悬浮窗内改外窗并限制在视口内，画布用 CSS 跟随，尺寸观察延迟 200 ms | React 离线画布原已由 CSS 跟随容器。保留原播放器和普通容器。源码 `#destroyRender` 断开观察器，但未见撤销已排队的防抖任务，`handleResize` 有空画布保护。重建播放器包前仍需验证连续缩放中停止、重开和多实例隔离 |
+| `ab19ab6`、`4cc16d6`、`fba5221`、`abfc972`、`7ad63ad`、`7791592`、`3886c5e`、`88b0aee`、`e106fe6` | MSP 三套目录新增 9 个证书相关文件 | 无 React 运行依赖，不复制到站点、测试、日志或本次开发提交。上游出现密钥文件，应由维护方核实用途和轮换需要 |
+
+## 轮巡的调用边界
+
+多窗口 [HTML](../eSDK_JS/JS_DEV/Multi-Window/html/index.html) 实际加载同目录的 `js/huaweiSDK/ICPSDK_ALL.js`、`js/msp-plugin.js` 和 `js/script.js`，SDK 使用 `js/huaweiSDK/worker.js`。本轮只改了 Demo 及部分分散源码，未改这三个运行文件。不能根据源码更新推断已交付的脚本变化。
+
+1. 选择 SDK 的 `explore_more`。默认 16 路、60 秒、1080P。支持 1 至 16 个唯一 ISDN、最短 5 秒、720P 和 D1。切换路数重置间隔。使用 `pollCell1` 至 `pollCell16`，普通四画面仍为 `playerDiv1` 至 `playerDiv4`。
+2. 每隔 1 秒调用一次 `video.monitorVideo`，每次创建独立对象。沿用旧面板的 `monitorParam`，其中窗口选项 `mode` 为字符串 `wssflow`，`videoResizeMode` 为数字 0。全局仍是免插件模式。服务器请求由原 Worker 构造，操作 301 未改。
+3. **同号保护有意保留。** 旧面板传 `runPolling: true`。锁定 [worker.js](../ICP-React/vendor/sdk/js/huaweiSDK/worker.js#L25149) 早已有此分支，`createNewCopyMonitor` 按主叫和目标查找，未用发起标签过滤。已接通时可先释放他页的同号流并回成功。React 轮巡省略此可选字段，保留普通多窗口重复目标的 `-5`，同页已知冲突在启动前提示。手工 JSON、原 SDK 和上级应用不变。
+4. 末路下发后最多等 8 秒回执。每轮播放倒计时结束，按本轮页面操作号取出仍活动的通话，交给 `PageSession.stop`。缺少 `cid` 时等本路进度补发。释放回执不能代替结束事件。最多等 3 秒释放事件，之后每 300 ms 只读检查映射和挂载点，最多 6 秒。离线共享线程在派发释放事件前已删除该通话。
+5. 旧面板超过等待上限仍会重开。React 在未确认时暂停重开，显示“复查释放”。原请求在途不会重发，明确拒绝后可重试。用户停止立即撤销未启动项，释放中停止只取消下一轮。切面板保留活动容器。离页、登出清掉调度，原生命周期负责端口和媒体回收。避免反复扫描新页面或其他窗口的通话号。
+
+## 暂不迁入的行为
+
+- 旧悬浮窗在退会回执为 `-5` 且有会议号时尝试 `endConf`。锁定 Worker 的 `exitVideoConf` 确有主席不可直接离会的拒绝分支。结束全会影响所有成员，工作台的单路退会仍只发 `exitVideoConf`，保留显式结束全会的独立调用。需分主席、普通成员、振铃和会议号已变更场景验收。
+- `changeMdcAddress` 中的 `CHANGEMDCIP` 传入请求类型、枚举和参数，现有 `dispatch.event.register` 接收事件配置对象。不能据此认定修改地址成功。保持原接口和消息路径，待配套版本验证。
+- 新 Worker 源码对缺失端口直接投递，普通函数调用的 `this` 也未必拥有本地守护连接。异常可能中断后续清理，属于静态风险。待有配套打包文件再覆盖失效端口、主窗口退出、晚加入页面的登录态和媒体建链。此次未执行发布脚本。
+
+## 校验与回退
+
+按原始索引只读遍历 1392 个文件，9 个内容差异与 Git 中旧 JS 工程的变化一致，无缺失。严格 `npm run verify:original` 会在 `JS_DEV/Multi-Window/html/css/main.css` 首次不一致时报错。不要改备份、清单、锁或还原树来掩盖差异。开发站点用 `npm run check`、`npm run build` 和 `npm run verify:demo` 独立核对，详见[验证记录](validation.md)。
+
+回退新工作台时使用上一个 React 站点整套文件。上游源码、旧应用、三套不同运行材料和 MSP 目录不随新站点回退。
