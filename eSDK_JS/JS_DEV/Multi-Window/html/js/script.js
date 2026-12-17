@@ -435,24 +435,24 @@ var uiManager = {
                 printLog(data, true);
             }
         }
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnVDMStatusNotify", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnTalkingGroupStatusChange", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnTalkingGroupFixedMemberChange", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnTalkingGroupTerminalMemberChange", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnDynamicGroupStateChange", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnDynamicGroupMemberChange", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnDynamicGroupOptFailed", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnPatchGroupStateChange", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnPatchGroupMemberChange", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnDynamicGroupMemberChangeFailure", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ModuleNotify", "eventName": "OnDisConnection", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnUserStatusNotify", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnUserStatusNotify", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnGroupCallStatusNotify", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnTalkingGroupMemberChange", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MsNotify", "eventName": "OnRecvStateMsgNotify", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnUpdateMsp", "callback": func});
-        sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnMspInstallRunStatus", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnVDMStatusNotify", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnTalkingGroupStatusChange", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnTalkingGroupFixedMemberChange", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnTalkingGroupTerminalMemberChange", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnDynamicGroupStateChange", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnDynamicGroupMemberChange", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnDynamicGroupOptFailed", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnPatchGroupStateChange", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnPatchGroupMemberChange", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnDynamicGroupMemberChangeFailure", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"ModuleNotify", "eventName": "OnDisConnection", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnUserStatusNotify", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnUserStatusNotify", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnGroupCallStatusNotify", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnTalkingGroupMemberChange", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"MsNotify", "eventName": "OnRecvStateMsgNotify", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnUpdateMsp", "callback": func});
+        cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnMspInstallRunStatus", "callback": func});
 
         this.refreshPage();
     },
@@ -525,7 +525,7 @@ var uiManager = {
                     });
                 }
             }
-            sendMsg2ShareWorker(MessageType.REQUEST, ReqEnum.WEBSOCKET.CHANGEMDCIP, param)
+            cloudICP.dispatch.event.register(MessageType.REQUEST, ReqEnum.WEBSOCKET.CHANGEMDCIP, param)
         }
         return;
     },
@@ -928,285 +928,758 @@ function registerEvent() {
 
 // 语音通知
 function registerVoiceNotifyEvent(func) {
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnUserStatusNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnDialOutProceeding", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnDialOutRinging", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnCallConnect", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnDialOutFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnCallRelease", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnDialInRinging", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnConnectProceeding", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnHalfDialConnectProceeding", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnStartRecvHalfDial", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnStopRecvHalfDial", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnTransferReject", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnTransferAccept", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnTransferSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnTransferFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnTransferNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnCancelTransferFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnCancelTransferSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnHalfDuplexPTTAccept", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnHalfDialFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnBreakOffFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnBreakOffSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnHalfDialSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnStartDiscreetlistenSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnStartDiscreetlistenFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnStopDiscreetlistenSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnStopDiscreetlistenFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnDiscreetlistenStart", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnDiscreetlistenStop", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnHoldSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnHoldFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnUnholdSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnUnholdFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnInterceptSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnInterceptFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnCallException", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnReceiveDTMF", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "MRSInfoNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnLinkedPhoneNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnTalkingPrempted", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VoiceNotify", "eventName": "OnSpeech2Text", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnUserStatusNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnDialOutProceeding", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnDialOutRinging", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnCallConnect", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnDialOutFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnCallRelease", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnDialInRinging", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnConnectProceeding", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnHalfDialConnectProceeding", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnStartRecvHalfDial", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnStopRecvHalfDial", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnTransferReject", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnTransferAccept", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnTransferSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnTransferFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnTransferNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnCancelTransferFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnCancelTransferSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnHalfDuplexPTTAccept", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnHalfDialFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnBreakOffFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnBreakOffSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnHalfDialSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnStartDiscreetlistenSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnStartDiscreetlistenFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnStopDiscreetlistenSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnStopDiscreetlistenFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnDiscreetlistenStart", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnDiscreetlistenStop", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnHoldSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnHoldFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnUnholdSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnUnholdFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnInterceptSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnInterceptFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnCallException", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnReceiveDTMF", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "MRSInfoNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnLinkedPhoneNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnTalkingPrempted", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VoiceNotify", "eventName": "OnSpeech2Text", "callback": func});
 }
 
 // 视频通知
 function registerVideoNotifyEvent(func) {
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VideoNotify", "eventName": "OnVideoDispatchRequest", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VideoNotify", "eventName": "OnVideoDispatchFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VideoNotify", "eventName": "OnVideoDispatchSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VideoNotify", "eventName": "OnVideoDispatchStatusNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VideoNotify", "eventName": "OnCancelVideoDispatchSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VideoNotify", "eventName": "OnCancelVideoDispatchFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VideoNotify", "eventName": "OnStartVideoUploadWallSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VideoNotify", "eventName": "OnStartVideoUploadWallFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VideoNotify", "eventName": "OnStopVideoUploadWallSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"VideoNotify", "eventName": "OnStopVideoUploadWallFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VideoNotify", "eventName": "OnVideoDispatchRequest", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VideoNotify", "eventName": "OnVideoDispatchFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VideoNotify", "eventName": "OnVideoDispatchSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VideoNotify", "eventName": "OnVideoDispatchStatusNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VideoNotify", "eventName": "OnCancelVideoDispatchSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VideoNotify", "eventName": "OnCancelVideoDispatchFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VideoNotify", "eventName": "OnStartVideoUploadWallSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VideoNotify", "eventName": "OnStartVideoUploadWallFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VideoNotify", "eventName": "OnStopVideoUploadWallSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"VideoNotify", "eventName": "OnStopVideoUploadWallFailure", "callback": func});
 }
 
 // 组呼通知
 function registerGroupCallNotifyEvent(func) {
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnGroupCallStatusNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallPTTStart", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallPTTNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallPTTSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallPTTIdle", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallPTTRecv", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallStart", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallStop", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallRelease", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallPTTFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallJoinNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnAddTalkingGroupTempUserSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnAddTalkingGroupTempUserFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnTalkingGourpEmergencyCallStart", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnQueryPDTGroupSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnQueryPDTGroupFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnSetListenGroupSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "OnSetListenGroupFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupCallNotify", "eventName": "GroupMRSInfoNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnGroupCallStatusNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallPTTStart", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallPTTNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallPTTSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallPTTIdle", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallPTTRecv", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallStart", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallStop", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallRelease", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallPTTFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnTalkingGroupCallJoinNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnAddTalkingGroupTempUserSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnAddTalkingGroupTempUserFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnTalkingGourpEmergencyCallStart", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnQueryPDTGroupSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnQueryPDTGroupFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnSetListenGroupSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "OnSetListenGroupFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupCallNotify", "eventName": "GroupMRSInfoNotify", "callback": func});
 }
 
 // 群组通知
 function registerGroupNotifyEvent(func) {
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnTalkingGroupStatusChange", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnTalkingGroupMemberChange", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnDynamicGroupMemberChange", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnDynamicGroupChangeSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnChangePatchGroupFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnPatchGroupStatusChange", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnPatchGroupMemberChange", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnDynamicGroupMemberChangeFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnDynamicGroupOptFailed", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnPatchGroupOptFailed", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnChangePatchGroupMemberFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnTalkingGroupMemberChangeFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GroupNotify", "eventName": "OnExternalAddressBookChange", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnTalkingGroupStatusChange", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnTalkingGroupMemberChange", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnDynamicGroupMemberChange", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnDynamicGroupChangeSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnChangePatchGroupFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnPatchGroupStatusChange", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnPatchGroupMemberChange", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnDynamicGroupMemberChangeFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnDynamicGroupOptFailed", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnPatchGroupOptFailed", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnChangePatchGroupMemberFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnTalkingGroupMemberChangeFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GroupNotify", "eventName": "OnExternalAddressBookChange", "callback": func});
 }
 
 // 短彩信通知
 function registerMsNotifyEvent(func) {
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MsNotify", "eventName": "OnSendDispSMSResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MsNotify", "eventName": "OnRecvDispSMSNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MsNotify", "eventName": "OnDispSMSModuleNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MsNotify", "eventName": "OnSendDispMMSResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MsNotify", "eventName": "OnRecvDispMMSNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MsNotify", "eventName": "OnDispMMSModuleNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MsNotify", "eventName": "OnRecvStateMsgNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MsNotify", "eventName": "OnSMSAck", "callback": func}); 
+    cloudICP.dispatch.event.register({"eventType":"MsNotify", "eventName": "OnSendDispSMSResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MsNotify", "eventName": "OnRecvDispSMSNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MsNotify", "eventName": "OnDispSMSModuleNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MsNotify", "eventName": "OnSendDispMMSResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MsNotify", "eventName": "OnRecvDispMMSNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MsNotify", "eventName": "OnDispMMSModuleNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MsNotify", "eventName": "OnRecvStateMsgNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MsNotify", "eventName": "OnSMSAck", "callback": func}); 
 }
 
 // GIS通知
 function registerGisNotifyEvent(func) {
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GisNotify", "eventName": "OnSubscribeGISResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GisNotify", "eventName": "OnUnSubscribeGISResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GisNotify", "eventName": "OnRecvGISNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"GisNotify", "eventName": "OnRecvGISTrackNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GisNotify", "eventName": "OnSubscribeGISResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GisNotify", "eventName": "OnUnSubscribeGISResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GisNotify", "eventName": "OnRecvGISNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"GisNotify", "eventName": "OnRecvGISTrackNotify", "callback": func});
 }
 
 // 资源通知
 function registerResourceNotifyEvent(func) {
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ResourceNotify", "eventName": "OnPushConnectSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ResourceNotify", "eventName": "OnPushConnectFail", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ResourceNotify", "eventName": "OnPushGetTokenFail", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ResourceNotify", "eventName": "ResultOfMappingBetweenIsdn2Gbid", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"ResourceNotify", "eventName": "OnPushConnectSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"ResourceNotify", "eventName": "OnPushConnectFail", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"ResourceNotify", "eventName": "OnPushGetTokenFail", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"ResourceNotify", "eventName": "ResultOfMappingBetweenIsdn2Gbid", "callback": func});
 }
 
 // 模块通知
 function registerModuleNotifyEvent(func) {
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ModuleNotify", "eventName": "OnDisConnection", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ModuleNotify", "eventName": "OnConnection", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ModuleNotify", "eventName": "OnDispatchKickOutNotifyEvent", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ModuleNotify", "eventName": "OnModifyPasswordNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ModuleNotify", "eventName": "OnDeleteAccountNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ModuleNotify", "eventName": "OnSetLinkedPhoneSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ModuleNotify", "eventName": "OnSetLinkedPhoneFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ModuleNotify", "eventName": "OnWebcodecsSupport", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"ModuleNotify", "eventName": "OnWebcodecsNotSupport", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"ModuleNotify", "eventName": "OnDisConnection", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"ModuleNotify", "eventName": "OnConnection", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"ModuleNotify", "eventName": "OnDispatchKickOutNotifyEvent", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"ModuleNotify", "eventName": "OnModifyPasswordNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"ModuleNotify", "eventName": "OnDeleteAccountNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"ModuleNotify", "eventName": "OnSetLinkedPhoneSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"ModuleNotify", "eventName": "OnSetLinkedPhoneFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"ModuleNotify", "eventName": "OnWebcodecsSupport", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"ModuleNotify", "eventName": "OnWebcodecsNotSupport", "callback": func});
 }
 
 // 会议通知
 function registerPhoneConfNotifyEvent(func) {
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnCreateConfSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnCreateConfFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnEndConfSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnEndConfFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnSubscribeConfSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnSubscribeConfFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnUnsubscribeConfSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnUnsubscribeConfFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfDialInRinging", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfDialOutRinging", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfConnect", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfRelease", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnMuteConfMemberSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnMuteConfMemberFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnUnmuteConfMemberSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnUnmuteConfMemberFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnSetSpokenMemberSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnSetSpokenMemberFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnMuteConfSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnMuteConfFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnUnmuteConfSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnUnmuteConfFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnBroadcastMixPictureSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnBroadcastMixPictureFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnCancelBroadcastMixPictureSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnCancelBroadcastMixPictureFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnBroadcastConfMemberSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnCancelBroadcastConfMemberSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnBroadcastConfMemberFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnWatchConfMemberSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnWatchConfMemberFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnWatchMixPictureSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnWatchMixPictureFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnHangupConfMemberSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnHangupConfMemberFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnCallConfMemberSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnCallConfMemberFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnHoldConfSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnHoldConfFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnUnholdConfSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnUnholdConfFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfStatusNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryConfListByAttendeeResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryRecordURLByConfIDResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryVWallDisplayMatrixInfoResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryConfWallInfoResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnStartConfUploadWallSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnStartConfUploadWallFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnStopConfUploadWallSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnStopConfUploadWallFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnAddConfMembersSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnAddConfMembersFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryVDCAddressBookSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryVDCAddressBookFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfException", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnDelConfMembersSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnDelConfMembersFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfProxyFloorSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfProxyFloorFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryContinuousPresenceInfoResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnApplyFloor", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfSetChairmanSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfSetChairmanFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfProlongTimeSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfProlongTimeFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfLockVideoSourceSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfLockVideoSourceFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfUnLockVideoSourceSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfUnLockVideoSourceFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfLockConfSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfLockConfFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfUnLockConfSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnConfUnLockConfFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnRecvConfListNotifySuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnRecvConfListNotifyFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryConfereeAddressBookSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryConfereeAddressBookFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryConferenceByIdSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryConferenceByIdFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnModifyConfSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnModifyConfFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryCasConfInfosSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryCasConfInfosFailure", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryOrgTreeSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryOrgTreeFail", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryAreaOrgInfoSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryAreaOrgInfoFail", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryConfURLSuccess", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"PhoneConfNotify", "eventName": "OnQueryConfURLFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnCreateConfSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnCreateConfFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnEndConfSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnEndConfFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnSubscribeConfSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnSubscribeConfFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnUnsubscribeConfSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnUnsubscribeConfFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfDialInRinging", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfDialOutRinging", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfConnect", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfRelease", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnMuteConfMemberSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnMuteConfMemberFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnUnmuteConfMemberSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnUnmuteConfMemberFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnSetSpokenMemberSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnSetSpokenMemberFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnMuteConfSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnMuteConfFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnUnmuteConfSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnUnmuteConfFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnBroadcastMixPictureSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnBroadcastMixPictureFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnCancelBroadcastMixPictureSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnCancelBroadcastMixPictureFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnBroadcastConfMemberSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnCancelBroadcastConfMemberSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnBroadcastConfMemberFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnWatchConfMemberSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnWatchConfMemberFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnWatchMixPictureSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnWatchMixPictureFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnHangupConfMemberSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnHangupConfMemberFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnCallConfMemberSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnCallConfMemberFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnHoldConfSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnHoldConfFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnUnholdConfSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnUnholdConfFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfStatusNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryConfListByAttendeeResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryRecordURLByConfIDResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryVWallDisplayMatrixInfoResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryConfWallInfoResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnStartConfUploadWallSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnStartConfUploadWallFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnStopConfUploadWallSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnStopConfUploadWallFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnAddConfMembersSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnAddConfMembersFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryVDCAddressBookSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryVDCAddressBookFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfException", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnDelConfMembersSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnDelConfMembersFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfProxyFloorSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfProxyFloorFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryContinuousPresenceInfoResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnApplyFloor", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfSetChairmanSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfSetChairmanFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfProlongTimeSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfProlongTimeFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfLockVideoSourceSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfLockVideoSourceFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfUnLockVideoSourceSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfUnLockVideoSourceFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfLockConfSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfLockConfFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfUnLockConfSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnConfUnLockConfFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnRecvConfListNotifySuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnRecvConfListNotifyFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryConfereeAddressBookSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryConfereeAddressBookFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryConferenceByIdSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryConferenceByIdFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnModifyConfSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnModifyConfFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryCasConfInfosSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryCasConfInfosFailure", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryOrgTreeSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryOrgTreeFail", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryAreaOrgInfoSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryAreaOrgInfoFail", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryConfURLSuccess", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"PhoneConfNotify", "eventName": "OnQueryConfURLFailure", "callback": func});
 }
 
 // MSP通知
 function registerMSPNotifyEvent(func) {
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnGetSoundDeviceResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnGetVolumeResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnSetVolumeResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnSetRingVolumeResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnMuteSpeakerResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnUnmuteSpeakerResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnMuteMicResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnUnmuteMicResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnQuerySoundDeviceResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnAssignSoundDeviceResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnSendToDTMFResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnVDMStatusNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnGetResolutionResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnHideVideoWindowResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnWindowOnTopResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnWindowDragEnableResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnWindowShowBorderResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnWindowOperateNotify", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnUpdateMsp", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnCreateWindowResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnDestroyWindowResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnMspInstallRunStatus", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnSetMediaModeResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnDownloadProgressEvent", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnInstallMspEvent", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnUpgradeMspVersionResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnVideoRotate", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnQueryVideoInfoResult", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnMspVideoMpvWindowRequest", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "OnMspFilterLimit", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnGetSoundDeviceResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnGetVolumeResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnSetVolumeResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnSetRingVolumeResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnMuteSpeakerResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnUnmuteSpeakerResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnMuteMicResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnUnmuteMicResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnQuerySoundDeviceResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnAssignSoundDeviceResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnSendToDTMFResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnVDMStatusNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnGetResolutionResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnHideVideoWindowResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnWindowOnTopResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnWindowDragEnableResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnWindowShowBorderResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnWindowOperateNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnUpdateMsp", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnCreateWindowResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnDestroyWindowResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnMspInstallRunStatus", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnSetMediaModeResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnDownloadProgressEvent", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnInstallMspEvent", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnUpgradeMspVersionResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnVideoRotate", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnQueryVideoInfoResult", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnMspVideoMpvWindowRequest", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "OnMspFilterLimit", "callback": func});
     
 }
 
 // MSP通知，透传音视频数据给上层用户，这里用于调测，缓存数据存储demo页面下载，确认数据是否正常。
 function registerMSPNotifyNotifyMediaDataEvent(func) {
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"MSPNotify", "eventName": "onMediaNotify", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"MSPNotify", "eventName": "onMediaNotify", "callback": func});
 }
 
 // AI通知
 function registerAINotifyEvent(func) {
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"AINotify", "eventName": "OnAIAbstract", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"AINotify", "eventName": "OnAIChat", "callback": func});
-    sendMsg2ShareWorker(MessageType.EVENT, ReqEnum.REGISTER.EVENTREGISTER, {"eventType":"AINotify", "eventName": "OnAIConf2Text", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"AINotify", "eventName": "OnAIAbstract", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"AINotify", "eventName": "OnAIChat", "callback": func});
+    cloudICP.dispatch.event.register({"eventType":"AINotify", "eventName": "OnAIConf2Text", "callback": func});
 }
+
+/**
+ * 免插件视频轮巡
+ * 策略：
+ *   1. 启动：每隔 1s 逐路向独立的 pollCell 容器拉起 monitorVideo，
+ *      避免整组同时加载 wasm 造成 load timeout；
+ *   2. 到间隔：先释放当前整组（按容器 pollCell 从 _mediaWssMap 反查 cid），
+ *      等旧条目清理完成后再整组重新拉起；
+ *   3. 停止：清定时器并释放当前整组，不再重开。
+ * 说明：轮巡使用独立的 pollCell 容器，不复用 .video-box，避免被悬浮窗逻辑接管。
+ */
+(function () {
+    var DEFAULT_CELL_COUNT = 16; // 默认轮巡路数
+    var cellCount = DEFAULT_CELL_COUNT; // 当前轮巡路数，由“路数”输入框决定
+    var MAX_CELL_COUNT = 16;     // 路数上限
+    var DEFAULT_INTERVAL = 60;   // 默认轮巡间隔（秒）
+    var START_STAGGER = 1000;    // 逐路错峰启动间隔
+    var START_TIMEOUT = 8000;    // 最后一路上报后，整组下发最长等待时间
+    var RELEASE_TIMEOUT = 3000;  // 整组释放最长等待时间
+    var RESTART_DELAY = 300;     // 重开前轮询旧 cid 是否已清理的间隔
+    var RESTART_WAIT_MAX = 6000; // 等待旧 cid 从 _mediaWssMap 清理的最长时间
+    var MIN_INTERVAL = 5;
+
+    var state = 'idle';          // idle | starting | running | stopping
+    var active = false;          // 是否处于“已启动”状态（包含整组重开的等待窗口）
+    var isdns = [];
+    var interval = DEFAULT_INTERVAL;
+    var fmt = '1080P';
+    var cycle = 0;
+    var pending = 0;
+    var groupTimer = null;
+    var countdownTimer = null;
+    var countdownLeft = 0;
+    var restartTimer = null;
+    var stoppingToRestart = false;
+
+    function byId(id) { return document.getElementById(id); }
+
+    function setStatus(text) {
+        var el = byId('poll-status');
+        if (el) el.textContent = text;
+    }
+
+    function setCountdown(text) {
+        var el = byId('poll-countdown');
+        if (el) el.textContent = text;
+    }
+
+    function updateButtons() {
+        var startBtn = byId('poll-start-btn');
+        var stopBtn = byId('poll-stop-btn');
+        var countInput = byId('poll-count');
+        if (startBtn) startBtn.disabled = active;
+        if (stopBtn) stopBtn.disabled = !active;
+        if (countInput) countInput.disabled = active || state !== 'idle';
+    }
+
+    function cellEl(index) { return byId('pollCell' + (index + 1)); }
+
+    function setCellLabel(index, text) {
+        var el = cellEl(index);
+        if (!el) return;
+        var label = el.querySelector('.poll-cell-label');
+        if (label) label.textContent = text;
+    }
+
+    function setCellStatus(index, text, playing) {
+        var el = cellEl(index);
+        if (!el) return;
+        var status = el.querySelector('.poll-cell-status');
+        if (status) {
+            status.textContent = text;
+            status.title = text;
+        }
+        if (playing) el.classList.add('is-playing');
+        else el.classList.remove('is-playing');
+    }
+
+    function resetCells() {
+        for (var i = 0; i < cellCount; i++) {
+            setCellLabel(i, String(i + 1));
+            setCellStatus(i, '空闲', false);
+        }
+    }
+
+    function readCellCount() {
+        var el = byId('poll-count');
+        var n = parseInt(el ? el.value : '', 10);
+        if (isNaN(n)) return DEFAULT_CELL_COUNT;
+        if (n < 1) return 1;
+        return n > MAX_CELL_COUNT ? MAX_CELL_COUNT : n;
+    }
+
+    // 按当前路数重建宫格：只在停止状态调用，避免删除正在播放的容器
+    // 列数按“尽量少行”取：1~2 路按路数分列，3~9 路 3 列，10~16 路 4 列
+    function ensureGrid() {
+        var grid = byId('poll-grid');
+        if (!grid) return;
+        var cols = cellCount <= 2 ? cellCount : (cellCount > 9 ? 4 : 3);
+        grid.style.gridTemplateColumns = 'repeat(' + cols + ', 1fr)';
+        if (grid.children.length === cellCount) return;
+        var html = '';
+        for (var i = 0; i < cellCount; i++) {
+            html += '<div id="pollCell' + (i + 1) + '" class="poll-cell">' +
+                '<span class="poll-cell-label">' + (i + 1) + '</span>' +
+                '<span class="poll-cell-status">空闲</span></div>';
+        }
+        grid.innerHTML = html;
+    }
+
+    // 套用默认轮巡间隔（60s）
+    function applyDefaultInterval() {
+        var el = byId('poll-interval');
+        if (el) el.value = DEFAULT_INTERVAL;
+    }
+
+    // 同步路数与格子；resetInterval 只在用户手动切换路数时为 true，进入面板/刷新不覆盖手改值
+    function syncCells(resetInterval) {
+        if (active || state !== 'idle') return;
+        cellCount = readCellCount();
+        if (resetInterval) applyDefaultInterval();
+        ensureGrid();
+        resetCells();
+        setCountdown('');
+        setStatus('空闲');
+    }
+
+    function readConfig() {
+        cellCount = readCellCount();
+        var isdnInput = byId('poll-isdns');
+        var raw = isdnInput ? String(isdnInput.value) : '';
+        // 兼容英文/中文逗号、空格和换行
+        var list = raw.split(/[,，\s]+/).filter(function (item) { return !!item; });
+        if (list.length !== cellCount) {
+            setStatus('请按 ' + cellCount + ' 路输入 ' + cellCount + ' 个 ISDN，当前 ' + list.length + ' 个');
+            return false;
+        }
+        var seen = {};
+        for (var i = 0; i < list.length; i++) {
+            if (seen[list[i]]) {
+                setStatus('ISDN 重复：' + list[i]);
+                return false;
+            }
+            seen[list[i]] = true;
+        }
+
+        var intervalInput = byId('poll-interval');
+        var iv = parseInt(intervalInput ? intervalInput.value : '', 10);
+        if (isNaN(iv) || iv < MIN_INTERVAL) {
+            setStatus('轮巡间隔不能小于 ' + MIN_INTERVAL + ' 秒');
+            return false;
+        }
+
+        var fmtSelect = byId('poll-fmt');
+        var f = fmtSelect && fmtSelect.value ? fmtSelect.value : '1080P';
+
+        isdns = list;
+        interval = iv;
+        fmt = f;
+        return true;
+    }
+
+    // 免插件模式下 SDK 用 _mediaWssMap 维护 cid -> { playerContainerID, player, ... }，
+    // 这里按轮巡容器 pollCell1~16 反查 cid（cloudICP.util 在免插件构建中没有 callStatusMgr）。
+    function collectPollCids() {
+        var cids = [];
+        try {
+            if (typeof _mediaWssMap === 'undefined' || !_mediaWssMap || typeof _mediaWssMap.forEach !== 'function') {
+                return cids;
+            }
+            _mediaWssMap.forEach(function (item, cid) {
+                if (item && typeof item.playerContainerID === 'string' && item.playerContainerID.indexOf('pollCell') === 0) {
+                    cids.push(cid);
+                }
+            });
+        } catch (e) {
+            console.warn('collectPollCids failed:', e);
+        }
+        return cids;
+    }
+
+    function monitorCell(index) {
+        var isdn = isdns[index];
+        setCellLabel(index, isdn);
+        setCellStatus(index, '连接中', false);
+        try {
+            cloudICP.dispatch.video.monitorVideo({
+                to: isdn,
+                playerContainerID: 'pollCell' + (index + 1),
+                monitorParam: {
+                    fmt: fmt,
+                    mute: '0',
+                    confirm: '0',
+                    camera: '0',
+                    mode: 'wssflow',
+                    videooffer: '3',
+                    videoResizeMode: 0
+                },
+                runPolling: true,
+                callback: function (data) {
+                    var rsp = data && data.rsp !== undefined ? String(data.rsp) : '';
+                    if (rsp === '0') {
+                        setCellStatus(index, '监控中', true);
+                    } else {
+                        setCellStatus(index, '失败 ' + rsp + (data && data.desc ? '：' + data.desc : ''), false);
+                    }
+                    cellDone();
+                }
+            });
+        } catch (e) {
+            setCellStatus(index, '异常：' + e.message, false);
+            cellDone();
+        }
+    }
+
+    // 一路下发结束（成功/失败/异常/停止跳过）统一计数，归零后结束本组启动
+    function cellDone() {
+        pending--;
+        if (pending <= 0) finishStart();
+    }
+
+    function monitorAll() {
+        state = 'starting';
+        updateButtons();
+        cycle++;
+        pending = cellCount;
+        setStatus('正在拉起第 ' + cycle + ' 轮 ' + cellCount + ' 路...');
+        setCountdown('');
+        if (groupTimer) clearTimeout(groupTimer);
+        groupTimer = setTimeout(function () {
+            groupTimer = null;
+            finishStart();
+        }, (cellCount - 1) * START_STAGGER + START_TIMEOUT);
+
+        for (var i = 0; i < cellCount; i++) {
+            (function (index, delay) {
+                setTimeout(function () {
+                    if (!active) {
+                        // 停止时不再继续拉起剩余的格子，等计数归零后统一释放
+                        cellDone();
+                        return;
+                    }
+                    monitorCell(index);
+                }, delay);
+            })(i, i * START_STAGGER);
+        }
+    }
+
+    function finishStart() {
+        if (state !== 'starting') return;
+        if (groupTimer) {
+            clearTimeout(groupTimer);
+            groupTimer = null;
+        }
+        if (!active) {
+            releaseAll(false);
+            return;
+        }
+        state = 'running';
+        updateButtons();
+        setStatus('轮巡中：第 ' + cycle + ' 轮');
+        startCountdown();
+    }
+
+    function startCountdown() {
+        stopCountdownTimer();
+        countdownLeft = interval;
+        setCountdown('距整组重开 ' + countdownLeft + 's');
+        countdownTimer = setInterval(function () {
+            countdownLeft--;
+            if (countdownLeft > 0) {
+                setCountdown('距整组重开 ' + countdownLeft + 's');
+                return;
+            }
+            stopCountdownTimer();
+            setCountdown('');
+            if (state === 'running' && active) releaseAll(true);
+        }, 1000);
+    }
+
+    function stopCountdownTimer() {
+        if (countdownTimer) {
+            clearInterval(countdownTimer);
+            countdownTimer = null;
+        }
+    }
+
+    function releaseAll(restart) {
+        var shouldRestart = !!restart && active;
+        stoppingToRestart = shouldRestart;
+        state = 'stopping';
+        updateButtons();
+        stopCountdownTimer();
+        setCountdown('');
+        setStatus(shouldRestart ? ('正在释放第 ' + cycle + ' 轮 ' + cellCount + ' 路...') : '正在停止轮巡...');
+
+        var cids = collectPollCids();
+
+        if (cids.length === 0) {
+            finishRelease();
+            return;
+        }
+
+        var left = cids.length;
+        var finished = false;
+        var done = function () {
+            if (finished) return;
+            left--;
+            if (left <= 0) {
+                finished = true;
+                finishRelease();
+            }
+        };
+        if (groupTimer) clearTimeout(groupTimer);
+        groupTimer = setTimeout(function () {
+            groupTimer = null;
+            if (!finished) {
+                finished = true;
+                finishRelease();
+            }
+        }, RELEASE_TIMEOUT);
+
+        cids.forEach(function (cid) {
+            try {
+                cloudICP.dispatch.video.release({ cid: cid, callback: done });
+            } catch (e) {
+                console.warn('release failed, cid:', cid, e);
+                done();
+            }
+        });
+    }
+
+    function finishRelease() {
+        if (groupTimer) {
+            clearTimeout(groupTimer);
+            groupTimer = null;
+        }
+        var restart = stoppingToRestart && active;
+        stoppingToRestart = false;
+
+        for (var i = 0; i < cellCount; i++) {
+            setCellStatus(i, restart ? '待重新拉起' : '已停止', false);
+        }
+
+        if (!restart) {
+            state = 'idle';
+            setStatus('已停止');
+            setCountdown('');
+            updateButtons();
+            return;
+        }
+
+        state = 'idle';
+        setStatus('第 ' + cycle + ' 轮已释放，准备重新拉起...');
+        waitRestart(Date.now());
+    }
+
+    // release 回调只代表信令成功，媒体面 cid 条目可能稍后才从 _mediaWssMap 清理；
+    // 等 pollCell 条目清空再重开，避免 monitorVideo 因容器仍被占用直接返回 -2。
+    function waitRestart(startAt) {
+        if (!active || state !== 'idle') {
+            restartTimer = null;
+            return;
+        }
+        if (collectPollCids().length === 0 || Date.now() - startAt >= RESTART_WAIT_MAX) {
+            restartTimer = null;
+            monitorAll();
+            return;
+        }
+        restartTimer = setTimeout(function () {
+            waitRestart(startAt);
+        }, RESTART_DELAY);
+    }
+
+    function startPolling() {
+        if (active || state !== 'idle') return;
+        if (!readConfig()) return;
+        ensureGrid();
+        active = true;
+        cycle = 0;
+        resetCells();
+        updateButtons();
+        monitorAll();
+    }
+
+    function stopPolling() {
+        if (!active) return;
+        active = false;
+        stopCountdownTimer();
+        if (restartTimer) {
+            clearTimeout(restartTimer);
+            restartTimer = null;
+        }
+        if (state === 'starting') {
+            // 等本轮下发结束，finishStart 检测到 active=false 后会统一释放
+            setStatus('正在停止轮巡（等待本组下发结束）...');
+            setCountdown('');
+            updateButtons();
+            return;
+        }
+        if (state === 'running') {
+            releaseAll(false);
+            return;
+        }
+        if (state === 'stopping') {
+            stoppingToRestart = false;
+            updateButtons();
+            return;
+        }
+        // idle：可能正处于整组重开的等待窗口
+        for (var i = 0; i < cellCount; i++) setCellStatus(i, '已停止', false);
+        setStatus('已停止');
+        setCountdown('');
+        updateButtons();
+    }
+
+    // 视频轮巡与普通接口界面互斥显示：点“视频轮巡”只显示轮巡框，点其他接口恢复原界面
+    var ORIGINAL_BLOCK_SELECTORS = ['#normal-input-block', '#response-card', '.interface-title'];
+
+    function setOriginalBlocksVisible(visible) {
+        for (var i = 0; i < ORIGINAL_BLOCK_SELECTORS.length; i++) {
+            var el = document.querySelector(ORIGINAL_BLOCK_SELECTORS[i]);
+            if (el) el.style.display = visible ? '' : 'none';
+        }
+    }
+
+    // videoPoll 已作为普通接口加入 dataset，菜单点击、选中高亮、登录/改密块显隐
+    // 全部由 uiManager 的 .fakelink 处理器统一处理，这里只负责面板与接口界面的互斥显隐。
+    function enterPollMode() {
+        var panel = byId('video-poll-panel');
+        if (!panel) return;
+        // 进入轮巡先按当前路数准备好格子（默认 16 路），不覆盖手改的间隔
+        syncCells(false);
+        setOriginalBlocksVisible(false);
+        panel.style.display = 'block';
+    }
+
+    function exitPollMode() {
+        var panel = byId('video-poll-panel');
+        if (!panel || panel.style.display === 'none') return;
+        panel.style.display = 'none';
+        setOriginalBlocksVisible(true);
+    }
+
+    function syncPollMode() {
+        if (uiManager && uiManager.currentInterface === 'videoPoll') {
+            enterPollMode();
+        } else {
+            exitPollMode();
+        }
+    }
+
+    function bind() {
+        var startBtn = byId('poll-start-btn');
+        var stopBtn = byId('poll-stop-btn');
+        if (startBtn) startBtn.addEventListener('click', startPolling);
+        if (stopBtn) stopBtn.addEventListener('click', stopPolling);
+        var countInput = byId('poll-count');
+        // 只有用户手动改路数（change 事件）才重置为默认间隔
+        if (countInput) countInput.addEventListener('change', function () { syncCells(true); });
+        // 接口切换（含语言切换）都会派发 trigger-refresh-event，按当前接口同步轮巡面板
+        document.addEventListener('trigger-refresh-event', syncPollMode);
+        syncPollMode();
+        updateButtons();
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', bind);
+    } else {
+        bind();
+    }
+})();
+
 
 var config = {
 	...Config,   
