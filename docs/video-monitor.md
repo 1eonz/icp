@@ -148,6 +148,34 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 看报告时把 scaling.costs.render.ms 除以 render.n 得到一次播放器同步渲染平均毫秒数。模拟器在同一主线程运行 feedTick，每隔 40 ms 计划向所有路各送一帧。即使打包送入很快，前面的绘制也可能推迟下一轮。late 表示比理想时刻晚了一帧以上，包含积压。超过 400 ms 会重置喂流时基，rebased 记录次数，maxWaitMs 是含预热的峰值。真机网络输入需另测。详见[九路与像素对照](validation.md)。
 
+### 15. 标签页进入后台时谁释放编解码器
+
+四路离线校准源通过 [Sample 和 PreviewRun](../ICP-React/src/pages/workbench/components/monitor-wall.tsx) 关联 React 元素与 [startPreview](../ICP-React/src/runtime/media/preview.ts)。文档隐藏时不应只停 15 fps 输入定时器，否则 WebCodecs 编码器、解码器和 640 × 360 的源/输出画布仍会占有资源。当前测试对 `document.hidden` 发受控变化，隐藏路径关闭每路编码器和解码器、归还待绘帧、清空并释放画布。恢复后按新的生命周期重建两种编解码器，输入新的关键帧，不补发后台积压的帧。
+
+计数通过包装本地页面创建的 WebCodecs 构造器读取，不搜索其它标签或真实业务线程。关闭再恢复五次后，实例总创建数会增加。这是分代重建的预期，关键是不活跃实例归零、画面重新出像素、业务请求数不变。原 SDK 的 Worker 和 WASM 由独立会话管理，不套用该页面预览生命周期。
+
+### 16. 怎样定位语音播放积压
+
+在多窗口免插件原链路中，解码 Worker 的 `handleAudioData(start, size, pts)` 把 PCM 和媒体时间戳传到页面，见 [video.play.worker.js](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/video.play.worker.js) 的 `handleAudioData`。页面收到后调用播放器 `handleAudioData`，播放器把样本转换后传给 PCM 播放队列。静态检查发现该播放器虽拿到 `pts`，随后调用 `pcmPlayer.feed(F)` 时没有把时间戳交给播放器。当前语音播放因而按解码回调的抵达时序顺次排入 Web Audio，不能据此把音频队列深度和视频 RTP 时钟对齐。
+
+旧播放器 `feed` 每次把旧 `samples` 和新块拼成一块新数组，`flush` 再切片剩余样本。默认 20 ms 定时器每次具备至少 40 ms 样本才播放，并沿 `startTime` 顺序安排 buffer source。若 JS 线程被占用，样本会晚到；现有静态代码也没有 PCM 总时长上限，过期语音可能排在队列中逐段播放。这是值得优先测量的候选解释，尚无现场语音采样和各段耗时，不能把它当成 1 至 2 秒延迟的已证实根因。
+
+[PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 是新的隔离候选，固定样本容量、溢出时丢弃最旧的完整采样帧，并报告排队毫秒、丢弃量和重锚次数。单测在合成 8 kHz、单声道、20 ms 样本输入中，模拟两秒未消费，只保留配置的 120 ms。120 ms 只是比较组参数，尚未选为业务值。此模块没有接到旧播放器、服务器或实时呼叫。
+
+真实 A/B 要同时记录到包、WASM 解码完成、跨 Worker 送达、PCM 入队、PCM 取出、AudioBufferSource 计划时刻、AudioContext 当前时钟和可用的 `baseLatency`/`outputLatency`。将 RTP 音频时钟与 90 kHz 视频时钟分别展开并映射到单调时钟，再比较合成测试与授权设备的端到端听感。只看 `AudioContext.currentTime` 不能等价于扬声器实际发声时间。
+
+### 17. 免插件整体链路中值得先改的内部逻辑
+
+当前多窗口媒体路径可以按所有权顺序拆开阅读。`rtp.handle.worker` 接收媒体 WebSocket 数据，解码 Worker 中的 `handleAudioData(start, size, pts)` 从 WASM 线性内存复制 PCM，再以 `AUDIO_DATA` 发到页面。页面逐播放器调用 `handleAudioData`，播放器再构造 `Int16Array`，PCM 播放器将其转换成 `Float32Array` 后追加到播放队列。以上处理保留播放器的 PCM 透传回调，SDK 的 `onMediaNotify` 与 MSP 消息没有因候选模块而变化。
+
+静态源码显示该路径有多次整块复制，`PCMPlayer.feed` 还会把旧队列和新块拼成更大的数组。队列目前没有最大时长，计时器每 20 ms 检查一次，至少攒够 40 ms 才创建 `AudioBufferSourceNode`，播放时基还额外提前 50 ms。若主线程短暂停顿后缓慢消费，旧语音会顺着 `startTime` 继续排在后面。这个结构能解释为何队列积压值得优先测量，但不能证明现场 1 至 2 秒延迟的原因。
+
+下一版内部音频层适合分阶段演进。先读取 WASM 的 `pts` 实际单位与回绕规则，再以单调音频时钟测出当前队列深度和计划播放量。候选 [PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 已固定容量、报告队列时长，并在样本时钟重叠时裁掉重复采样、整块迟到时保留较新的待播数据。后续可比较有界队列与当前 40 ms 分段，再评估 `AudioWorklet` 消费和每页共享 `AudioContext`。共享时钟、按 `cid` 隔离增益与销毁必须一起设计，不能先将独立会话混在一起。
+
+视频和释放路径有三项独立取舍。第一，每路媒体当前由 RTP 与解码两个 Worker 承载。四路本地合成视频实测有 8 个专用 Worker。把它们改成共享线程可能降低固定开销，也会让 WASM 状态、错误隔离和单路重启互相影响，因此需先量化 Worker 与线性内存占用，再做按会话隔离的池化实验。第二，WebCodecs `VideoFrame` 已经通过转移句柄跨线程，页面需负责最终绘制或关闭。现有缩放和两帧发送窗口实验未证明可以安全成为默认设置，不能用未经验证的确认消息替换旧页面行为。第三，页面端释放函数给 Worker 发送 `CMD_STOP` 后在同一调用里立即 `terminate()`。Worker 中的停止分支包含关闭解码器、停止每路 WASM RTP 解析与清空队列的操作；需要用受控观察确认停止消息能否执行，再决定候选实现是否等待显式确认并设置超时兜底。Worker 被终止后其 Realm 会结束，但不能因此宣称显式清理代码已运行。
+
+以上都是内部实现候选。适配层继续保留原全局对象、方法签名、`cid` 类型、服务器与 MSP 数据、回调顺序、脚本相对路径以及多标签页语义。插件路径保持原实现。每阶段都要以锁定原件和离线业务回放为对照，再分别核对媒体透传、截图、录像、多消费者及异常重连。当前测试不含真实音频、摄像头、现场 MSP 或授权服务器。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。

@@ -277,9 +277,33 @@ Firefox 原版 1080p 四路停流后 3 秒，线程为 0，收到 1828 张 Video
 
 两浏览器另测断线、同号重开和换页。受控单测中第一路 stop 抛错曾导致下一路采集器 stop 被调用零次。现撤销时先还原自己装入的入口，逐路回收后再抛首个异常。不代表抛错的采集器内部已正常停止。原 SDK 与线上行为未改变。
 
+### 标签隐藏时停止离线预览
+
+在 Chrome 156 和 Firefox 162 各对四路离线 H.264 校准源循环隐藏/恢复 5 次。隐藏即同步 close 四个 VideoEncoder 和 VideoDecoder，并把四块画布宽高清零。每次前台恢复重新创建四对实例，从关键帧开始。五轮各保留 4 个编码器和 4 个解码器，累计创建计数从 8 增为 48。全部释放后再恢复页面也没有新建实例。测试中监控会话与挂载点保持稳定，没有再次发送监控请求。实测通过合成可见性事件，不代表真实浏览器标签节流行为已联调。
+
 ### 离线调度表单
 
 2026-12-18，Chrome 与 Firefox 各通过 25 项工作台回归。新增语音点呼、加入组呼、发送短信的快捷操作，测试覆盖前导零、三条 voiceNotify、错误组号、moduleNotify、手工 JSON 和快捷输入独立、两次连续发送只生成一次请求和 msNotify、375 像素宽布局与原监控挂载点。对照锁定 Worker 看到短信间隔必须大于 1000 ms，拒绝同样更新时间。原 SDK 对正文逐 UTF-16 码元调用 encodeURI，转义后长度大于 1 计 3。离线表单遇到代理码元提示不支持，防止共享线程抛错。这些界面校验仅用于本地回放，未模拟完整通话状态或真实送达。
+
+### 非插件 PCM 队列候选
+
+静态检查锁定多窗口免插件文件：Worker 的 `handleAudioData` 会发送带 `pts` 的 PCM，页面调用播放器 `handleAudioData`，之后 PCM 播放器的 `feed` 只收到样本而忽略该参数。现有队列用新 Float32Array 复制拼接历史样本，且没有固定深度上限。页面每 20 ms 定时取出 40 ms PCM 并连续安排 Web Audio BufferSource。主线程忙时积压多久、设备播放延迟多少，仍待实测。上述静态路径为优先排查项，不是 1 至 2 秒实测根因。
+
+新增的 [PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 是免插件新运行时的内部候选接口，按样率、声道数和最大毫秒数分配定长空间，环形覆盖最旧音频并提供队列时间及媒体时间戳。现有合成用例模拟 8 kHz、单声道两秒持续输入且消费者停顿，仅保留设定 120 ms；另验证时间戳部分重叠时裁掉重复采样、整块迟到时保留较新队列。它没有接入 `MspPlayer`、AudioContext 或旧 Worker，不能据此宣称呼叫延迟改善。应先读清 WASM 时间戳单位，再采真实音频并比较不同队列上限。
+
+### 2026-12-18 本轮回归补充
+
+`npm run check` 通过，包含 15 个测试文件、77 项单元测试、类型检查、Lint、格式检查和运行材料校验。`npm run build` 与 `npm run verify:demo` 均通过，生成 3 个页面和 70 个锁定运行文件，整站 80 个文件与构建回执一致。`npm run test:e2e` 在本机 Chromium 159 通过 26 项，包含登录握手、双标签、免插件电话会议提前释放、快捷业务和四路后台释放。
+
+`npm run test:firefox` 在 Firefox 162 通过相同 26 项，四路页面隐藏/恢复后编解码器与画布资源按预期回收。另以 `ICP_BROWSER=firefox npm run test:media` 跑完 4 种锁定媒体链组合，覆盖直连、打包 WebCodecs、打包 WASM 和打包双路。均有模拟输出，停止后专用 Worker 为零。此处不含真实 MSP 或真实码流。
+
+`ICP_MEDIA_CYCLES=12 npm run test:cycles` 在同一 Chromium 页面完成 12 轮原打包媒体链开停。每轮停止后 Worker 数均为 0。该报告在每轮显式请求 V8 回收后读取约 20.7 至 21.0 MB JS Heap，不能代表 GPU、WASM 线性内存或浏览器全进程。
+
+`ICP_STABLE_STREAMS=4`、`ICP_STABLE_SECONDS=180`、`ICP_COOL_SECONDS=60` 的 Chromium 长稳测试使用 H.264 1920 × 1080、25 fps、4 Mbps、无音频的本地合成源。测试机器为 Windows 10.0.26200 x64、Intel Core i7-7700K，Chromium 159.0.8154.59。播放阶段有 8 个专用 Worker，180 秒内收到并关闭 10,210 帧，绘制 10,205 帧。测试 Chromium 进程工作集由启动前 433 MiB 升至采样峰值 1,326 MiB，停止即刻为 924 MiB，停流 60 秒后为 795 MiB。进程私有字节合计由启动前 227 MiB 升至采样峰值 4,129 MiB，停止即刻为 1,684 MiB，停流 60 秒后为 1,230 MiB。JS Heap 从 4.3 MiB 增至约 22.1 MiB，Backing Storage 约 57.9 MiB。停流后 Worker 为 0，所有收到的帧均已关闭，绘制计数保持 10,205。工作集和私有字节都没有回到初值，单次测试不能区分浏览器缓存、图形/解码内存池与累积泄漏，也不能代表真机崩溃风险。报告保存在本机忽略目录 `ICP-React/dist/reports/stability-webcodecs-4-180.json`。
+
+`ICP_BROWSER=firefox`、`ICP_CALL_ROUNDS=6`、`ICP_CALL_COOL_SECONDS=30` 的 Firefox 162 循环回归，每组依次覆盖监控、视频电话和会议共 18 次，两组各有 9 次建链中提前挂断。原版首次本地释放后的 9 次提前关闭均观察到 2 个 Worker，完成测试兜底后资源归零。仅用于隔离验证的组合保护组 9 次均在首次释放后归零，正常出图停止也归零。每组播放器 38/38、采集器 12/12 完成关闭，30 秒尾部没有资源重建。该组使用模拟下行与静默采集，不代表现场网络或设备。
+
+本轮另运行 `npm run verify:original`，仍在只读还原树的 `JS_DEV/Multi-Window/html/css/main.css` 首处差异退出。该差异已在[上游对照](upstream-sync.md)记录；此命令不能报告整树一致。改动范围没有写入 `eSDK_JS/`。
 
 ## 四、交接时的验证范围
 

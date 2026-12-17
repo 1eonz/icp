@@ -80,6 +80,42 @@ export function startPreview(
   onFirstDraw: (now: number) => void,
   onStats: (stats: SampleStats) => void,
 ) {
+  // 浏览器隐藏标签时保留会话及挂载点，只持有当前可见周期的释放函数。隐藏文档初次进入时不分配媒体资源。
+  let stopVisible: (() => void) | undefined;
+  let first = true;
+  /** 可见周期重建时不重复上报业务首帧，角标独立从新一轮采样开始。 */
+  function reportFirst(now: number) {
+    if (!first) return;
+    first = false;
+    onFirstDraw(now);
+  }
+  function visibility() {
+    if (document.hidden) {
+      stopVisible?.();
+      stopVisible = undefined;
+    } else {
+      stopVisible ??= runVisiblePreview(canvas, slot, reportFirst, onStats);
+    }
+  }
+  visibility();
+  document.addEventListener('visibilitychange', visibility);
+  return () => {
+    document.removeEventListener('visibilitychange', visibility);
+    stopVisible?.();
+    stopVisible = undefined;
+  };
+}
+
+/**
+ * 每次从后台恢复都新建一组画布和编解码器，从关键帧开始。闭包隔离上一轮的错误及迟到输出，
+ * 旧解码回调只能释放本代帧，不能改写下一代的计时器、帧或回退路径。
+ */
+function runVisiblePreview(
+  canvas: HTMLCanvasElement,
+  slot: number,
+  onFirstDraw: (now: number) => void,
+  onStats: (stats: SampleStats) => void,
+) {
   const target = canvas.getContext('2d', { alpha: false })!;
   const plate = calibration(slot);
   const source = document.createElement('canvas');
@@ -250,28 +286,12 @@ export function startPreview(
       releaseCodecs();
     }
   }
-  // 隐藏页停止生产，释放没画完的帧。恢复后下一次主动请求关键帧，避免把后台停留时间计入告警。
-  let timer: number | undefined;
-  function visibility() {
-    window.clearInterval(timer);
-    if (document.hidden) {
-      if (raf) cancelAnimationFrame(raf);
-      raf = 0;
-      pending?.close();
-      pending = undefined;
-      return;
-    }
-    lastDraw = previousSample = performance.now();
-    intervalCount = 0;
-    waitingKey = true;
-    timer = window.setInterval(feed, 1000 / fps);
-    feed();
-  }
-  document.addEventListener('visibilitychange', visibility);
-  visibility();
+  // 先送一张再建立周期任务。隐藏或卸载共用相同的清理顺序，停止生产再关闭编解码器及待绘帧。
+  feed();
+  const timer = window.setInterval(feed, 1000 / fps);
   return () => {
+    if (stopped) return;
     stopped = true;
-    document.removeEventListener('visibilitychange', visibility);
     window.clearInterval(timer);
     releaseCodecs();
     target.clearRect(0, 0, width, height);

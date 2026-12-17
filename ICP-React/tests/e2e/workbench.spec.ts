@@ -665,3 +665,114 @@ test('语音、群组和短信快捷回放保留旧字段、独立草稿与通�
     .getByRole('region', { name: '接口参数' })
     .screenshot({ path: 'dist/reports/' + prefix + 'dispatch-mobile.png' });
 });
+
+/**
+ * 只在离线测试文档模拟可见性。构造器代理保留原生编解码器，只使用计数，
+ * 不持有已结束流。隐藏时同时检查真实 close、画布宽度与恢复后的彩条，防止旧角标掩盖黑屏。
+ */
+test('后台四路释放编解码器和缓冲，前台恢复后不重新呼叫', async ({ page }) => {
+  await page.addInitScript(() => {
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+    const stats = { encoders: 0, decoders: 0, starts: 0 };
+    Object.assign(window, {
+      previewResources: stats,
+      changePreviewVisibility: (next: boolean) => {
+        hidden = next;
+        document.dispatchEvent(new Event('visibilitychange'));
+      },
+    });
+    // 部分浏览器没有 WebCodecs，直接绘图仍须验证画布和重复切换。
+    for (const [key, count] of [
+      ['VideoEncoder', 'encoders'],
+      ['VideoDecoder', 'decoders'],
+    ] as const) {
+      const Native = window[key];
+      if (!Native) continue;
+      const wrapper = new Proxy(Native, {
+        construct(original, args) {
+          // 在构造前注入错误观察，原生实例若自动进入 closed 也要扣除一次。
+          let active = true;
+          const init = args[0];
+          const failed = init.error;
+          const instance: VideoEncoder | VideoDecoder = Reflect.construct(original, [
+            {
+              ...init,
+              error: (event: DOMException) => {
+                if (active && instance.state === 'closed') {
+                  stats[count]--;
+                  active = false;
+                }
+                failed(event);
+              },
+            },
+          ]);
+          stats[count]++;
+          stats.starts++;
+          const close = instance.close.bind(instance);
+          instance.close = () => {
+            close();
+            if (active) stats[count]--;
+            active = false;
+          };
+          return instance;
+        },
+      });
+      Object.defineProperty(window, key, { configurable: true, value: wrapper });
+    }
+  });
+  type Host = Window & {
+    previewResources: { encoders: number; decoders: number; starts: number };
+    changePreviewVisibility: (hidden: boolean) => void;
+  };
+  const read = () => page.evaluate(() => (window as unknown as Host).previewResources);
+  const change = (hidden: boolean) =>
+    page.evaluate((value) => (window as unknown as Host).changePreviewVisibility(value), hidden);
+  await start(page);
+  for (const name of ['园区大道', '西侧通道', '访客大厅']) {
+    await page.getByText(name).click();
+    await page.getByRole('button', { name: '开始监控' }).click();
+    await expect(page.getByTestId('monitor-stage')).toContainText(/首绘 \d+ ms/);
+  }
+  const ready = async () => {
+    await expect
+      .poll(() =>
+        page.locator('canvas').evaluateAll(
+          (nodes: HTMLCanvasElement[]) =>
+            nodes.filter((node) => {
+              if (!node.width) return false;
+              const [r, g, b] = node.getContext('2d')!.getImageData(200, 130, 1, 1).data;
+              return r! > 150 && g! > 120 && b! < 160;
+            }).length,
+        ),
+      )
+      .toBe(4);
+  };
+  await ready();
+  const calls = page
+    .getByTestId('event-feed')
+    .locator('[data-phase="request"]')
+    .filter({ hasText: 'video.monitorVideo' });
+  await expect(calls).toHaveCount(4);
+  const initial = await read();
+  for (let cycle = 0; cycle < 5; cycle++) {
+    await change(true);
+    await expect(page.locator('canvas[width="0"]')).toHaveCount(4);
+    expect(await read()).toMatchObject({ encoders: 0, decoders: 0 });
+    await change(false);
+    await ready();
+    const resumed = await read();
+    expect(resumed).toMatchObject({ encoders: initial.encoders, decoders: initial.decoders });
+    await change(false);
+    expect((await read()).starts).toBe(resumed.starts);
+  }
+  await expect(calls).toHaveCount(4);
+  await change(true);
+  await page.getByRole('button', { name: '全部释放' }).click();
+  await expect(page.locator('canvas')).toHaveCount(0);
+  const stopped = await read();
+  await change(false);
+  expect(await read()).toEqual(stopped);
+  expect(stopped).toMatchObject({ encoders: 0, decoders: 0 });
+  console.log('四路可见性切换', initial, stopped);
+});
