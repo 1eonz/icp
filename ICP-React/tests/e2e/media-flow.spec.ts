@@ -5,6 +5,7 @@
 import { test, expect, type Page, type Worker } from '@playwright/test';
 import { writeFileSync, readFileSync } from 'node:fs';
 import { arch, cpus, freemem, platform, release } from 'node:os';
+import { setTimeout as wait } from 'node:timers/promises';
 import { installFrameProbe, type ProbeWindow } from './frame-probe';
 import { sampleProcesses } from './process-memory';
 import { observeTransfer, readTransfer, transferDelta } from './transfer-probe';
@@ -13,6 +14,7 @@ import { trackMediaResources, observeBusiness, type MediaBusiness, type MediaWin
 import { installOpeningRelease } from '../../src/runtime/media/opening-release';
 import { fixtureScript, withFrameOwner, withOpeningChecks } from './media-fixture';
 import { runLadder } from './stream-ladder';
+import { installPixelProbe, withPixelProbe, type PixelWindow } from './scale-pixels';
 
 const count = Number(process.env.ICP_MEDIA_CYCLES || 20);
 // 控制组各只改一个变量，写入独立的报告，不能用它们的结果覆盖原链路。
@@ -82,6 +84,31 @@ for (const guard of [false, true]) {
     expect(frames.frameClosed).toBe(guard ? 1 : 0);
   });
 }
+/** 同一张解码帧分别经过中间画布和直接缩放。单独运行，避免像素回读污染分档测试的计时。 */
+test('@media-compare 同帧缩放像素差', async ({ page, baseURL, browserName }) => {
+  test.setTimeout(90000);
+  await fixtureScript(page, baseURL!, 'js/msp-plugin.js', withPixelProbe);
+  await fixtureScript(page, baseURL!, 'js/huaweiSDK/ICPSDK_ALL.js', withFrameOwner);
+  await page.addInitScript(installPixelProbe);
+  await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
+  await open(page);
+  await start(page);
+  await page.waitForFunction(() => (window as unknown as PixelWindow).samples.length === 5);
+  const { frames } = await stop(page);
+  const samples = await page.evaluate(() => (window as unknown as PixelWindow).samples);
+  writeFileSync(
+    'dist/reports/scale-pixels-' + browserName + '.json',
+    JSON.stringify({ ...environment(page), samples }, null, 2) + '\n',
+  );
+  expect(frames.frameReceived).toBe(frames.frameClosed);
+  expect(frames.objectUrls).toBe(frames.revokedUrls);
+  // 检查彩条确实存在。色差仅作为观测值，没有业务画质门限时不据此判定画质合格。
+  for (const sample of samples) {
+    expect(sample.stagedColor).toBeGreaterThan(0.2);
+    expect(sample.directColor).toBeGreaterThan(0.2);
+  }
+});
+
 // 每种分辨率从单路开始，上一档确实退出后才允许增加路数。测试超时另有逐档看门狗。
 for (const height of [720, 1080]) {
   test('@media-ladder 分档播放与安全停止 ' + height, async ({ page, baseURL }) => {
@@ -200,9 +227,13 @@ for (const protect of [false, true]) {
     async ({ page, baseURL, browserName, browser }) => {
       const rounds = Number(process.env.ICP_CALL_ROUNDS || 6);
       if (!Number.isInteger(rounds) || rounds < 1 || rounds > 100) throw new Error('交替开停轮数应为 1 至 100');
-      test.setTimeout(100000 + rounds * 3 * 35000);
+      // 可选延长最后一次释放后的同页观察。保持每轮即时断言，禁止用晚到的回落掩盖提前挂断残留。
+      const coolSeconds = Number(process.env.ICP_CALL_COOL_SECONDS || 0);
+      if (![0, 30, 60].includes(coolSeconds)) throw new Error('交替开停尾部观察可选 0、30、60 秒');
+      test.setTimeout(100000 + rounds * 3 * 35000 + coolSeconds * 1000);
       const kinds: MediaBusiness[] = ['monitor', 'video', 'conference'];
-      const file = 'dist/reports/calls-' + browserName + (protect ? '-guard' : '') + '.json';
+      const suffix = coolSeconds ? '-rounds' + rounds + '-cool' + coolSeconds : '';
+      const file = 'dist/reports/calls-' + browserName + (protect ? '-guard' : '') + suffix + '.json';
       // 首轮失败也要能序列化空列表。每一项只写报告，不从 JSON 反向驱动下一轮业务。
       const rows: object[] = [];
       // 电话出图后的正常停流也可能命中待绘窗口。组合实验同时核查建链与帧的归属，单项另有固定时序对照。
@@ -231,6 +262,7 @@ for (const protect of [false, true]) {
         ...environment(page),
         browserName,
         rounds,
+        coolSeconds,
         baseline,
         initialMemory: await memory(),
         protect,
@@ -319,6 +351,41 @@ for (const protect of [false, true]) {
           expect(afterRequest.closeCalls - before.closeCalls).toBe(1);
           if (!early || protect) expect(remaining).toBe(0);
           if (freemem() < 1.5 * 1024 ** 3) throw new Error('本机内存余量不足，已结束当前测试');
+        }
+      }
+      if (coolSeconds) {
+        // 最后一轮已经完成常规停止与即时检查。此处不切页、不强制 GC，观察迟到的重建和浏览器自然回落。
+        const started = performance.now();
+        const reference = await read();
+        const initial = (await metrics(page)).frames;
+        const cooldown: object[] = [];
+        for (const target of [3, 10, 20, 30, 60]) {
+          if (target > coolSeconds) break;
+          await wait(Math.max(0, target * 1000 - (performance.now() - started)));
+          const stats = await read();
+          const { frames } = await metrics(page);
+          const workers = page.workers().length;
+          const elapsedMs = Math.round(performance.now() - started);
+          cooldown.push({
+            elapsedMs,
+            stats,
+            workers,
+            received: frames.frameReceived,
+            closed: frames.frameClosed,
+            drawn: frames.frameDrawn,
+            urls: frames.objectUrls,
+            revoked: frames.revokedUrls,
+            memory: await memory(),
+          });
+          writeFileSync(file, JSON.stringify({ ...config, rows, cooldown }, null, 2) + '\n');
+          // 即使新建资源又马上释放，累计计数也会变化。除了没有残留，还要确认旧会话不再启动。
+          expect(stats).toEqual(reference);
+          expect(workers).toBe(0);
+          expect(frames.frameReceived).toBe(initial.frameReceived);
+          expect(frames.frameClosed).toBe(initial.frameClosed);
+          expect(frames.frameDrawn).toBe(initial.frameDrawn);
+          expect(frames.objectUrls).toBe(initial.objectUrls);
+          expect(frames.revokedUrls).toBe(initial.revokedUrls);
         }
       }
       await processSession?.detach();

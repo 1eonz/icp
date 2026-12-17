@@ -191,12 +191,22 @@ export function installOpeningRelease(instance?: LocalMedia) {
   };
   runtime.buildWebsocketCon = connect;
   runtime.closeMspPlayerAndDom = request;
-  /** 文档退出时只收回正在建立的本地专用资源，不代替原页面执行登出或关闭共享线程。 */
+  /** 文档退出时只收回正在建立的本地专用资源。逐路尝试后再抛出首个异常，保留原调用方的失败信号。 */
   const uninstall = () => {
     window.removeEventListener('pagehide', uninstall);
-    for (const [cid, entry] of opening) cancel(cid, entry);
+    // 先卸下本实验安装的入口，避免 stop 回调重入时又把新连接加入待清理表。保留其他调用方后来安装的入口。
     if (runtime.buildWebsocketCon === connect) runtime.buildWebsocketCon = build;
     if (runtime.closeMspPlayerAndDom === request) runtime.closeMspPlayerAndDom = close;
+    let failure: { error: unknown } | undefined;
+    for (const [cid, entry] of opening) {
+      try {
+        cancel(cid, entry);
+      } catch (error) {
+        // cancel 已先移除本代记录并在 finally 中尝试回收线程。不能因一路停止失败，跳过后面的会议或电话。
+        failure ??= { error };
+      }
+    }
+    if (failure) throw failure.error;
   };
   window.addEventListener('pagehide', uninstall, { once: true });
   return uninstall;

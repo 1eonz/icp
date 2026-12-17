@@ -61,3 +61,9 @@ Windows 上运行 `npm run test:ladder`，按 720p 和 1080p 各跑一组，从 
 仅用于 `test:ladder`。同时开启 `ICP_LADDER_TRACE=1`、`ICP_LADDER_TIMELINE=1` 后按线程和序号配对 115 转移、页面接收、关闭和可选的 131 返回。每路上限 2048 个序号。支持 `ICP_LADDER_LAST_SECONDS` 单独延长末档稳态，计时开启时最多 60 秒，关闭时最多 300 秒。`ICP_LADDER_COOL_SECONDS` 可选 3、30 或 60 秒。
 
 在 `video-only` 上选择 `ICP_LADDER_QUEUE=startup` 还要求打开上述两项计时。第一张确认前只允许一张在途，之后按三张窗口继续。出现 1000 ms 超时让位仍判失败。旧应用可能从不回复确认，禁止直接当作默认配置。复现参数见[交接计划](../../../../docs/handoff.md)。
+
+## 缩放与退出复测
+
+在上述 video-only、aligned、分段观察下设置 `ICP_LADDER_SCALE` 为 `staged` 或 `direct`，默认 `off`。分别保留原中间画布或只在本次响应跳过中间画布。固定小窗，送入、目标绘制和指定分支计数不一致时失败。用 `ICP_LADDER_RUN=1` 至 `99` 区分交错轮次。执行 `npm run test:compare -- --grep '同帧缩放像素差'` 单独比较同帧 RGB，不将读回耗时计入分档结果。
+
+设置 `ICP_CALL_ROUNDS=12`、`ICP_CALL_COOL_SECONDS=60`，执行 `npm run test:calls -- --grep '建链与待绘帧保护|建链探测时断开'`。可选 0、30、60 秒，默认 0 沿用原报告名。非零使用轮数和观察时长区分，末轮后不切页、不强制回收。逐路释放失败后仍尝试收完其余建链，再抛出首个异常。测试不会修改旧包或代替原 SDK 登出。

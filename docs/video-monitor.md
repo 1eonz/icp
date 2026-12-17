@@ -140,6 +140,14 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 仅 `startup` 在确定页面会回复 131 时，从第一张就限制发送，首条确认前窗口为一张，之后恢复三张。满时跳过的是已解码画面，原回调负责关闭未转移的句柄，不破坏压缩帧依赖。超过 1000 ms 允许让位并判实验失败。旧页面可能从不确认，不能直接套用。另看 `inputSkippedMarkers` 与 `drainSkippedMarkers` 区分进入 RTP 队列前和排出时的实时性保护，它们只数合成 H.264 的帧尾包。
 
+### 14. 为什么能数到绘制，仍要检查目标画布
+
+主线程收到 Worker 转移的 115 视频帧后，原播放器在任一维度缩小超过两倍时，先将 VideoFrame 画到原尺寸画布，再把这块画布缩放到目标矩形。第一跳成功只能确认帧已被读取。目标画布是否有内容、颜色是否相同，要分别验证。中间画布由播放器复用，输入帧沿原有路径关闭。停止后不应再有绘制。
+
+[withScaleProbe](../ICP-React/tests/e2e/scale-probe.ts) 分别计数两个分支最终的 drawImage，使用 WeakSet 标记实际目标，避免测试持有已释放的画布。先采时钟与内存，再读中部彩条。另用 [installPixelProbe](../ICP-React/tests/e2e/scale-pixels.ts) 在同一帧关闭前同步借用它，将直接缩放结果与原目标逐像素比较。getImageData 会把像素读回主线程，因此独立运行，临时画布用毕宽度归零。此探针不复制压缩包，不保存图像。
+
+看报告时把 scaling.costs.render.ms 除以 render.n 得到一次播放器同步渲染平均毫秒数。模拟器在同一主线程运行 feedTick，每隔 40 ms 计划向所有路各送一帧。即使打包送入很快，前面的绘制也可能推迟下一轮。late 表示比理想时刻晚了一帧以上，包含积压。超过 400 ms 会重置喂流时基，rebased 记录次数，maxWaitMs 是含预热的峰值。真机网络输入需另测。详见[九路与像素对照](validation.md)。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。

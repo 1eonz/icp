@@ -19,6 +19,8 @@ import {
 } from './media-fixture';
 import { watchMemory, memoryBlock } from './ladder-memory';
 import { sampleProcesses } from './process-memory';
+import { trackMediaResources, type MediaWindow } from './call-probe';
+import { readScaleTargets, summarizeScaling, withPacingProbe, withScaleProbe, type ScaleWindow } from './scale-probe';
 
 const levels = [1, 2, 4, 9, 16, 24, 36];
 // 使用独立参数和文件后缀，避免计时对照覆盖旧数据，错误拼写也不能误跑原版。
@@ -59,6 +61,12 @@ const immediate = process.env.ICP_LADDER_DRAW === 'immediate';
 if (!['timer', 'immediate'].includes(process.env.ICP_LADDER_DRAW || 'timer') || (immediate && !guard))
   throw new Error('绘制可选 timer、immediate，同步绘制需要 guard、light 或 video-only 路径');
 const maximum = Number(process.env.ICP_LADDER_MAX || 9);
+// 每次实验可分配独立编号，交错运行时保留旧报告。只允许固定枚举和短数字，禁止把路径拼入报告名。
+const scale = process.env.ICP_LADDER_SCALE || 'off';
+const run = process.env.ICP_LADDER_RUN || '';
+if (!['off', 'staged', 'direct'].includes(scale) || (scale !== 'off' && !(trace && aligned && videoOnly)))
+  throw new Error('缩放实验仅适用已校正时基、启用计数的纯视频组，可选 staged 或 direct');
+if (run && !/^[1-9]\d?$/.test(run)) throw new Error('实验编号可选 1 至 99');
 const seconds = Number(process.env.ICP_LADDER_SECONDS || 10);
 // 先通过低档的保护检查，只有上限档延长稳态时间。长测可关闭逐帧计时以控制观测成本。
 const lastSeconds = Number(process.env.ICP_LADDER_LAST_SECONDS || seconds);
@@ -68,7 +76,7 @@ if (timeline && lastSeconds > 60) throw new Error('逐帧计时适用于 60 秒�
 if (!levels.includes(maximum) || !Number.isInteger(seconds) || seconds < 5 || seconds > 300)
   throw new Error('分档上限可选 1/2/4/9/16/24/36，采样时长为 5 至 300 秒');
 
-type Host = ProbeWindow & { __tdiag?: { feed: { n: number } } };
+type Host = ProbeWindow & MediaWindow & ScaleWindow;
 
 /** feedTick 一轮向所有路各送一张压缩帧，计数跨档累计；解码输出按实际交给页面的 115 计。 */
 function samplePage() {
@@ -76,6 +84,14 @@ function samplePage() {
   return {
     now: performance.now(),
     input: host.__tdiag?.feed.n ?? 0,
+    // 不能序列化 WeakSet 或媒体对象，页面只交出数字计数。关闭实验的老路径没有这些字段。
+    scale: host.icpScale && {
+      staged: host.icpScale.staged,
+      direct: host.icpScale.direct,
+      pacing: host.icpPacing,
+      costs: host.__tdiag,
+    },
+    resources: host.callStats,
     probe: host.icpMediaProbe,
     failed: document.getElementById('log')?.textContent?.includes('启动失败'),
     running: !document.querySelector<HTMLButtonElement>('#btnStop')!.disabled,
@@ -109,6 +125,10 @@ export function ladderRates(start: Sample, from: Sample, to: Sample) {
 
 /** 保留 4 Mbps、25 fps、每个 GOP 50 帧和原包建链顺序。时基对照需显式开启，和分辨率共用一次响应。 */
 async function prepare(page: Page, baseURL: string, height: number) {
+  if (scale !== 'off') {
+    await fixtureScript(page, baseURL, 'js/msp-plugin.js', (source) => withScaleProbe(source, scale === 'direct'));
+    await page.addInitScript(trackMediaResources);
+  }
   if (guard)
     await fixtureScript(page, baseURL, 'js/huaweiSDK/ICPSDK_ALL.js', immediate ? withImmediateDraw : withFrameOwner);
   if (light || trace) {
@@ -133,7 +153,8 @@ async function prepare(page: Page, baseURL: string, height: number) {
   });
   if (height === 720 || aligned) {
     await fixtureScript(page, baseURL, 'js/mock-monitor.js', (original) => {
-      const source = aligned ? withFeedClock(original) : original;
+      const timed = aligned ? withFeedClock(original) : original;
+      const source = scale === 'off' ? timed : withPacingProbe(timed);
       if (height !== 720) return source;
       const sized = substitute(source, 'var SRC_W = 1920, SRC_H = 1080;', 'var SRC_W = 1280, SRC_H = 720;');
       return substitute(sized, "fmt: '4',", "fmt: '3',").replaceAll('1080P', '720P');
@@ -157,6 +178,8 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
     (trace ? '-trace' : '') +
     (timeline ? '-timeline' : '') +
     (queue === 'original' ? '' : '-' + queue) +
+    (scale === 'off' ? '' : '-' + scale) +
+    (run ? '-run' + run : '') +
     (lastSeconds !== seconds ? '-last' + lastSeconds : '') +
     (coolSeconds > 3 ? '-cool' + coolSeconds : '');
   const file = 'dist/reports/ladder-' + engine + '-' + height + suffix + '.json';
@@ -179,6 +202,8 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
           trace,
           timeline,
           queue,
+          scale,
+          run,
           shortQueue,
           ackAfterClose,
           windowed,
@@ -248,6 +273,7 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
           acknowledged: probe.frameAck,
           closedAfterStop: probe.closeAfterStop,
           drawn: probe.frameDrawn,
+          resources: result.resources,
           urls: probe.objectUrls,
           revoked: probe.revokedUrls,
           assemblers: probe.assemblers,
@@ -305,6 +331,9 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
             throw new Error('实际解码尺寸不符');
         }
         row.rates = ladderRates(start, from, to);
+        if (scale !== 'off') {
+          Object.assign(row, { scaling: summarizeScaling(from.scale, to.scale, scale === 'direct') });
+        }
         let deliveryFailed = false;
         if (readDecoders) {
           const decoders = await readDecoders();
@@ -337,6 +366,13 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
           if (deliveryFailed) row.reason = '发送窗口未完成确认、超出上限或发生超时放行';
         }
         if (!deliveryFailed) Object.assign(row, { playingProcesses: await processes() });
+        if (scale !== 'off') {
+          // 读回像素可能触发 GPU 到 CPU 的同步，放在所有计时和播放进程取样之后。
+          const targets = await page.evaluate(readScaleTargets);
+          Object.assign(row, { targets });
+          if (targets.length !== count || targets.some((t) => !t.width || t.colorful < t.width / 5))
+            throw new Error('缩放后缺少可见目标或合成彩条');
+        }
         row.status = 'stopping';
         save();
         await page.locator('#btnStop').click();
@@ -350,6 +386,17 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
         async function checkIdle(phase: string) {
           const idle = await read(phase);
           const probe = idle.probe;
+          if (scale !== 'off') {
+            const resources = idle.resources;
+            if (
+              resources.requestedDevices ||
+              resources.intervals !== start.resources.intervals ||
+              resources.workersCreated !== resources.workersClosed ||
+              resources.audioCreated - resources.audioClosed !==
+                start.resources.audioCreated - start.resources.audioClosed
+            )
+              throw new Error('停流后线程、音频或周期定时器没有回到基线');
+          }
           // 按本档计算。已经终止的线程不能再收到确认，迟到的关闭从应答数中单独扣除。
           const replies = probe.frameAck - start.probe.frameAck;
           const eligible =

@@ -110,6 +110,38 @@ test('建链拒绝与同步异常保留原失败，撤销与换页不向原运�
   expect(vi.getTimerCount()).toBe(0);
 });
 
+/** 第一路停止采集失败时仍须收回两路 Worker、清除定时器与撤销入口，最后向调用方报告原异常。 */
+test('撤销时采集器抛错不阻断其他通话或同号的下一次使用', async () => {
+  const { open, runtime, release, close, uninstall, build } = harness();
+  const phone = open(7, 3003);
+  const meeting = open(8, 3006);
+  const failure = new Error('本地采集器关闭失败');
+  const stop = vi.fn();
+  phone.link.checkOpening?.({
+    stop: () => {
+      throw failure;
+    },
+  });
+  meeting.link.checkOpening?.({ stop });
+  runtime.closeMspPlayerAndDom(7);
+  runtime.closeMspPlayerAndDom(8);
+  expect(uninstall).toThrow(failure);
+  expect(stop).toHaveBeenCalledTimes(1);
+  expect(release.mock.calls).toEqual([[phone.link], [meeting.link]]);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(runtime.buildWebsocketCon).toBe(build);
+  expect(runtime.closeMspPlayerAndDom).toBe(close);
+  // 旧处理器晚于新一轮 SDK 调用完成，不能再按号码执行关闭。
+  const next = open(7);
+  phone.resolve({});
+  meeting.resolve({});
+  next.resolve({});
+  await vi.runAllTimersAsync();
+  uninstall();
+  expect(release).toHaveBeenCalledTimes(2);
+  expect(close).not.toHaveBeenCalled();
+});
+
 test('同号重开早于旧连接打开，晚到的打开、错误、关闭均不能进入原处理器', async () => {
   const { release, uninstall } = harness();
   uninstall();
