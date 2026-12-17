@@ -157,14 +157,7 @@ function sendMsg2Page(tabPageId, type, param) {
 		"value": param, // 回应的所有消息
 	};
 	console.log(tabPageId, "sendMsg2Page->", toPageJsonMsg)
-	// 页面崩溃或被强制结束时不会发出销毁消息，portList 中可能保留失效的连接；
-	// 发送前取连接并判空，避免目标不存在时抛出异常，中断当前消息的后续处理
-	var port = portList[tabPageId];
-	if (!port) {
-		console.warn("sendMsg2Page: port not found, tabPageId:", tabPageId);
-		return false;
-	}
-	port.postMessage(json2String(toPageJsonMsg));
+	portList[tabPageId].postMessage(json2String(toPageJsonMsg));
 	return true;
 }
 
@@ -354,6 +347,19 @@ var sdkStatusFuncId = undefined;
 onconnect = function(e) {
 	var port = e.ports[0];
 	var bExist = false;
+	// late-joined window: push login context (session/ws/param/isdn) on connect
+	if (undefined != cloudICP && true == cloudICP.loginFlag && cloudICP.userInfo) {
+		var loginCtxMsg = {
+			type: "loginContext",
+			value: json2String({
+				session: cloudICP.userInfo["session"] || "",
+				ws: cloudICP.userInfo["ws"] || "",
+				param: cloudICP.userInfo["param"] || "",
+				isdn: cloudICP.userInfo["isdn"] || ""
+			}),
+		}
+		port.postMessage(json2String(loginCtxMsg));
+	}
 	port.onmessage = function(e) {
 		var jsonMsg = e.data[0];
 		var recvEDataJsonMsg = string2Json(jsonMsg);
@@ -529,12 +535,7 @@ function lifecycleTreatments(port, jsonMsg) {
 			if (mainPageId == recvEDataJsonMsg.tabPageId) {
 				mainPageId = Object.keys(portList)[0];			
 				var param = "{\"description\":\"end_this_link_MSP_D\", \"cmd\": 196613}";
-				// lifecycleTreatments 以普通函数方式调用，this 指向 worker 的全局对象；
-				// 这里必须通过 cloudICP 取连接并判空，否则连接不存在时抛出异常，后面的释放和删除逻辑都会被跳过
-				var localDeamonWs = cloudICP.dispatch.webSocket._localDeamonWs;
-				if (localDeamonWs && localDeamonWs.readyState == 1) {
-					localDeamonWs.send(param);
-				}
+				this._localDeamonWs.send(param);
 			}
 			Object.keys(cloudICP.util.callStatusMgr.videoMediaInfoBuf).forEach(function(key) {
 				if (undefined != cloudICP.util.callStatusMgr.videoMediaInfoBuf[key]["value"]["tabPageId"] && recvEDataJsonMsg.tabPageId ==
