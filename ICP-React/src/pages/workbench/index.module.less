@@ -30,6 +30,14 @@
   button:disabled {
     cursor: not-allowed;
   }
+  // 限制在自有表单，旧组件内部的输入样式和播放器宿主仍由原运行时管理。
+  :is(.search, .editor, .pollForm, .connect) :is(input, textarea)::placeholder {
+    color: #627189;
+    opacity: 1;
+  }
+  :is(.search, .editor, .pollForm, .connect) :is(input, textarea) {
+    caret-color: @accent;
+  }
   a {
     text-decoration: none;
     color: @accent;
@@ -40,6 +48,9 @@
 }
 .spacer {
   flex: 1;
+}
+.jump {
+  display: none;
 }
 .top,
 .bar,
@@ -245,6 +256,13 @@
 }
 .actions {
   gap: 5px;
+  > button {
+    min-width: 32px;
+    min-height: 30px;
+  }
+  button:last-child {
+    margin-left: 4px;
+  }
   button[aria-pressed='true'] {
     background: @selected;
     color: @accent;
@@ -341,7 +359,12 @@
     &[aria-pressed='true'] {
       background: @selected;
       color: @accent;
-      box-shadow: inset 3px 0 @accent;
+      outline: 1px solid #c9d9f9;
+      outline-offset: -1px;
+    }
+    &:focus-visible {
+      outline: 2px solid @accent;
+      outline-offset: -2px;
     }
     > span:first-child:not(:last-child) {
       min-width: 0;
@@ -365,6 +388,22 @@
       margin-top: 5px;
       color: @quiet;
       font-variant-numeric: tabular-nums;
+    }
+    // 编号与监控墙一致。文字明确标出所在窗口，颜色只辅助辨认，不能当作设备在线状态。
+    > .watching:last-child {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      font-size: 12px;
+      color: #11675c;
+      &::before {
+        content: '';
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #148a78;
+      }
     }
   }
 }
@@ -455,6 +494,15 @@
   }
   .selectWindow {
     left: 10px;
+    max-width: calc(100% - 90px);
+    span {
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
+    }
+    &[data-connected='true'] b {
+      color: #7ee7ce;
+    }
     b {
       color: #9fc3ff;
       font-family: Consolas, monospace;
@@ -584,8 +632,37 @@
   b {
     color: @ink;
   }
+  [data-status='connected'] {
+    color: #11675c;
+    font-weight: 600;
+  }
+  [data-status='failed'] {
+    color: #a43032;
+  }
   span:last-child {
     margin-left: auto;
+  }
+}
+// 只切换离线单画面选择，与右上角释放操作分组。即使其它三张画布停用，键盘仍能切到对应宿主。
+.channelPicker {
+  display: flex;
+  gap: 4px;
+  button {
+    min-width: 34px;
+    min-height: 32px;
+    color: @quiet;
+    font-weight: 600;
+    border-radius: 5px;
+    background: transparent;
+    border: 1px solid @line;
+    &:hover {
+      background: @selected;
+    }
+    &[aria-pressed='true'] {
+      color: white;
+      border-color: @accent;
+      background: @accent;
+    }
   }
 }
 .flow {
@@ -731,14 +808,14 @@
     }
     &[aria-pressed='true'] {
       background: @selected;
-      box-shadow: inset 3px 0 @accent;
+      color: #143d97;
     }
     > span {
       display: flex;
       align-items: center;
       gap: 10px;
       color: @quiet;
-      font-size: 11px;
+      font-size: 12px;
     }
     time {
       font-family: Consolas, monospace;
@@ -824,6 +901,41 @@
   }
 }
 @media (max-width: 760px) {
+  // 手机竖排时画面和日志常在两屏之外。分区栏随页面滚动吸顶，定位时为它保留可见高度。
+  .jump {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    position: sticky;
+    top: 0;
+    z-index: 8;
+    background: @panel;
+    button {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 44px;
+      font-size: 13px;
+      border: 0;
+      background: transparent;
+      color: #e5edf9;
+      &:hover,
+      &:focus-visible {
+        background: #29476d;
+        color: white;
+      }
+    }
+  }
+  .page .jump button:focus-visible {
+    outline-color: #bde7ff;
+    outline-offset: -3px;
+  }
+  // 只给四个分区和自行创建的表单保留吸顶栏位置，避免污染 UMP 插入宿主的控件。
+  .layout > [tabindex='-1'],
+  .center > [tabindex='-1'],
+  :is(.directory, .editor, .shortcuts, .pollForm, .logPanel, .actions) :is(button, input, textarea, select) {
+    scroll-margin-top: 54px;
+  }
   .pollGrid[data-columns='3'],
   .pollGrid[data-columns='4'] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -848,8 +960,25 @@
     margin-right: auto;
   }
   .top .spacer {
-    flex-basis: 100%;
-    height: 0;
+    display: none;
+  }
+  // 使用两行明确的列布局，不额外占用一个空的换行项。长登录状态可在第二行自然折行。
+  .top {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 7px;
+    .source {
+      justify-self: end;
+    }
+    .login {
+      justify-self: end;
+    }
+    .brand {
+      gap: 6px;
+    }
+    > button {
+      justify-self: end;
+    }
   }
   .bar .spacer {
     display: none;
@@ -859,11 +988,14 @@
     display: grid;
     grid-template-columns: 1fr 1fr;
     > a {
-      min-height: 28px;
+      min-height: 34px;
       justify-content: center;
     }
     .mode {
-      min-height: 30px;
+      min-height: 34px;
+    }
+    > button {
+      min-height: 34px;
     }
   }
   .bar > span:nth-child(2) {
@@ -939,13 +1071,15 @@
     .selectWindow {
       top: 4px;
       left: 5px;
-      max-width: calc(100% - 55px);
+      max-width: calc(100% - 48px);
+      min-height: 26px;
       white-space: nowrap;
       overflow: hidden;
     }
     .close {
       top: 4px;
       right: 5px;
+      min-height: 26px;
     }
     .stats {
       left: 4px;
@@ -964,6 +1098,12 @@
   .heading {
     padding: 9px 11px;
     gap: 6px;
+  }
+  .actions {
+    gap: 2px;
+    button {
+      min-height: 34px;
+    }
   }
   .execute > span {
     width: 100%;
@@ -986,6 +1126,84 @@
   }
   .connect {
     padding: 12px;
+  }
+}
+// 离线放大仅改变当前文档内布局。保留原宿主和画布节点，不使用会重置画布的门户或窗口重建。
+// 无关区域退出可聚焦区域，Esc 和原按钮都能收起；横屏按剩余高度放置 16:9 画面。
+.page[data-expanded='true'] {
+  background: #0c192b;
+  color: #f0f5fd;
+  > :not(.layout),
+  .layout > :not(.center),
+  .center > :not(.wall) {
+    display: none;
+  }
+  .layout,
+  .center {
+    display: block;
+    padding: 0;
+    max-width: none;
+  }
+  .wall {
+    display: grid;
+    height: 100dvh;
+    min-height: 280px;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    background: #0c192b;
+    border-radius: 0;
+  }
+  .heading,
+  .timeline {
+    background: @panel;
+    color: #c6d6ee;
+    padding-inline: max(12px, 2vw);
+  }
+  .timeline b,
+  .heading h2,
+  .heading h2 span {
+    color: #f0f5fd;
+  }
+  .timeline [data-status='connected'] {
+    color: #7ee7ce;
+  }
+  .timeline [data-status='failed'] {
+    color: #ffacab;
+  }
+  .screens {
+    margin: 0;
+    border-radius: 0;
+    grid-auto-rows: minmax(0, 1fr);
+    // 窄竖屏的四格若仍按两列分布，每路图像宽度只剩半屏。改为四行，保持编号和 DOM 顺序。
+    @media (max-aspect-ratio: 3/5) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .screen {
+      aspect-ratio: auto;
+      min-height: 0;
+      > canvas {
+        object-fit: contain;
+      }
+    }
+  }
+  .actions button,
+  .channelPicker button {
+    color: #e4edfb;
+    border-color: #425979;
+    // 避免组件库从亮底渐变到暗底期间，工具图标和按钮文字短暂失去对比度。
+    transition: none;
+    &:hover:not(:disabled) {
+      background: #29476d;
+    }
+    &[aria-pressed='true'] {
+      background: #2355c5;
+      border-color: #6391f8;
+    }
+    &:disabled {
+      color: #92a7c4;
+    }
+    &:focus-visible {
+      outline-color: #bde7ff;
+    }
   }
 }
 // 页面全局焦点使用蓝色。深底视频上的操作改为亮色内描边，保证裁切容器内仍能辨认。

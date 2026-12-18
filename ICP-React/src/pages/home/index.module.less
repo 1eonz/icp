@@ -1,18 +1,18 @@
-/* 导航页采用与工作台共用的深蓝标题栏、浅色操作台。左侧是入口列表，右侧校准屏只有一个启动动作。 */
+/* 导航页采用与工作台共用的深蓝标题栏、浅色操作台。演示操作位于标题下方，三个独立入口共用同一条导航。 */
 .page {
   min-height: 100dvh;
   background: #fff;
   color: #18283c;
   header,
   footer,
-  .monitor,
+  figcaption,
   a {
     display: flex;
     align-items: center;
     gap: 12px;
   }
   header {
-    padding: 0 max(24px, calc((100% - 1120px) / 2));
+    padding: 0 max(5%, calc((100% - 1120px) / 2));
     height: 64px;
     color: #fff;
     background: #12233c;
@@ -27,6 +27,7 @@
     }
   }
   footer,
+  .entries,
   .hero {
     width: min(1120px, 90%);
     margin: auto;
@@ -57,111 +58,162 @@
 
 .hero {
   display: grid;
-  grid-template-columns: 1fr 46%;
+  grid-template-columns: minmax(0, 1fr) 46%;
   gap: 8%;
   align-items: center;
   padding: clamp(36px, 9vh, 110px) 0;
   h1 {
-    font-size: clamp(30px, 3vw, 42px);
-    margin-bottom: 14px;
-  }
-  h1 + p {
-    font-size: 16px;
-    max-width: 435px;
-  }
-}
-
-.entries {
-  margin-top: 36px;
-  border-top: 1px solid #dce4ef;
-  a {
-    color: inherit;
-    border-bottom: 1px solid #dce4ef;
-    padding: 22px 4px;
-    gap: 18px;
-    > span:first-child {
-      color: #2459d3;
-      font-size: 23px;
-      background: #edf3ff;
-      padding: 11px;
-      border-radius: 10px;
-    }
-    > span:last-child {
-      margin-left: auto;
-      color: #657b9a;
-    }
-    &:hover {
-      color: #2459d3;
-      background: #f6f9ff;
-    }
+    font-size: clamp(32px, 3.6vw, 48px);
+    line-height: 1.25;
+    margin-bottom: 18px;
   }
   p {
-    margin-top: 4px;
+    font-size: 16px;
+    max-width: 450px;
+    text-wrap: pretty;
+  }
+  small {
+    display: block;
+    color: #536680;
+    font-size: 13px;
+    line-height: 1.65;
+    margin-top: 12px;
+  }
+}
+.start {
+  width: fit-content;
+  justify-content: center;
+  padding: 13px 24px;
+  border-radius: 6px;
+  margin-top: 28px;
+  color: #fff;
+  font-weight: 600;
+  background: #2459d3;
+  font-size: 16px;
+  &:hover {
+    background: #1949be;
+  }
+  > span {
+    font-size: 20px;
   }
 }
 
-// 校准区用一整块深色底衬托原始测试色块，勿将静态示意误作运行时的实时帧率。
+// 校准图按原比例展示，不预加载 Worker。帧率是目标值，不能把静态示意当作已连接的画面。
 .demo {
   background: #12233c;
-  color: #fff;
-  border-radius: 14px;
+  border-radius: 12px;
   overflow: hidden;
-  padding: 18px 28px 28px;
-  .monitor {
+  margin: 0;
+  padding: 20px;
+  figcaption {
     justify-content: space-between;
-    color: #c4d0e7;
+    color: #d3dff3;
     font-size: 13px;
-  }
-  h2 {
-    margin: 14px 0 8px;
-    font-size: 21px;
-  }
-  p {
-    color: #c4d0e7;
+    font-variant-numeric: tabular-nums;
+    margin-top: 14px;
   }
 }
 .chart {
   width: 100%;
   display: block;
-  margin-top: 10px;
 }
-.start {
-  justify-content: center;
-  padding: 13px;
-  border-radius: 6px;
-  margin-top: 21px;
-  color: #fff;
-  font-weight: 600;
-  background: #285cdc;
-  font-size: 16px;
-  &:hover {
-    background: #1949be;
+
+// 入口使用连续分隔线。图标、入口名和说明共享一个链接，避免小屏上只有箭头可操作。
+.entries {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-top: 1px solid #dce4ef;
+  a {
+    color: inherit;
+    padding: 28px 18px;
+    gap: 14px;
+    > span:first-child {
+      color: #2459d3;
+      font-size: 23px;
+    }
+    > span:last-child {
+      margin-left: auto;
+      color: #536680;
+      font-size: 13px;
+    }
+    &:hover,
+    &:focus-visible {
+      color: #2459d3;
+      background: #f3f7ff;
+    }
+  }
+  a + a {
+    border-left: 1px solid #dce4ef;
+  }
+  p {
+    margin-top: 5px;
+    font-size: 14px;
+    text-wrap: pretty;
   }
 }
-@media (max-width: 800px) {
-  .page header {
-    padding: 0 5%;
-    font-size: 16px;
-  }
-  .hero {
-    grid-template-columns: 1fr;
-    gap: 24px;
-    padding: 28px 0;
-  }
-  .entries {
-    margin-top: 20px;
-  }
+@media (max-width: 1080px) {
   .entries a {
-    gap: 12px;
-    padding: 16px 0;
+    padding-inline: 12px;
+    gap: 9px;
   }
   .entries p {
     font-size: 13px;
   }
+}
+@media (max-width: 800px) {
+  .page header {
+    height: 56px;
+    font-size: 16px;
+    gap: 8px;
+  }
+  .hero {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 18px;
+    padding: 24px 0 20px;
+    h1 {
+      margin-bottom: 10px;
+      font-size: 28px;
+    }
+    p {
+      font-size: 14px;
+      line-height: 1.65;
+      max-width: none;
+    }
+    small {
+      margin-top: 8px;
+      font-size: 12px;
+    }
+  }
+  .start {
+    margin-top: 16px;
+    width: 100%;
+  }
   .demo {
-    padding: 16px 20px 20px;
+    padding: 12px;
+    figcaption {
+      font-size: 12px;
+      margin-top: 8px;
+    }
   }
   .chart {
-    max-height: 215px;
+    max-height: 152px;
+  }
+  .entries {
+    grid-template-columns: 1fr;
+    a {
+      gap: 14px;
+      padding: 12px 4px;
+    }
+    a + a {
+      border-left: none;
+      border-top: 1px solid #dce4ef;
+    }
+    p {
+      margin-top: 3px;
+      line-height: 1.5;
+    }
+    h2 {
+      font-size: 16px;
+    }
   }
 }

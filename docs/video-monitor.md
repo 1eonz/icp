@@ -154,6 +154,8 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 计数通过包装本地页面创建的 WebCodecs 构造器读取，不搜索其它标签或真实业务线程。关闭再恢复五次后，实例总创建数会增加。这是分代重建的预期，关键是不活跃实例归零、画面重新出像素、业务请求数不变。原 SDK 的 Worker 和 WASM 由独立会话管理，不套用该页面预览生命周期。
 
+可以同时启动两路离线监控，放大画面，再从「单画面」切换 01 和 02。在 [Sample](../ICP-React/src/pages/workbench/components/monitor-wall.tsx) 中，画布属于当前通话，绘制任务只属于当前可见周期。查看 DOM 时两张画布都还在，隐藏那路的 `width` 已归零，统计角标只剩一组。切回四画面会从关键帧重启隐藏源，恢复每路独立的绘制统计。仅放大时没有源切换，Esc 恢复布局不会重新呼叫。
+
 ### 16. 怎样定位语音播放积压
 
 在多窗口免插件原链路中，解码 Worker 的 `handleAudioData(start, size, pts)` 把 PCM 和第三个整数传到页面，页面再将它命名为 `pts` 并传给播放器。已新增受控探针，直接加载锁定的 `video.play.worker.js`、`sdk.js` 和 `sdk.wasm`，送入本地合成 PCMU RTP 包。Chromium 与 Firefox 都观察到 PCM 回调第三字段等于输入 `cid`（1784007422），与包中的 RTP 时间戳 `0x01020304` 不同，每次输出 320 字节 PCM。因此对当前锁定哈希组合，这个值已实测为流标识，不是音频时间戳。可读的 [WASM 解码源码](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm/web_player_wasm.cpp#L205) 也将 `cid` 放在该回调位置；虽然相邻打包源码存在对应关系差异，动态探针已直接验证了锁定二进制行为。换 SDK/WASM 版本后应重新跑探针，不要把该字段交给 `MediaTimestampUnwrapper`。

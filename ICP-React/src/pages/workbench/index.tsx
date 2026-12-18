@@ -2,7 +2,7 @@
  * 工作台只协调页面选择、快捷操作和错误反馈。业务参数在 services 组装，实际会话由页面入口持有。
  * 选择目录和日志不会改变播放墙的 React key，避免 SDK 容器被重建。
  */
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Button, Alert } from 'antd';
 import {
   ExperimentOutlined,
@@ -15,6 +15,10 @@ import {
   AudioOutlined,
   MessageOutlined,
   UsergroupAddOutlined,
+  UnorderedListOutlined,
+  ControlOutlined,
+  AppstoreOutlined,
+  FileTextOutlined,
 } from '@ant-design/icons';
 import Brand from '@/components/brand';
 import type { Runtime } from '@/contracts/runtime';
@@ -49,6 +53,21 @@ const shortcuts = [
   ['sms.sendDispSMS', '短信', MessageOutlined],
 ] as const;
 
+/** 窄屏跳转只移动焦点和滚动位置。避免改 URL 或换页，防止误触发旧 SDK 注销与主标签移交。 */
+const destinations = [
+  ['device-directory', '目录', UnorderedListOutlined],
+  ['operation', '参数', ControlOutlined],
+  ['monitor-wall', '画面', AppstoreOutlined],
+  ['debug-log', '记录', FileTextOutlined],
+] as const;
+
+/** 先聚焦语义区域，再按可见区定位。焦点落到区域后按 Tab 可直接操作该区的第一个控件。 */
+function revealSection(id: string) {
+  const section = document.getElementById(id);
+  section?.focus({ preventScroll: true });
+  section?.scrollIntoView({ block: 'start' });
+}
+
 /** 同一页面会话协调目录、参数、播放墙和时间线。离线模式按入口分隔，切换页面时释放本页资源。 */
 export default function Workbench({ session, runtime, demo }: Props) {
   const { state, catalog, services, error, retry } = useWorkbench(session);
@@ -57,6 +76,8 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const [target, setTarget] = useState(mock ? '8801001' : '');
   const [fmt, setFmt] = useState('1080P');
   const [slot, setSlot] = useState(0);
+  const [expanded, setExpanded] = useState(false);
+  const previousView = useRef<{ top: number; button: HTMLElement } | null>(null);
   const [issue, setIssue] = useState('');
   // 仅保留本次离线文档内非认证 JSON，按目录记录（含重复序号）独立存放。不会写入浏览器存储。
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -69,6 +90,34 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const polling = state.poll.phase !== 'idle';
   const role = { main: '主标签页', secondary: '次标签页', sdk: 'SDK 管理' }[state.pageRole];
   const title = state.profile === 'sdk' ? '多窗口 SDK' : '独立 UMP';
+
+  // 仅离线预览切换大图布局。在原树就地放大，不搬移 canvas 和 SDK 容器，不因查看画面重新发起监控。
+  // 收起后先恢复进入时的文档位置，再由浏览器处理下一次按键，避免跳到页面顶部或移动到别的窗口。
+  useLayoutEffect(() => {
+    if (!expanded) {
+      // 从选路按钮或停止按钮按 Esc 时也回到原放大入口，保证键盘焦点和恢复后的滚动位置一致。
+      const view = previousView.current;
+      if (view) {
+        view.button.focus({ preventScroll: true });
+        window.scrollTo({ top: view.top, behavior: 'instant' });
+        previousView.current = null;
+      }
+      return;
+    }
+    function leave(event: KeyboardEvent) {
+      if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      setExpanded(false);
+    }
+    document.addEventListener('keydown', leave);
+    return () => document.removeEventListener('keydown', leave);
+  }, [expanded]);
+
+  /** 轮巡进行中保留停止入口。大图只显示四个常规宿主，避免把轮巡控制和活动通话藏在屏幕外。 */
+  function toggleWall(button: HTMLElement) {
+    if (!expanded) previousView.current = { top: window.scrollY, button };
+    setExpanded(!expanded);
+  }
 
   /** 仅改变当前编辑的接口，保留监控窗口及事件记录。 */
   function selectApi(item: ApiEntry, reveal = true) {
@@ -88,7 +137,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
   }
 
   return (
-    <main className={styles.page}>
+    <main className={styles.page} data-expanded={expanded}>
       <header className={styles.top}>
         <a href="../../index.html" className={styles.brand}>
           <Brand />
@@ -190,6 +239,14 @@ export default function Workbench({ session, runtime, demo }: Props) {
           }
         />
       )}
+      <nav className={styles.jump} aria-label="工作台分区">
+        {destinations.map(([id, text, Icon]) => (
+          <button key={id} type="button" aria-controls={id} onClick={() => revealSection(id)}>
+            <Icon aria-hidden="true" />
+            {text}
+          </button>
+        ))}
+      </nav>
       <div className={styles.layout}>
         <Directory
           state={state}
@@ -201,7 +258,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
           target={target}
         />
         <div className={styles.center}>
-          <div id="operation">
+          <div id="operation" tabIndex={-1} role="region" aria-label="业务参数">
             <nav className={styles.shortcuts} aria-label="常用业务">
               {shortcuts.map(([method, name, Icon]) => {
                 if (method === 'video.videoPoll' && (state.profile !== 'sdk' || state.mode !== 'explore_more'))
@@ -249,6 +306,8 @@ export default function Workbench({ session, runtime, demo }: Props) {
           )}
           <MonitorWall
             state={state}
+            expanded={expanded}
+            onToggle={mock && !polling ? toggleWall : undefined}
             selected={slot}
             onSelect={setSlot}
             onStop={(call) => services?.video.stop(call)}

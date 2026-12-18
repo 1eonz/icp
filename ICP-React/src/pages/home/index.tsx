@@ -13,21 +13,21 @@ import styles from './index.module.less';
 const entries = [
   {
     name: '多窗口 SDK',
-    detail: '查设备、调接口，回放监控、会议与视频电话。',
+    detail: '设备查询、视频电话与会议调试',
     url: './sdk/multi/index.html',
     icon: ApiOutlined,
     label: '进入 SDK',
   },
   {
     name: '独立 UMP',
-    detail: '回放接口样例，按需加载原 UMP 组件和样式。',
+    detail: '回放接口样例，按需加载原版组件',
     url: './ump/standalone/index.html',
     icon: LayoutOutlined,
     label: '进入 UMP',
   },
   {
     name: '媒体实验',
-    detail: '用本地 H.264 码流检查原播放器和解码线程。',
+    detail: '用本地 H.264 检查播放器与解码线程',
     url: './sdk/multi/mock-monitor.html',
     icon: ExperimentOutlined,
     label: '打开实验页',
@@ -76,7 +76,7 @@ function TestChart() {
   );
 }
 
-/** 左侧直接进入对应文档，右侧只展示离线演练的输入与步骤。点击主操作后才创建页面会话。 */
+/** 先提供一键离线演示，再列出三个独立入口。预览是静态示意，点击后才由目标页创建会话。 */
 function HomePage() {
   return (
     <main className={styles.page}>
@@ -84,41 +84,40 @@ function HomePage() {
         <Brand />
         <strong>ICP 联调台</strong>
         <span>
-          <DesktopOutlined /> 本地开发环境
+          <DesktopOutlined aria-hidden="true" /> 本地开发环境
         </span>
       </header>
-      <section className={styles.hero}>
+      <section className={styles.hero} aria-labelledby="home-title">
         <div>
-          <h1>接口与视频调试</h1>
-          <p>选择调试入口。SDK 和 UMP 默认离线运行，可在工作台切换到原版联调。</p>
-          <nav className={styles.entries} aria-label="调试入口">
-            {entries.map(({ name, detail, url, icon: Icon, label }) => (
-              <a key={url} href={url}>
-                <Icon />
-                <div>
-                  <h2>{name}</h2>
-                  <p>{detail}</p>
-                </div>
-                <RightOutlined aria-label={label} />
-              </a>
-            ))}
-          </nav>
-        </div>
-        <section className={styles.demo} aria-label="离线监控演示">
-          <div className={styles.monitor}>
-            <span>本地校准图</span>
-            <span>目标 15 fps</span>
-          </div>
-          <TestChart />
-          <h2>第一次调试监控</h2>
-          <p>自动登录离线账号、查询摄像头并开启第一路画面。可在调试记录中查看回执和接通事件。</p>
+          <h1 id="home-title">接口与视频调试</h1>
+          <p>从一路监控开始。演示会自动登录离线账号、查询摄像头并打开画面，你可以逐条查看请求、回执和接通事件。</p>
           <a className={styles.start} href={entries[0]!.url + '?demo=1'}>
             <PlayCircleFilled aria-hidden="true" />
             运行监控演示
           </a>
-        </section>
+          <small>演示只使用本地测试源，不连接服务器或 MSP。</small>
+        </div>
+        <figure className={styles.demo}>
+          <TestChart />
+          <figcaption>
+            <span>本地校准图</span>
+            <span>640 × 360 · 目标 15 fps</span>
+          </figcaption>
+        </figure>
       </section>
-      <footer>本地样例覆盖 10 个业务域、209 条记录。离线演示不连接服务器或 MSP。</footer>
+      <nav className={styles.entries} aria-label="调试入口">
+        {entries.map(({ name, detail, url, icon: Icon, label }) => (
+          <a key={url} href={url}>
+            <Icon aria-hidden="true" />
+            <div>
+              <h2>{name}</h2>
+              <p>{detail}</p>
+            </div>
+            <RightOutlined aria-label={label} />
+          </a>
+        ))}
+      </nav>
+      <footer>SDK 和 UMP 默认离线运行，可在工作台切换到原版联调。本地样例覆盖 10 个业务域、209 条记录。</footer>
     </main>
   );
 }

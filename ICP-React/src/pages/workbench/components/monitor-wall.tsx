@@ -1,6 +1,13 @@
 /** 播放墙中每个窗口保持一个稳定 DOM 节点。原 SDK/UMP 负责它的子树，React 仅操作旁边的状态与工具。 */
 import { useEffect, useRef, useState, type RefObject } from 'react';
-import { AppstoreOutlined, BorderOutlined, VideoCameraOutlined, CloseOutlined } from '@ant-design/icons';
+import {
+  AppstoreOutlined,
+  BorderOutlined,
+  VideoCameraOutlined,
+  CloseOutlined,
+  FullscreenOutlined,
+  FullscreenExitOutlined,
+} from '@ant-design/icons';
 import { Button } from 'antd';
 import { containers } from '@/services/monitor';
 import { pollHosts } from '@/session/video-polling';
@@ -10,6 +17,9 @@ import styles from '../index.module.less';
 
 interface Props {
   state: Snapshot;
+  /** 仅改变离线播放墙的展示区域。原组件管理的播放器不额外覆盖尺寸、快捷键或指针事件。 */
+  expanded: boolean;
+  onToggle?: (button: HTMLElement) => void;
   selected: number;
   onSelect: (slot: number) => void;
   onStop: (call: Monitor) => void;
@@ -81,7 +91,7 @@ function PreviewRun({
 }
 
 /** 窗口顺序固定。单路放大时保留挂载点和 SDK 子节点，隐藏的离线源单独停止生产。 */
-export default function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw }: Props) {
+function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded, onToggle }: Props) {
   const [single, setSingle] = useState(false);
   // 普通监控墙和轮巡分别管理释放，避免误停轮巡或让计数超过四个常规挂载点。
   const active = state.calls.filter((call) => isActive(call) && !pollHosts.includes(call.container));
@@ -90,7 +100,7 @@ export default function MonitorWall({ state, selected, onSelect, onStop, onFirst
   const flow = original && state.profile === 'sdk' && state.mode === 'wssflow';
   const windowMode = original && state.mode === 'window';
   return (
-    <section className={styles.wall} aria-label="视频监控">
+    <section id="monitor-wall" tabIndex={-1} className={styles.wall} aria-label="视频监控">
       <div className={styles.heading}>
         <h2>
           视频监控 <span>{active.length} / 4</span>
@@ -100,6 +110,7 @@ export default function MonitorWall({ state, selected, onSelect, onStop, onFirst
             size="small"
             type="text"
             aria-label="单画面"
+            title="只查看选中窗口"
             aria-pressed={single}
             onClick={() => setSingle(true)}
             icon={<BorderOutlined />}
@@ -108,10 +119,23 @@ export default function MonitorWall({ state, selected, onSelect, onStop, onFirst
             size="small"
             type="text"
             aria-label="四画面"
+            title="查看全部窗口"
             aria-pressed={!single}
             onClick={() => setSingle(false)}
             icon={<AppstoreOutlined />}
           />
+          {onToggle && (
+            <Button
+              size="small"
+              type="text"
+              aria-pressed={expanded}
+              aria-label={expanded ? '退出放大' : '放大监控墙'}
+              aria-keyshortcuts={expanded ? 'Escape' : undefined}
+              title={expanded ? '退出放大（Esc）' : '放大监控墙'}
+              onClick={(event) => onToggle(event.currentTarget)}
+              icon={expanded ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+            />
+          )}
           <Button size="small" type="text" disabled={!active.length} onClick={() => active.forEach(onStop)}>
             全部释放
           </Button>
@@ -134,17 +158,18 @@ export default function MonitorWall({ state, selected, onSelect, onStop, onFirst
               <button
                 className={styles.selectWindow}
                 type="button"
+                data-connected={call?.status === 'connected'}
                 aria-label={'选择窗口 ' + (i + 1)}
                 aria-pressed={selected === i}
                 onClick={() => onSelect(i)}
                 onDoubleClick={() => setSingle(!single)}
               >
-                <b>0{i + 1}</b> {running ? label : '窗口 ' + (i + 1)}
+                <b>0{i + 1}</b> <span>{running ? label : '窗口 ' + (i + 1)}</span>
               </button>
               {!draw && (
                 <div className={styles.idle}>
                   <VideoCameraOutlined />
-                  <span>{call ? labels[call.status] : '选择窗口'}</span>
+                  <span>{call ? labels[call.status] : selected === i ? '等待调用' : '选择窗口'}</span>
                   {call?.status === 'connected' && (
                     <small>
                       {windowMode
@@ -199,8 +224,25 @@ export default function MonitorWall({ state, selected, onSelect, onStop, onFirst
         </div>
       )}
       <div className={styles.timeline} data-testid="monitor-stage">
-        <b>窗口 {selected + 1}</b>
-        <span>{current ? labels[current.status] : '待调用'}</span>
+        {/* 单画面时其它宿主仍在原位。用固定序号切换可见窗口，避免为查看第二路反复启动全部离线源。 */}
+        {single && !original ? (
+          <div className={styles.channelPicker} role="group" aria-label="单画面选路">
+            {containers.map((id, index) => (
+              <button
+                type="button"
+                key={id}
+                aria-pressed={index === selected}
+                aria-label={'查看窗口 ' + (index + 1)}
+                onClick={() => onSelect(index)}
+              >
+                0{index + 1}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <b>窗口 {selected + 1}</b>
+        )}
+        <span data-status={current?.status}>{current ? labels[current.status] : '待调用'}</span>
         <span>
           接通 {current?.connected !== undefined ? Math.round(current.connected - current.started) + ' ms' : '—'}
         </span>
@@ -212,3 +254,5 @@ export default function MonitorWall({ state, selected, onSelect, onStop, onFirst
     </section>
   );
 }
+
+export default MonitorWall;

@@ -5,6 +5,7 @@ import { SearchOutlined, VideoCameraOutlined, ReloadOutlined, RightOutlined } fr
 import type { ApiEntry } from '@/contracts/mock';
 import { filterCatalog, findDuplicates } from '@/runtime/mock/catalog';
 import type { Snapshot } from '@/session';
+import { containers } from '@/services/monitor';
 import styles from '../index.module.less';
 
 interface Props {
@@ -41,8 +42,10 @@ export default function Directory({ state, catalog, selected, onSelect, onTarget
     const focusSearch = (event: KeyboardEvent) => {
       if (event.isComposing || event.defaultPrevented || event.altKey || event.shiftKey) return;
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'k') return;
+      // 放大监控墙后目录只隐藏不卸载。此时不拦截浏览器快捷键，也不把焦点移到不可见的输入框。
+      if (!searchRef.current?.input?.getClientRects().length) return;
       event.preventDefault();
-      searchRef.current?.focus({ cursor: 'all' });
+      searchRef.current.focus({ cursor: 'all' });
     };
     document.addEventListener('keydown', focusSearch);
     return () => document.removeEventListener('keydown', focusSearch);
@@ -53,8 +56,14 @@ export default function Directory({ state, catalog, selected, onSelect, onTarget
   }, [catalog, search, domain]);
   const matches = useMemo(() => findDuplicates(catalog), [catalog]);
   const cameras = state.cameras.filter((row) => row.name.includes(search) || row.target.includes(search));
+  // 只标记本页普通监控的接通窗口。不能用设备列表推断在线状态，也不能把视频电话和轮巡算进来。
+  const watching = new Map<string, number>();
+  for (const call of state.calls) {
+    const index = containers.findIndex((name) => name === call.container);
+    if (!call.preview && call.status === 'connected' && index >= 0) watching.set(call.target, index + 1);
+  }
   return (
-    <aside className={styles.directory} aria-label="目录">
+    <aside id="device-directory" tabIndex={-1} className={styles.directory} aria-label="目录">
       <div className={styles.tabs}>
         <button
           aria-pressed={!api}
@@ -160,7 +169,11 @@ export default function Directory({ state, catalog, selected, onSelect, onTarget
                   <b>{device.name}</b>
                   <small>{device.target}</small>
                 </span>
-                <RightOutlined />
+                {watching.has(device.target) ? (
+                  <span className={styles.watching}>窗口 {watching.get(device.target)}</span>
+                ) : (
+                  <RightOutlined />
+                )}
               </button>
             ))}
             {!cameras.length && (

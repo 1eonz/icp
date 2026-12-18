@@ -20,7 +20,7 @@ export default function LogPanel({ logs, onClear }: { logs: LogEntry[]; onClear:
   const list = logs.filter((row) => kind === 'all' || row.phase === kind);
   const current = list.find((row) => row.key === pinned) ?? list[0];
   return (
-    <aside className={styles.logPanel} aria-label="调试记录">
+    <aside id="debug-log" tabIndex={-1} className={styles.logPanel} aria-label="调试记录">
       <div className={styles.heading}>
         <h2>
           调试记录 <span>{logs.length}</span>

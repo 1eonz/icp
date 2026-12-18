@@ -107,6 +107,8 @@ test('轮巡跨轮复用挂载点，切换接口后停止不误挂普通监控',
       )
       .toBe(2);
   await checkFrames();
+  // 轮巡没有进入普通监控墙。不能让用户进入没有分组停止入口的放大视图。
+  await expect(page.getByRole('button', { name: '放大监控墙' })).toHaveCount(0);
   await page.screenshot({ path: 'dist/reports/' + prefix + 'poll.png', fullPage: true });
   await expect(panel.getByRole('heading')).toContainText('第 2 轮', { timeout: 12000 });
   await checkFrames();
@@ -114,6 +116,7 @@ test('轮巡跨轮复用挂载点，切换接口后停止不误挂普通监控',
   expect(await host?.evaluate((node) => node.isConnected)).toBe(true);
   await panel.getByText('停止轮巡').click();
   await expect(panel).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '放大监控墙' })).toBeVisible();
   await expect(page.getByTestId('window-0').locator('canvas[width="640"]')).toHaveCount(1);
   await expect(page.getByTestId('event-feed')).not.toContainText('video.videoPoll');
   await page.getByText('全部释放').click();
@@ -196,6 +199,7 @@ for (const [name, path] of [
 ] as const) {
   test(name + ' 原版脚本与样式就绪，不自动登录', async ({ page }) => {
     await page.goto(path + '?runtime=original');
+    await expect(page.getByRole('button', { name: '放大监控墙' })).toHaveCount(0);
     await page.getByRole('button', { name: /加载原/ }).click();
     await expect(page.getByText('原脚本已就绪')).toBeVisible();
     const globals = await page.evaluate(() => {
@@ -219,12 +223,93 @@ for (const [name, path] of [
 test('手机布局不产生页面级横向滚动', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('./');
-  await expect(page.getByRole('link', { name: '运行监控演示' })).toBeVisible();
+  await expect(page.getByRole('link', { name: '运行监控演示' })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('navigation', { name: '调试入口' }).getByRole('link')).toHaveCount(3);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.screenshot({ path: 'dist/reports/' + prefix + 'mobile-home.png', fullPage: true });
   await start(page);
   await page.screenshot({ path: 'dist/reports/' + prefix + 'mobile.png', fullPage: true });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+/** 小屏只移动视口和焦点。切换画面时校验原节点身份、画布缓冲和业务记录，不能用一张新画布掩盖重连。 */
+test('分区跳转和放大保持会话，单画面直切仅运行一路离线源', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await start(page);
+  const directory = page.getByTestId('camera-list');
+  await expect(directory.getByText('窗口 1')).toBeVisible();
+  await directory.getByText('园区大道').click();
+  await page.getByRole('button', { name: '开始监控' }).click();
+  await expect(directory.getByText('窗口 2')).toBeVisible();
+  await expect(page.getByTestId('draw-stats')).toHaveText([/fps/, /fps/]);
+  const history = await page.getByTestId('event-feed').textContent();
+  const host = await page.locator('#playerDiv1').elementHandle();
+  const canvas = await page.getByTestId('window-0').locator('canvas').elementHandle();
+  const jump = page.getByRole('navigation', { name: '工作台分区' });
+  // 记录靠近页面底部，无法保证顶端对齐，但目标必须可见且没有被吸顶栏遮住。
+  for (const [text, id] of [
+    ['记录', 'debug-log'],
+    ['目录', 'device-directory'],
+    ['参数', 'operation'],
+    ['画面', 'monitor-wall'],
+  ] as const) {
+    await jump.getByRole('button', { name: text }).click();
+    const target = page.locator('#' + id);
+    await expect(target).toBeFocused();
+    await expect(target).toBeInViewport();
+    expect((await target.boundingBox())!.y).toBeGreaterThanOrEqual(43);
+  }
+  const before = await page.evaluate(() => window.scrollY);
+  const expand = page.getByRole('button', { name: '放大监控墙' });
+  await expand.click();
+  await expect(jump).toBeHidden();
+  await expect(page.getByRole('button', { name: '退出放大' })).toBeFocused();
+  // 竖屏四画面在纵向逐路排开，用完整屏宽保留画面细节。不能横向溢出或盖住下一路按钮。
+  const top = (await page.getByTestId('window-0').boundingBox())!;
+  const second = (await page.getByTestId('window-1').boundingBox())!;
+  expect(top.width).toBeGreaterThanOrEqual(380);
+  expect(second.y).toBeGreaterThanOrEqual(top.y + top.height);
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'expanded-four-mobile.png' });
+  await page.getByRole('button', { name: '单画面', exact: true }).click();
+  await expect(page.getByTestId('window-0').locator('canvas')).toHaveAttribute('width', '0');
+  await page.getByRole('button', { name: '查看窗口 1' }).click();
+  await expect(page.getByTestId('window-1').locator('canvas')).toHaveAttribute('width', '0');
+  await expect(page.getByTestId('window-0').locator('canvas')).toHaveAttribute('width', '640');
+  await expect(page.getByTestId('draw-stats')).toHaveCount(1);
+  await expect(page.getByTestId('draw-stats')).toContainText('fps');
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'expanded-mobile.png' });
+  await page.keyboard.press('Escape');
+  await expect(expand).toBeFocused();
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(before);
+  await page.getByRole('button', { name: '四画面', exact: true }).click();
+  await expect(page.locator('canvas[width="640"]')).toHaveCount(2);
+  // 窄屏、横屏和桌面都用同一文档复核，避免重载掩盖节点被替换或旧监听重复触发。
+  for (const [width, height] of [
+    [320, 568],
+    [375, 667],
+    [844, 390],
+    [1440, 920],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await expand.click();
+    await expect(page.getByTestId('monitor-stage')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: '退出放大' })).toBeInViewport({ ratio: 1 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    if (width === 844 || width === 1440) {
+      expect((await page.getByTestId('window-0').boundingBox())!.width).toBeLessThanOrEqual(width / 2);
+      await page.screenshot({ path: 'dist/reports/' + prefix + 'expanded-' + width + '.png' });
+    }
+    await page.getByRole('button', { name: '退出放大' }).click();
+  }
+  expect(await host?.evaluate((node) => node === document.getElementById('playerDiv1'))).toBe(true);
+  expect(await canvas?.evaluate((node) => node === document.querySelector('[data-testid="window-0"] canvas'))).toBe(
+    true,
+  );
+  expect(await page.getByTestId('event-feed').textContent()).toBe(history);
+  await page.getByRole('button', { name: '全部释放' }).click();
+  await expect(directory.getByText(/^窗口 [12]$/)).toHaveCount(0);
+  await expect(page.locator('canvas')).toHaveCount(0);
 });
 
 /** 离线模式按原入口支持范围分隔。单窗口资料缺失时不把 explore_one 作为可选的多窗口功能。 */
