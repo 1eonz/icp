@@ -54,6 +54,12 @@ EMCC_ARGS=(
     -o ./wasmrelease/sdk.js
 )
 
+# 注意：生成的主线程胶水（手工拷到 jssdk_media_wasm-player/lib/wasm/sdk.js）在仓库里带一处补丁：
+# isDataURI 需识别所有 data: 前缀，因为 vite-plugin-wasm 把 wasm 内联成 data:application/wasm;base64,，
+# 与胶水内置的 data:application/octet-stream;base64, 前缀不同。识别不出时会走流式实例化，
+# 浏览器会把整段 16MB 的 data URL 登记为 wasm 脚本 URL，调用栈里带 wasm 帧的日志会按每条约 32MB 占用内存。
+# 重新生成胶水后必须保留该补丁。
+
 # 运行 emcc
 emcc "${EMCC_ARGS[@]}"
 
