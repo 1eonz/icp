@@ -387,3 +387,9 @@ export default class WebglScreen {
     gl?.getExtension('WEBGL_lose_context')?.loseContext(); // 这里必须要模拟清除掉canvas上下文，否则超过16个之后会有问题
   }
 }
+
+// 渲染通道降级/失效恢复需要新建 canvas 并重建 WebGL 上下文，页面侧只能通过全局拿到渲染器类。
+// 必须写在源码里，否则从源码重新构建产物后该全局丢失，降级切换会失败（画面黑屏）。
+if (typeof window !== 'undefined') {
+  window.__MSP_GLRenderer = WebglScreen;
+}
