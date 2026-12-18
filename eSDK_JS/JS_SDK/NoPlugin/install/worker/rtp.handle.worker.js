@@ -70,9 +70,17 @@ const RTP_BACKLOG_DROP_PACKETS = 400;
 
 function sendRtpDataToDecodeChannelMessage(data) {
     if (!workerPort) return;    
-	
+
     // 使用Transferable传输
     workerPort.postMessage(data, [data.data]);
+}
+
+// 下行音频 RTP 的负载类型：PCMU(0)、PCMA(8)、AMR(114)
+const AUDIO_RTP_PAYLOAD_TYPES = [0, 8, 114];
+
+// 判断是否为音频 RTP 包。RTP 固定头 12 字节，过短的包 output[1] 为 undefined，会被误判成 PCMU，因此先判长度
+function isAudioRtpPacket(rtpData) {
+    return rtpData.byteLength >= 12 && AUDIO_RTP_PAYLOAD_TYPES.indexOf(rtpData[1] & 0x7F) >= 0;
 }
 
 class ShallowCopyUint8ArrayQueue {
@@ -367,7 +375,7 @@ self.onmessage = async function MessageHander(event) {
 		case ACTION_MSG_TYPE.DATA_TYPE.INIT_MESSAGE_CHANNEL: { // 创建rtp首包与解码之间的channel message通道， 方便后续数据传输
 			console.log('[' + getCurrentDate() + '][rtp.handle.worker] init message channel.');
 			// 解码降级重建解码 worker 时同样走本消息：废弃旧通道，重置就绪标志，
-			// 清掉旧缓存，新解码 worker 初始化完成前收到的 RTP 重新进入缓冲
+			// 清掉旧缓存，新解码 worker 初始化完成前收到的视频 RTP 重新进入缓冲（音频 RTP 不缓存，直接送解码通道）
 			if (workerPort) {
 				try { workerPort.close(); } catch (e) { }
 				workerPort = null;
@@ -464,19 +472,16 @@ self.onmessage = async function MessageHander(event) {
 						while (0 < _mediaSDKServerWs.msgBuffer.length){
 							const rtpData = _mediaSDKServerWs.msgBuffer.shift();
 							const dataArray = new Uint8Array(rtpData);
-							const pt = dataArray[1] & 0x7F;
-							if (102 == pt || 104 == pt) {
+							// 缓存里只有视频包：音频包在解码 worker 未就绪时直接送解码通道，不进入 msgBuffer
+							if (102 == (dataArray[1] & 0x7F) || 104 == (dataArray[1] & 0x7F)) {
 								sendRtpDataToDecodeWorker(dataArray);
-							} else if (dataArray.byteLength >= 12 && (0 == pt || 8 == pt || 114 == pt)) { // 过短的包 output[1] 为 undefined，会被误判成 PCMU
-								// 音频包直接送解码 worker 解码，不进 g_rtpQueue（队列按视频时间戳分帧、每拍限帧，混入音频会挤占视频节拍）
-								sendRtpDataToDecodeChannelMessage({ type: ACTION_MSG_TYPE.DATA_TYPE.RECV_RTP_DATA, data: dataArray.buffer });
 							}
 						}
 						const dataArray = new Uint8Array(event.data);
 						const pt = dataArray[1] & 0x7F;
 						if (102 == pt || 104 == pt) {
 							sendRtpDataToDecodeWorker(dataArray);
-						} else if (dataArray.byteLength >= 12 && (0 == pt || 8 == pt || 114 == pt)){ // 过短的包 output[1] 为 undefined，会被误判成 PCMU
+						} else if (isAudioRtpPacket(dataArray)) {
 							// 音频包直接送解码 worker 解码，不进 g_rtpQueue（队列按视频时间戳分帧、每拍限帧，混入音频会挤占视频节拍）
 							sendRtpDataToDecodeChannelMessage({ type: ACTION_MSG_TYPE.DATA_TYPE.RECV_RTP_DATA, data: dataArray.buffer });
 						}
@@ -487,6 +492,12 @@ self.onmessage = async function MessageHander(event) {
 						}
 						self.postMessage({type: ACTION_MSG_TYPE.DATA_TYPE.ONLY_AUDIO_RTP_PACKET, cid: g_websocketParam.cid, data: event.data});
 					} else {
+						// 音频包不等解码 worker 就绪，直接送解码通道（解码 worker 未初始化 wasm 时自行丢弃）。
+						// 若随视频一起缓存，就绪后会一次性涌入播放器，这段时长会变成整通电话保持的固定延迟
+						if (isAudioRtpPacket(new Uint8Array(event.data))) {
+							sendRtpDataToDecodeChannelMessage({ type: ACTION_MSG_TYPE.DATA_TYPE.RECV_RTP_DATA, data: event.data });
+							return;
+						}
 						if (!_mediaSDKServerWs.msgBuffer) {
 							_mediaSDKServerWs.msgBuffer = [];
 						} 
