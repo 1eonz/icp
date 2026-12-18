@@ -56,6 +56,14 @@ Windows 上运行 `npm run test:ladder`，按 720p 和 1080p 各跑一组，从 
 
 相关原理见[视频笔记](../../../../docs/video-monitor.md)，实际设备、参数、数值和限制见[验证记录](../../../../docs/validation.md)。
 
+## PCM 播放候选
+
+`PcmRingBuffer` 将解码后的交错 PCM 写入定长环形内存，`PcmAudioScheduler` 在调用方触发时最多排入一个完整 `AudioBuffer`，并限制 AudioContext 时间轴前方未播放的长度。候选跟踪活动 `AudioBufferSourceNode`，播放结束时断开，销毁时清空队列、停止并断开节点。`AudioContext` 由会话持有，调度器销毁不会关闭共享上下文，也不会创建自己的定时器。
+
+免插件 Worker 和页面把 C++ 音频回调的第三个整数命名为 `pts`。本地浏览器探针已对当前锁定 Worker/WASM 哈希组合实际解码合成 PCMU 包，Chromium 与 Firefox 都观察到该值等于输入 `cid`，而不是 RTP 时间戳。相邻播放器目录的 C++ 源码与打包文件构建映射仍有差异，所以该结论限定当前锁定哈希组合；版本切换后应重跑探针。没有经核实的音频时钟时，候选只按样本容量限流。队列容量、播放块和排程范围都由调用方明确提供，合成测试中的数字不作为业务默认。
+
+在 `ICP-React/` 根目录运行 `npm run check` 可执行假 Web Audio 节点测试，覆盖溢出时保留新样本、声道拆分、排程上限、异常失败统计和逐节点销毁。测试不连接真实 `AudioContext`、麦克风、MSP 或旧 Worker，不能测出扬声器时延或验证呼叫改善。若后续接入浏览器仿真，逐项记录 PCM 入队、排程时间、AudioContext 当前时间、`baseLatency`/`outputLatency` 和设备听感，并保留原播放器回退。
+
 ## 跨线程计时和启动限流
 
 仅用于 `test:ladder`。同时开启 `ICP_LADDER_TRACE=1`、`ICP_LADDER_TIMELINE=1` 后按线程和序号配对 115 转移、页面接收、关闭和可选的 131 返回。每路上限 2048 个序号。支持 `ICP_LADDER_LAST_SECONDS` 单独延长末档稳态，计时开启时最多 60 秒，关闭时最多 300 秒。`ICP_LADDER_COOL_SECONDS` 可选 3、30 或 60 秒。

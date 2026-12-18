@@ -1,6 +1,23 @@
 # 旧工程更新与 React 对照
 
-2026-12-17。对照范围为 `89f9494..e106fe6`，共 18 个上游提交。以 Git 快进接收上游文件。开发和验证仍使用 [runtime-lock.json](../ICP-React/build/runtime-lock.json) 指定的组合，未从相邻工程重新导入。以下旧工程路径相对 `eSDK_JS/`。
+## 2026-12-19 免插件与播放器更新
+
+已快进至 `687af2e`。`c5df1dc..687af2e` 有 7 个提交，改动 6 处源码或说明，新增 80 行、删除 21 行。下面的路径相对 `eSDK_JS/`。本次没有更新 `JS_DEV` 下实际加载的播放器、Worker 或 WASM，仍保留 [aa38235 的运行快照](../ICP-React/build/runtime-lock.json)。各入口的差异和后续替换条件见[重构评估复核](refactor-review.md)。
+
+| 上游提交 | 源码行为 | React 工程处理与验收 |
+| --- | --- | --- |
+| `cb6109f` | [translate](../eSDK_JS/JS_SDK/ICPSDK_Dispatch_AI.js) 独立指定 50,000 ms 请求超时 | 超时由对应 Worker 版本决定。工作台沿用 SDK 回调，不在页面新增超时或补发 |
+| `627391a` | [3003/3006](../eSDK_JS/JS_SDK/JSSDK_interface/ICPSDK_Noplugin_Util.js) 未注册 `onMediaNotify` 时保护备用入口。窗口参数缺少 `videoResizeMode` 时回退全局配置 | 需要保留局部值 0，区分缺省与显式值。按已登记、未登记、不同窗口配置分别验证，不能让页面伪造回调 |
+| `d6ef62e` | [WebGL 源码](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm-player/lib/utils/webgl.js) 暴露 `window.__MSP_GLRenderer`，供降级时重建 | 锁定多窗口播放器中未找到该导出。需要覆盖反复重建、丢失上下文、释放后不重建以及多路隔离 |
+| `bb1bd10` | [PCMPlayer](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm-player/lib/decoder/PCMPlayer.js) 默认最大延迟 0.35 秒，统计已排程及待播量，超出时按块舍弃旧样本，增加 2 ms 淡入 | 锁定播放器未含 `maxDelay`。新调度候选用 350 ms 作为对照预算，额外限制 Web Audio 前方排程，按采样帧裁切本地播放副本。须核对原始 PCM 通知、暂停和销毁 |
+| `8bb2a37`、`22ddee0` | [WASM 构建说明](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm/build.sh) 提醒保留识别所有 `data:` 的手工补丁。合并后未改内存参数 | 锁定播放器内联前缀为 `data:application/wasm;base64,`，检测函数只匹配 `application/octet-stream`。先复核是否登记超长脚本 URL，注释里的内存估算不能视作本机崩溃证据 |
+| `687af2e` | [RTP 线程](../eSDK_JS/JS_SDK/NoPlugin/install/worker/rtp.handle.worker.js) 音视频通道解码未就绪时，至少 12 字节且负载类型为 0、8、114 的包直接送解码端口。视频仍按原就绪条件处理 | 这样可减少初始化后集中灌入旧音频，但解码器尚未就绪时可能丢开头。单独对照纯音频 125、音视频 114 和重建期间的首包、积压与通知数量，不能把提前丢包当成已解决延迟 |
+
+本机对还原索引逐项只读复核，1,392 个文件无缺失，15 个内容差异与 `git diff --name-only aa38235..687af2e -- eSDK_JS` 相符。严格的 `verify:original` 仍会在 `JS_DEV/Multi-Window/html/css/main.css` 失败。另以 `runtime-lock.json` 核对已保存的 81 个 vendor 原件与同级树同路径文件，多窗口 39 个中仅中英文语言文件不同，独立、内嵌 UMP 各 21 个均相同。前者包括整个备份，后者只包括登记并实际保存的运行原件。
+
+## 2026-12-17 轮巡与共享线程
+
+对照范围为 `89f9494..e106fe6`，共 18 个上游提交。以 Git 快进接收上游文件。开发和验证仍使用 [runtime-lock.json](../ICP-React/build/runtime-lock.json) 指定的组合，未从相邻工程重新导入。以下旧工程路径相对 `eSDK_JS/`。
 
 ## 变化清单
 

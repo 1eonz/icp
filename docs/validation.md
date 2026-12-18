@@ -287,9 +287,9 @@ Firefox 原版 1080p 四路停流后 3 秒，线程为 0，收到 1828 张 Video
 
 ### 非插件 PCM 队列候选
 
-静态检查锁定多窗口免插件文件：Worker 的 `handleAudioData` 会发送带 `pts` 的 PCM，页面调用播放器 `handleAudioData`，之后 PCM 播放器的 `feed` 只收到样本而忽略该参数。现有队列用新 Float32Array 复制拼接历史样本，且没有固定深度上限。页面每 20 ms 定时取出 40 ms PCM 并连续安排 Web Audio BufferSource。主线程忙时积压多久、设备播放延迟多少，仍待实测。上述静态路径为优先排查项，不是 1 至 2 秒实测根因。
+静态检查锁定多窗口免插件文件：Worker 的 `handleAudioData` 会把 PCM 与第三个整数一同发出，页面再把它命名为 `pts` 并传给播放器。Chromium 与 Firefox 已用当前锁定的 Worker/WASM 接收本地合成 PCMU 包，第三字段都等于测试 `cid`，不等于包的 RTP 时间戳，PCM 输出 320 字节。可读的 `web_player_wasm.cpp` 也把 `cid` 放在该回调位置；锁定二进制与相邻播放器目录文件哈希匹配，而其 `decoder.cpp` 使用不同的视频回调声明，最终构建来源仍未完全闭合。动态探针验证的是当前锁定哈希组合。相邻源码给压缩包设置的内部 `pts` 是否进入部署二进制仍待确认。现有队列用新 Float32Array 复制拼接历史样本，且没有固定深度上限。页面每 20 ms 定时取出 40 ms PCM 并连续安排 Web Audio BufferSource。主线程忙时积压多久、设备播放延迟多少，仍待实测。上述静态路径为优先排查项，不是 1 至 2 秒实测根因。
 
-新增的 [PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 是免插件新运行时的内部候选接口，按样率、声道数和最大毫秒数分配定长空间，环形覆盖最旧音频并提供队列时间及媒体时间戳。现有合成用例模拟 8 kHz、单声道两秒持续输入且消费者停顿，仅保留设定 120 ms；另验证时间戳部分重叠时裁掉重复采样、整块迟到时保留较新队列。配套 [MediaTimestampUnwrapper](../ICP-React/src/runtime/media/media-timestamp.ts) 通过显式时钟频率测试 32 位回绕和迟到值锚点保护。8 kHz、90 kHz 和 120 ms 均为算术测试参数，不能据此认定实际 WASM 时基或业务队列上限。它们没有接入 `MspPlayer`、AudioContext 或旧 Worker，不能据此宣称呼叫延迟改善。应先读清 WASM 时间戳单位，再采真实音频并比较不同队列上限。
+新增的 [PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 是免插件新运行时的内部候选接口，按样率、声道数和最大毫秒数分配定长空间，环形覆盖最旧音频并提供队列时间及可选媒体时间戳。现有合成用例模拟两秒持续输入且消费者停顿，仅保留测试指定的 120 ms；另验证重叠和迟到数据。配套 [MediaTimestampUnwrapper](../ICP-React/src/runtime/media/media-timestamp.ts) 通过显式时钟频率测试 32 位回绕和迟到值锚点保护，未连接到旧回调第三字段。[PcmAudioScheduler](../ICP-React/src/runtime/media/pcm-audio-scheduler.ts) 使用假 Web Audio 节点测试 PCM 队列与排程窗口分开限流、声道转换、播放节点结束断连和销毁。测试配置中的频率、队列时长、块长与排程提前量不是业务默认值。候选没有接入 `MspPlayer`、AudioContext 或旧 Worker，不能据此宣称呼叫延迟改善。后续需闭合锁定 WASM 的构建来源并验证有效时钟，再采真实音频对比。
 
 ### 2026-12-18 本轮回归补充
 
@@ -305,7 +305,21 @@ Firefox 原版 1080p 四路停流后 3 秒，线程为 0，收到 1828 张 Video
 
 本轮另运行 `npm run verify:original`，仍在只读还原树的 `JS_DEV/Multi-Window/html/css/main.css` 首处差异退出。该差异已在[上游对照](upstream-sync.md)记录；此命令不能报告整树一致。改动范围没有写入 `eSDK_JS/`。
 
+### 2026-12-18 免插件音频回调复核与调度候选
+
+按锁定 Worker、页面处理器和 C++ 解码源码继续追踪 PCM 第三个参数。为解决源码版本映射差异，新增浏览器探针直接加载锁定 Worker 与 WASM，初始化解码器后送入本地合成 PCMU RTP 包并记录首个 PCM 回调。Chromium 159 与 Firefox 162 都返回 `callbackValue=1784007422`，等于输入 `cid`，而输入 RTP 时间戳为 `0x01020304`；输出 PCM 为 320 字节。三份文件摘要为 Worker `e031ddeb72eb5dd49e2678e56dfcf501793c63f3be81d0688d523cbf4d44f0ee`、WASM glue `3fba2762aad8018f46152800578faf8fb84d49adbb45b5c324b7bcbb9097cf1e`、二进制 `fbbbb9ed0e3b33058cec7ecb376dcab6b50fe3dbdf6f9ee20bb2020497630ae7`。这确认当前锁定组合下第三字段是 `cid`，候选 `MediaTimestampUnwrapper` 不会接收它。
+
+相邻源码对 RTP 时间戳的处理还需核对已部署二进制。该源文件把网络序 32 位时间戳以 `htons` 处理，再以 90 kHz 换算至 8 kHz 样率并先截成毫秒。这是潜在字节序和时基问题线索，但不能推定已锁定 `sdk.wasm` 采用了同一内部实现，也不代表真实流时钟。本轮探针没有改只读源码、锁定 WASM、RTP 格式、服务器数据或回调语义，也没有把该线索认定为语音延迟根因。
+
+新增 [PcmAudioScheduler](../ICP-React/src/runtime/media/pcm-audio-scheduler.ts)，以显式配置串接定长 `PcmRingBuffer` 和由上层拥有的 `AudioContext`。候选只在调用方调度时最多创建一个完整播放块，将最大预排时长按“当前时刻到新块结束点”计算，过超前时保留 PCM 在有界环中。它追踪 `AudioBufferSourceNode`，结束后断开，销毁时清队列、停止并断开活动节点，但不关闭共享 `AudioContext`。没有已验证的媒体时间戳时，不传 `timestampUs`。六项假 Web Audio 节点单测覆盖排程上限、队列容量、立体声样本、结束回收、异常处理和销毁行为。按上游 350 ms 总预算补测，8 kHz 单声道、提前 50 ms、块长 40 ms，已预排至 130 ms 后再次突发，环内仅留 1,760 帧即 220 ms，2 ms 淡入不修改输入数组。复用的增益和分析节点交由播放器释放。
+
+本轮 `npm run check` 通过，16 个测试文件、87 项单元测试、类型检查、Lint、格式和运行材料校验均通过。`npm run build` 与 `npm run verify:demo` 通过，3 个页面、70 个锁定运行文件及共 80 个站点文件校验通过。此次候选不在 Demo 实际媒体路径中，也未接真实 `AudioContext`、`MspPlayer`、Worker、MSP 或真实通话，因此没有浏览器设备延迟、回声、音画同步或性能改善的实测结论。测试使用的 1 kHz、40 ms 块、10 ms 起播延迟、50 ms 排程范围与 120 ms 缓冲仅为合成参数。
+
+Chromium 159 与 Firefox 162 的 `npm run test:media` 各 5/5 项通过，包括四种原媒体链短测与锁定 WASM 音频回调探针。探针实际解码本地合成 PCMU，不创建 `AudioContext`，不连接 MSP 或真实设备；只确认当前锁定组合中回调第三字段等于 `cid`。更换 Worker 或 WASM 后应重新运行。
+
 ## 四、交接时的验证范围
+
+2026-12-19 再次同步后的还原索引有 15 个文件差异，未改变校验锁或发布产物。详情见[上游对照](upstream-sync.md)和[评估复核](refactor-review.md)。下表保留历次验证时的实际结果。
 
 | 验证 | 结果 |
 | --- | --- |

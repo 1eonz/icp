@@ -43,7 +43,8 @@ export interface PcmRingOptions {
 export class PcmRingBuffer {
   private readonly sampleRateHz: number;
   private readonly channels: number;
-  private readonly capacityFrames: number;
+  /** 以完整采样帧为单位的实际容量，调度器据此拒绝永远凑不齐一个播放块的配置。 */
+  readonly capacityFrames: number;
   private readonly discontinuityUs: number;
   private readonly ring: Float32Array;
   private readFrame = 0;
@@ -107,13 +108,7 @@ export class PcmRingBuffer {
       }
     }
 
-    const overflow = Math.max(0, this.queuedFrames + inputFrames - this.capacityFrames);
-    if (overflow) {
-      this.readFrame = (this.readFrame + overflow) % this.capacityFrames;
-      this.queuedFrames -= overflow;
-      this.droppedFrames += overflow;
-      if (this.headTimestampUs !== undefined) this.headTimestampUs += (overflow / this.sampleRateHz) * 1_000_000;
-    }
+    this.retainNewest(this.capacityFrames - inputFrames);
     if (!this.queuedFrames) this.headTimestampUs = timestampUs;
 
     for (let frame = 0; frame < inputFrames; frame++) {
@@ -127,6 +122,22 @@ export class PcmRingBuffer {
     }
     this.writeFrame = (this.writeFrame + inputFrames) % this.capacityFrames;
     this.queuedFrames += inputFrames;
+  }
+
+  /**
+   * 在解码后、设备排程前只保留最新的指定数量采样帧，返回实际舍弃的帧数。
+   * 调度器会扣除已经交给 Web Audio 的部分。移动环头即可，不为将丢弃的历史另分配数组。
+   */
+  retainNewest(maxFrames: number) {
+    if (!Number.isInteger(maxFrames) || maxFrames < 0) throw new Error('PCM 保留帧数必须为非负整数');
+    const removed = Math.max(0, this.queuedFrames - maxFrames);
+    if (!removed) return 0;
+    this.readFrame = (this.readFrame + removed) % this.capacityFrames;
+    this.queuedFrames -= removed;
+    this.droppedFrames += removed;
+    if (!this.queuedFrames) this.headTimestampUs = undefined;
+    else if (this.headTimestampUs !== undefined) this.headTimestampUs += (removed / this.sampleRateHz) * 1_000_000;
+    return removed;
   }
 
   /** 复制最多指定采样帧，并推进媒体时钟。空缓冲返回 undefined，由渲染器按静音欠载处理。 */

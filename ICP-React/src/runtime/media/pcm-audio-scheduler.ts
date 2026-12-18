@@ -1,0 +1,273 @@
+/**
+ * 免插件实时 PCM 播放的隔离候选调度器。
+ * 输入为按声道交错的 Float32 或 Int16 PCM，先进入定长环形队列，再按固定采样帧数交给 Web Audio。
+ * 本模块不创建或关闭 AudioContext，也不猜测旧回调第三个整数的含义，避免把未验证字段用于媒体时间轴。
+ */
+import { PcmRingBuffer, type PcmBufferStats, type PcmSamples } from './pcm-ring-buffer';
+
+/** 调度器配置。队列容量、采样格式及 AudioContext 预排程范围均由调用方明确指定。 */
+export interface PcmAudioSchedulerOptions {
+  /** 由会话所有者创建并管理的音频上下文，调度器销毁时不会关闭它。 */
+  context: AudioContext;
+  /** PCM 采样率，单位 samples/second，须与输入数据和 AudioBuffer 的采样解释一致。 */
+  sampleRateHz: number;
+  /** PCM 交错声道数。 */
+  channels: number;
+  /** 尚未交给 Web Audio 的 PCM 最长保留时间，单位毫秒。 */
+  maxBufferMs: number;
+  /** 每个 AudioBuffer 的目标时长，单位毫秒。 */
+  chunkMs: number;
+  /** 首块及播放缺口后的最小起播提前量，单位毫秒。 */
+  startDelayMs: number;
+  /** 允许排入 AudioContext 时间轴的最远时刻，单位毫秒。 */
+  maxScheduleAheadMs: number;
+  /** 入队和调度前共同限制未排程 PCM、起播空档和已排程部分的总时长。省略时只使用原来两项上限。 */
+  maxTotalDelayMs?: number;
+  /** 可选复用原播放器的增益、频谱和输出设备链路。调度器只断开自己创建的节点。 */
+  output?: { gain: GainNode; analyser: AnalyserNode };
+  /** 播放时钟中断或舍弃样本后，下一块开头做线性淡入的毫秒数。省略时保持样本原值。 */
+  fadeInMs?: number;
+  /** 自建 Web Audio 增益节点的初始线性倍率，默认为 1。复用时沿用播放器音量。 */
+  volume?: number;
+}
+
+/** 一次调度的明确结果，便于调用方区分等样本、受排程上限保护和成功送入声卡队列。 */
+export type PcmScheduleResult =
+  | { status: 'buffering'; queuedMs: number }
+  | { status: 'backpressure'; queuedMs: number; projectedAheadMs: number }
+  | { status: 'scheduled'; frames: number; startTimeSeconds: number; queuedMs: number };
+
+/** 在每次调用时读取的候选运行状态，不包含设备实际发声延迟。 */
+export interface PcmAudioSchedulerStats extends PcmBufferStats {
+  /** 尚未收到 ended 事件的 BufferSource 数量。 */
+  activeSources: number;
+  /** 调度失败后已从队列取出、未能播放的采样帧累计数。 */
+  failedScheduleFrames: number;
+  /** 当前 AudioContext 时间之后已排程的时长，单位毫秒。 */
+  scheduledAheadMs: number;
+  /** 未排程 PCM 加上当前时刻到已排程尾部的时间，不含硬件和网络。 */
+  totalPendingMs: number;
+}
+
+/**
+ * 将定长 PCM 队列和 Web Audio 时间轴连接起来，限制积压与未播放音频节点的数量。
+ * 调用方按自己的会话生命周期反复调用 scheduleNext，并在关闭时调用 destroy；方法不会创建定时器。
+ */
+export class PcmAudioScheduler {
+  private readonly context: AudioContext;
+  private readonly sampleRateHz: number;
+  private readonly channels: number;
+  private readonly chunkFrames: number;
+  private readonly startDelaySeconds: number;
+  private readonly maxScheduleAheadSeconds: number;
+  private readonly maxTotalSeconds: number;
+  private readonly fadeFrames: number;
+  private needsFadeIn = false;
+  private readonly queue: PcmRingBuffer;
+  private readonly gainNode: GainNode;
+  private readonly analyserNode?: AnalyserNode;
+  private readonly activeSources = new Set<AudioBufferSourceNode>();
+  private nextStartTimeSeconds = 0;
+  private failedScheduleFrames = 0;
+  private destroyed = false;
+
+  /** 校验取整后的块长和各时间预算，失败时不连接任何音频节点。 */
+  constructor({
+    context,
+    sampleRateHz,
+    channels,
+    maxBufferMs,
+    chunkMs,
+    startDelayMs,
+    maxScheduleAheadMs,
+    maxTotalDelayMs = maxBufferMs + maxScheduleAheadMs,
+    fadeInMs = 0,
+    output,
+    volume = 1,
+  }: PcmAudioSchedulerOptions) {
+    if (!Number.isFinite(chunkMs) || chunkMs <= 0) throw new Error('PCM 播放块时长必须为正数');
+    if (!Number.isFinite(startDelayMs) || startDelayMs < 0) throw new Error('PCM 起播提前量不能为负数');
+    if (!Number.isFinite(maxScheduleAheadMs) || maxScheduleAheadMs <= 0) throw new Error('PCM 最大排程时长必须为正数');
+    if (!Number.isFinite(volume) || volume < 0) throw new Error('PCM 增益倍率必须为非负有限数');
+
+    if (!Number.isFinite(fadeInMs) || fadeInMs < 0) throw new Error('PCM 淡入时长必须为非负有限数');
+    const queue = new PcmRingBuffer({ sampleRateHz, channels, maxBufferMs });
+    const chunkFrames = Math.max(1, Math.round((sampleRateHz * chunkMs) / 1000));
+    const roundedChunkMs = (chunkFrames / sampleRateHz) * 1000;
+    if (chunkFrames > queue.capacityFrames) throw new Error('PCM 缓冲容量不足一个播放块');
+    if (maxScheduleAheadMs < startDelayMs + roundedChunkMs)
+      throw new Error('PCM 最大排程时长至少要容纳起播提前量和一个播放块');
+    if (!Number.isFinite(maxTotalDelayMs) || maxTotalDelayMs < maxScheduleAheadMs)
+      throw new Error('PCM 总时长上限必须是大于等于最大排程时长的有限数');
+
+    this.context = context;
+    this.sampleRateHz = sampleRateHz;
+    this.channels = channels;
+    this.chunkFrames = chunkFrames;
+    this.startDelaySeconds = startDelayMs / 1000;
+    this.maxScheduleAheadSeconds = maxScheduleAheadMs / 1000;
+    this.maxTotalSeconds = maxTotalDelayMs / 1000;
+    this.fadeFrames = Math.min(chunkFrames, Math.round((sampleRateHz * fadeInMs) / 1000));
+    this.queue = queue;
+    this.gainNode = output?.gain ?? context.createGain();
+    this.analyserNode = output?.analyser;
+    if (!output) {
+      this.gainNode.gain.value = volume;
+      this.gainNode.connect(context.destination);
+    }
+  }
+
+  /**
+   * 收下一个解码块。只有调用方提供经验证的媒体微秒时间戳时才传 timestampUs，旧 WASM 回调字段需先核实来源和值。
+   * 已销毁后拒绝新数据，避免迟到的 Worker 消息重新占用已释放的播放队列。
+   */
+  push(samples: PcmSamples, timestampUs?: number) {
+    this.ensureActive();
+    const previousDrops = this.queue.stats.droppedFrames;
+    this.queue.push(samples, timestampUs);
+    this.limitPending(this.context.currentTime);
+    if (this.queue.stats.droppedFrames > previousDrops) this.needsFadeIn = true;
+  }
+
+  /**
+   * 已交给浏览器的样本通常无法单独裁短，先给排程尾部留位置。发生断档时还要预留起播提前量。
+   * 只在预算不足时移动读指针，不重复丢弃整块。余量取整允许微小浮点误差，防止刚好一块却少一帧。
+   */
+  private limitPending(nowSeconds: number) {
+    const scheduledSeconds = this.nextStartTimeSeconds - nowSeconds;
+    const leadSeconds = scheduledSeconds > 0 ? scheduledSeconds : this.startDelaySeconds;
+    const availableFrames = (this.maxTotalSeconds - leadSeconds) * this.sampleRateHz;
+    if (this.queue.retainNewest(Math.max(0, Math.floor(availableFrames + 1e-6)))) this.needsFadeIn = true;
+    return leadSeconds;
+  }
+
+  /**
+   * 至多排入一个完整 PCM 块。数据不足时等待，AudioContext 前方队列到达上限时保留样本在有界环形队列中。
+   * 返回值只描述 Web Audio 的排程，不代表扬声器已实际发声或端到端延迟已经降低。
+   */
+  scheduleNext(): PcmScheduleResult {
+    this.ensureActive();
+    const nowSeconds = this.context.currentTime;
+    const leadSeconds = this.limitPending(nowSeconds);
+    const { queuedFrames, queuedMs } = this.queue.stats;
+    if (queuedFrames < this.chunkFrames) return { status: 'buffering', queuedMs };
+
+    const contiguous = this.nextStartTimeSeconds > nowSeconds;
+    const startTimeSeconds = contiguous ? this.nextStartTimeSeconds : nowSeconds + leadSeconds;
+    const chunkDurationSeconds = this.chunkFrames / this.sampleRateHz;
+    // 先按相对时长相加，避免长会话中用两个很大的绝对秒数相减误拒绝恰好够长的窗口。
+    const projectedAheadSeconds = leadSeconds + chunkDurationSeconds;
+    if (projectedAheadSeconds - this.maxScheduleAheadSeconds > 1e-9) {
+      return { status: 'backpressure', queuedMs, projectedAheadMs: projectedAheadSeconds * 1000 };
+    }
+
+    const chunk = this.queue.take(this.chunkFrames);
+    if (!chunk) return { status: 'buffering', queuedMs: this.queue.stats.queuedMs };
+
+    let source: AudioBufferSourceNode | undefined;
+    try {
+      const audioBuffer = this.context.createBuffer(this.channels, chunk.frames, this.sampleRateHz);
+      const fadeFrames = this.needsFadeIn || !contiguous ? this.fadeFrames : 0;
+      for (let channel = 0; channel < this.channels; channel++) {
+        const channelData = audioBuffer.getChannelData(channel);
+        for (let frame = 0; frame < chunk.frames; frame++) {
+          // 淡入只作用于本路的播放副本，避免改动媒体透传或调试保存的 PCM。
+          const sample = chunk.samples[frame * this.channels + channel]!;
+          channelData[frame] = frame < fadeFrames ? sample * (frame / fadeFrames) : sample;
+        }
+      }
+
+      const createdSource = this.context.createBufferSource();
+      source = createdSource;
+      createdSource.buffer = audioBuffer;
+      createdSource.connect(this.gainNode);
+      if (this.analyserNode) createdSource.connect(this.analyserNode);
+      createdSource.onended = () => {
+        this.activeSources.delete(createdSource);
+        try {
+          createdSource.disconnect();
+        } catch {
+          // ended 回调发生在浏览器释放节点的边界上，断开失败不得影响后续播放块。
+        }
+      };
+      this.activeSources.add(createdSource);
+      createdSource.start(startTimeSeconds);
+      this.needsFadeIn = false;
+      this.nextStartTimeSeconds = startTimeSeconds + audioBuffer.duration;
+
+      return {
+        status: 'scheduled',
+        frames: chunk.frames,
+        startTimeSeconds,
+        queuedMs: this.queue.stats.queuedMs,
+      };
+    } catch (error) {
+      // 发生 Web Audio 创建或排程异常时当前块已出队，明确计入失败量，防止调用方误以为仍会播放。
+      this.failedScheduleFrames += chunk.frames;
+      this.needsFadeIn = true;
+      if (source) {
+        this.activeSources.delete(source);
+        source.onended = null;
+        try {
+          source.stop();
+        } catch {
+          // 节点创建或 start 失败时可能尚未进入可停止状态，仍继续断开节点。
+        }
+        try {
+          source.disconnect();
+        } catch {
+          // 节点可能尚未连接成功，失败后由浏览器回收它。
+        }
+      }
+      throw error;
+    }
+  }
+
+  /** 设置线性增益。范围沿用 Web Audio 的非负倍率，不改变解码 PCM 或 SDK 音量接口。 */
+  setVolume(volume: number) {
+    this.ensureActive();
+    if (!Number.isFinite(volume) || volume < 0) throw new Error('PCM 增益倍率必须为非负有限数');
+    this.gainNode.gain.value = volume;
+  }
+
+  /** 清空待播 PCM 并停止、断开全部活动节点，但保留由上层共享的 AudioContext。可重复调用。 */
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.queue.clear();
+    this.nextStartTimeSeconds = 0;
+    for (const source of this.activeSources) {
+      source.onended = null;
+      try {
+        source.stop();
+      } catch {
+        // 关闭期间节点可能刚结束或浏览器已停止上下文，仍继续断开本节点和后续节点。
+      }
+      try {
+        source.disconnect();
+      } catch {
+        // 单个节点断开异常不得中止其余 BufferSource 的停止与释放。
+      }
+    }
+    this.activeSources.clear();
+    if (!this.analyserNode) this.gainNode.disconnect();
+  }
+
+  /** 返回队列、已排程节点和失败量的快照，单位保持为毫秒或采样帧。 */
+  get stats(): PcmAudioSchedulerStats {
+    const scheduledAheadMs = Math.max(0, (this.nextStartTimeSeconds - this.context.currentTime) * 1000);
+    const stats = this.queue.stats;
+    return {
+      ...stats,
+      activeSources: this.activeSources.size,
+      failedScheduleFrames: this.failedScheduleFrames,
+      scheduledAheadMs,
+      totalPendingMs: stats.queuedMs + scheduledAheadMs,
+    };
+  }
+
+  /** 防止清理后的迟到回调继续创建节点或持有 PCM。 */
+  private ensureActive() {
+    if (this.destroyed) throw new Error('PCM 播放调度器已销毁');
+  }
+}

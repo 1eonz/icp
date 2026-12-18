@@ -156,23 +156,23 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 ### 16. 怎样定位语音播放积压
 
-在多窗口免插件原链路中，解码 Worker 的 `handleAudioData(start, size, pts)` 把 PCM 和媒体时间戳传到页面，见 [video.play.worker.js](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/video.play.worker.js) 的 `handleAudioData`。页面收到后调用播放器 `handleAudioData`，播放器把样本转换后传给 PCM 播放队列。静态检查发现该播放器虽拿到 `pts`，随后调用 `pcmPlayer.feed(F)` 时没有把时间戳交给播放器。当前语音播放因而按解码回调的抵达时序顺次排入 Web Audio，不能据此把音频队列深度和视频 RTP 时钟对齐。
+在多窗口免插件原链路中，解码 Worker 的 `handleAudioData(start, size, pts)` 把 PCM 和第三个整数传到页面，页面再将它命名为 `pts` 并传给播放器。已新增受控探针，直接加载锁定的 `video.play.worker.js`、`sdk.js` 和 `sdk.wasm`，送入本地合成 PCMU RTP 包。Chromium 与 Firefox 都观察到 PCM 回调第三字段等于输入 `cid`（1784007422），与包中的 RTP 时间戳 `0x01020304` 不同，每次输出 320 字节 PCM。因此对当前锁定哈希组合，这个值已实测为流标识，不是音频时间戳。可读的 [WASM 解码源码](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm/web_player_wasm.cpp#L205) 也将 `cid` 放在该回调位置；虽然相邻打包源码存在对应关系差异，动态探针已直接验证了锁定二进制行为。换 SDK/WASM 版本后应重新跑探针，不要把该字段交给 `MediaTimestampUnwrapper`。
 
-这条 Worker 在源码里导入 `./wasm/sdk.js`。锁定的 `worker/wasm/sdk.js` 与 `sdk.wasm` 和 `WEB_PLAYER` 目录中的同名文件 SHA-256 相同，但现存 [`decoder.cpp`](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm-player/lib/wasm/decoder.cpp) 只展示 YUV 视频回调使用 `frame->pts`。它没有说明免插件音频回调的时钟来源或单位。Worker 以 Emscripten 签名 `viii` 注册 `handleAudioData`，因此 `pts` 经回调传递为 32 位整数；时钟频率、回绕方式和无效值标记仍未由可读的对应解码源码确认。不要把视频 90 kHz 时间戳或未展开的原始值直接换成音频微秒。
+这条 Worker 在源码里导入 `./wasm/sdk.js`。相邻 C++ 源码的 `PushAudioRTPPacket` 还显示待核验的时钟转换点：RTP 32 位时间戳写成 `htons`，后续按 90 kHz 与 8 kHz 换算并先截到毫秒。动态探针确认回调没有把包时间戳传出来，但没有验证内部时间戳如何影响解码；C++ 源文件是否对应锁定二进制仍未闭合，PCMU、PCMA 与 AMR 的实际负载和时钟也须按部署样本核实。这里仅记录源码风险，不能据此推断线上表现或解释延迟。
 
 旧播放器 `feed` 每次把旧 `samples` 和新块拼成一块新数组，`flush` 再切片剩余样本。默认 20 ms 定时器每次具备至少 40 ms 样本才播放，并沿 `startTime` 顺序安排 buffer source。若 JS 线程被占用，样本会晚到；现有静态代码也没有 PCM 总时长上限，过期语音可能排在队列中逐段播放。这是值得优先测量的候选解释，尚无现场语音采样和各段耗时，不能把它当成 1 至 2 秒延迟的已证实根因。
 
-[PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 是新的隔离候选，固定样本容量、溢出时丢弃最旧的完整采样帧，并报告排队毫秒、丢弃量和重锚次数。单测在合成 8 kHz、单声道、20 ms 样本输入中，模拟两秒未消费，只保留配置的 120 ms。配套 [MediaTimestampUnwrapper](../ICP-React/src/runtime/media/media-timestamp.ts) 要求调用方显式指定 tick 频率，支持 32 位有符号表示、回绕和迟到时间戳。其 8 kHz 与 90 kHz 仅用于验证算术。120 ms 也只是队列比较组参数，尚未选为业务值。这两个模块没有接到旧播放器、服务器或实时呼叫。
+[PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 是新的隔离候选，固定样本容量、溢出时丢弃最旧的完整采样帧，并报告排队毫秒、丢弃量和重锚次数。单测在合成 8 kHz、单声道、20 ms 样本输入中，模拟两秒未消费，只保留配置的 120 ms。配套 [MediaTimestampUnwrapper](../ICP-React/src/runtime/media/media-timestamp.ts) 要求调用方显式指定 tick 频率，支持 32 位有符号表示、回绕和迟到时间戳。其 8 kHz 与 90 kHz 仅用于验证算术。新增的 [PcmAudioScheduler](../ICP-React/src/runtime/media/pcm-audio-scheduler.ts) 用假 Web Audio 节点测试定长 PCM、排程提前量上限、BufferSource 结束后的断连及销毁时逐个停止节点。该调度器的样本容量和排程范围必须显式配置，仍未接旧播放器、服务器或实时呼叫。120 ms 等数字均是测试输入，不是业务默认值。
 
 真实 A/B 要同时记录到包、WASM 解码完成、跨 Worker 送达、PCM 入队、PCM 取出、AudioBufferSource 计划时刻、AudioContext 当前时钟和可用的 `baseLatency`/`outputLatency`。将 RTP 音频时钟与 90 kHz 视频时钟分别展开并映射到单调时钟，再比较合成测试与授权设备的端到端听感。只看 `AudioContext.currentTime` 不能等价于扬声器实际发声时间。
 
 ### 17. 免插件整体链路中值得先改的内部逻辑
 
-当前多窗口媒体路径可以按所有权顺序拆开阅读。`rtp.handle.worker` 接收媒体 WebSocket 数据，解码 Worker 中的 `handleAudioData(start, size, pts)` 从 WASM 线性内存复制 PCM，再以 `AUDIO_DATA` 发到页面。页面逐播放器调用 `handleAudioData`，播放器再构造 `Int16Array`，PCM 播放器将其转换成 `Float32Array` 后追加到播放队列。以上处理保留播放器的 PCM 透传回调，SDK 的 `onMediaNotify` 与 MSP 消息没有因候选模块而变化。
+当前多窗口媒体路径可以按所有权顺序拆开阅读。`rtp.handle.worker` 接收媒体 WebSocket 数据，解码 Worker 中的 `handleAudioData(start, size, pts)` 从 WASM 线性内存复制 PCM，再以 `AUDIO_DATA` 发到页面。当前锁定的 Worker/WASM 组合经 Chromium 和 Firefox 合成 PCMU 探针验证，第三个回调值是 `cid`，虽然变量名为 `pts`，不能作为媒体时钟。页面逐播放器调用 `handleAudioData`，播放器再构造 `Int16Array`，PCM 播放器将其转换成 `Float32Array` 后追加到播放队列。以上处理保留播放器的 PCM 透传回调，SDK 的 `onMediaNotify` 与 MSP 消息没有因候选模块而变化。
 
 静态源码显示该路径有多次整块复制，`PCMPlayer.feed` 还会把旧队列和新块拼成更大的数组。队列目前没有最大时长，计时器每 20 ms 检查一次，至少攒够 40 ms 才创建 `AudioBufferSourceNode`，播放时基还额外提前 50 ms。若主线程短暂停顿后缓慢消费，旧语音会顺着 `startTime` 继续排在后面。这个结构能解释为何队列积压值得优先测量，但不能证明现场 1 至 2 秒延迟的原因。
 
-下一版内部音频层适合分阶段演进。先读取 WASM 的 `pts` 实际单位与回绕规则，再以单调音频时钟测出当前队列深度和计划播放量。候选 [PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 已固定容量、报告队列时长，并在样本时钟重叠时裁掉重复采样、整块迟到时保留较新的待播数据。后续可比较有界队列与当前 40 ms 分段，再评估 `AudioWorklet` 消费和每页共享 `AudioContext`。共享时钟、按 `cid` 隔离增益与销毁必须一起设计，不能先将独立会话混在一起。
+下一版内部音频层适合分阶段演进。当前锁定组合已验证回调第三字段是 `cid`，下一步需查清如何从解码帧或 RTP 输入安全保留真实音频时钟，再按 `AudioContext.currentTime` 建立排程观测。候选 [PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 已固定容量、报告队列时长，并在确认时间戳可用时裁重叠或丢弃整块迟到数据。[PcmAudioScheduler](../ICP-React/src/runtime/media/pcm-audio-scheduler.ts) 将它接到独立 Web Audio 候选，限制 PCM 队列和 AudioContext 前方排程范围，追踪并释放 BufferSource，但当前只用假的 Web Audio 节点做了合成测试。后续需在浏览器仿真页比较有界队列与当前 40 ms 分段，再评估 `AudioWorklet` 消费和每页共享 `AudioContext`。共享时钟、按 `cid` 隔离增益与销毁必须一起设计，不能先将独立会话混在一起。
 
 视频和释放路径有三项独立取舍。第一，每路媒体当前由 RTP 与解码两个 Worker 承载。四路本地合成视频实测有 8 个专用 Worker。把它们改成共享线程可能降低固定开销，也会让 WASM 状态、错误隔离和单路重启互相影响，因此需先量化 Worker 与线性内存占用，再做按会话隔离的池化实验。第二，WebCodecs `VideoFrame` 已经通过转移句柄跨线程，页面需负责最终绘制或关闭。现有缩放和两帧发送窗口实验未证明可以安全成为默认设置，不能用未经验证的确认消息替换旧页面行为。第三，页面端释放函数给 Worker 发送 `CMD_STOP` 后在同一调用里立即 `terminate()`。Worker 中的停止分支包含关闭解码器、停止每路 WASM RTP 解析与清空队列的操作；需要用受控观察确认停止消息能否执行，再决定候选实现是否等待显式确认并设置超时兜底。Worker 被终止后其 Realm 会结束，但不能因此宣称显式清理代码已运行。
 
