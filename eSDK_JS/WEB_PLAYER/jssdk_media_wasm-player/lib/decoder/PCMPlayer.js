@@ -13,9 +13,15 @@ class PCMPlayer {
       volume: 0.1,
       deviceId: null,
       startDelay: 0.05,
+      // 待播音频（缓存中 + 已排期）的总时长上限（秒），超过时丢弃最旧的音频
+      maxDelay: 0.35,
     };
 
     this.option = Object.assign({}, defaultOption, option);
+    // 传入 undefined 或非正数时回落到默认值（Object.assign 会让 undefined 覆盖默认值）
+    if (!(this.option.maxDelay > 0)) {
+      this.option.maxDelay = defaultOption.maxDelay;
+    }
     this.samples = new Float32Array();
     this.interval = setInterval(this.flush.bind(this), this.option.flushTime);
     this.convertValue = this.getConvertValue();
@@ -157,6 +163,32 @@ class PCMPlayer {
       this.option.channels;
     if (!this.samples || this.samples.length < chunkSamples) return;
 
+    // startTime 落后说明中间出现了播放缺口，本段开头做 2ms 淡入，避免缺口处咔哒声
+    let fadeIn = false;
+    if (this.startTime < this.audioCtx.currentTime) {
+      this.startTime = this.audioCtx.currentTime + this.option.startDelay;
+      fadeIn = true;
+    }
+
+    // 延迟控制：缓存中与已排期的音频总时长超过 maxDelay 时丢弃最旧的音频。
+    // 音频只按到达顺序排期播放，起呼突发、主线程卡顿积压的音频若不丢弃，
+    // 其时长会成为整通通话一直保持的延迟
+    // samples 为交织存储，每秒样本数 = 采样率 × 声道数
+    const samplesPerSec = this.option.sampleRate * this.option.channels;
+    const scheduledSamples =
+      Math.max(0, this.startTime - this.audioCtx.currentTime) * samplesPerSec;
+    const excessSamples =
+      this.samples.length +
+      scheduledSamples -
+      this.option.maxDelay * samplesPerSec;
+    if (excessSamples > 0) {
+      const dropSamples =
+        Math.ceil(excessSamples / chunkSamples) * chunkSamples;
+      this.samples = this.samples.slice(dropSamples);
+      fadeIn = true;
+      if (this.samples.length < chunkSamples) return;
+    }
+
     const chunk = this.samples.subarray(0, chunkSamples);
     this.samples = this.samples.slice(chunkSamples);
 
@@ -182,13 +214,7 @@ class PCMPlayer {
       }
     }
 
-    // startTime 落后说明中间出现了播放缺口，本段开头做 2ms 淡入，避免缺口处咔哒声
-    let gapReset = false;
-    if (this.startTime < this.audioCtx.currentTime) {
-      this.startTime = this.audioCtx.currentTime + this.option.startDelay;
-      gapReset = true;
-    }
-    if (gapReset) {
+    if (fadeIn) {
       const fadeSamples = Math.min(
         Math.round(this.option.sampleRate * 0.002),
         length
