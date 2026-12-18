@@ -380,7 +380,13 @@ ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_3003_3006 = async function(_media
                 if ((-1 !== cloudICP.config["mode"].indexOf("explore_more")) && typeof funcMap[mediadataFuncId] === 'function') {
                     funcMap[mediadataFuncId](retEvent);
                 } else {
-                    cloudICP.dispatch.event.EVENT_LIST["MSPNotify"]["onMediaNotify"](retEvent);
+                    // EVENT_LIST 只在 SharedWorker 内存在，页面未注册媒体数据回调时不能直接取其属性，否则通知会因抛异常而丢失
+                    const onMediaNotify = cloudICP.dispatch.event?.EVENT_LIST?.["MSPNotify"]?.["onMediaNotify"];
+                    if (typeof onMediaNotify === 'function') {
+                        onMediaNotify(retEvent);
+                    } else {
+                        console.error('[hanndleData_3003_3006] no onMediaNotify handler registered, notify dropped, cid=' + value["cid"]);
+                    }
                 }
             } catch (error) {
                 console.error('[hanndleData_3003_3006] onMediaNotify callback error:', error);
@@ -472,7 +478,9 @@ ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_3003_3006 = async function(_media
     mspPlayConfig.rtpConfig = { cid: value["cid"] };
     mspPlayConfig.videoFormat = value["videopttype"] == '102' ? 'h264' : 'h265'; // h264 或 h265，目前仅支持这两个
     mspPlayConfig.videoPtType = parseInt(value["videopttype"]);
-    mspPlayConfig.videoResizeMode = parseInt(value.windowInfos["videoResizeMode"]);
+    // 业务未在 windowInfo 里指定画面适配模式时（如选看会议多画面），回退到全局配置，与视频监控、视频点呼的取值方式一致
+    const windowVideoResizeMode = value.windowInfos ? value.windowInfos["videoResizeMode"] : undefined;
+    mspPlayConfig.videoResizeMode = parseInt(undefined !== windowVideoResizeMode ? windowVideoResizeMode : cloudICP.config["videoResizeMode"]);
     mspPlayConfig.playerDebug = {
         isSavedReceivedPCM: sessionStorage.getItem('isDebug') == 1 ? true : false
     };
