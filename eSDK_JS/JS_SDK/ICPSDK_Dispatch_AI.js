@@ -388,10 +388,12 @@ ICPSDK_Dispatch_Ai.prototype.translate = function(param) {
 
     // 构建URL
     var url = cloudICP.getSdkServerUrl() + "/v1/ai/" + cloudICP.userInfo["isdn"] + "/translate";
-    // 发送请求
+    // Send request. Use a dedicated 50s timeout because long-text translate may take 10~30s on the AI platform.
+    // 50s is still below the 60s proxy_read_timeout of the 8002 SDK gateway nginx.
     var ajaxCfg = {
         "type": "POST",
         "url": url,
+        "timeout": 50000,
         "data": requestParam,
         "callback": function(data) {
             param["callback"](data);
