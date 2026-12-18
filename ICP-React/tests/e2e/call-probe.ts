@@ -17,6 +17,10 @@ interface Counts {
   requestedDevices: number;
   workersCreated: number;
   workersClosed: number;
+  stopsSent: number;
+  invalidStops: number;
+  stopPorts: number;
+  stopAcknowledged: number;
   intervals: number;
   earlyRequests: number;
   closeCalls: number;
@@ -46,6 +50,10 @@ export function trackMediaResources() {
     requestedDevices: 0,
     workersCreated: 0,
     workersClosed: 0,
+    stopsSent: 0,
+    invalidStops: 0,
+    stopPorts: 0,
+    stopAcknowledged: 0,
     intervals: 0,
     earlyRequests: 0,
     closeCalls: 0,
@@ -75,6 +83,24 @@ export function trackMediaResources() {
       },
     });
   }
+  // 仅观察真实转移的 101 对端，不代替 SDK 启用端口或回应确认。其它通道仍然是原生 MessageChannel。
+  // WeakMap 不保活停止端口。先登记监听，以便候选在收到回报后马上关闭端口时仍能核对结果。
+  const pairs = new WeakMap<MessagePort, { sent: boolean }>();
+  const Channel = window.MessageChannel;
+  window.MessageChannel = class extends Channel {
+    constructor() {
+      super();
+      const state = { sent: false };
+      pairs.set(this.port2, state);
+      this.port1.addEventListener(
+        'message',
+        ({ data }) => {
+          if (state.sent && data === true) stats.stopAcknowledged++;
+        },
+        { once: true },
+      );
+    }
+  };
   // 模拟页本身也会 terminate，重复调用只计一次。实际退出另用 Playwright page.workers 核对。
   const Native = window.Worker;
   window.Worker = class extends Native {
@@ -82,6 +108,29 @@ export function trackMediaResources() {
     constructor(url: string | URL, options?: WorkerOptions) {
       super(url, options);
       stats.workersCreated++;
+      // 从真实发送处核对每个线程的最终 101。端口属于浏览器转移列表，不能出现在业务数据对象中。
+      // 即使另一个线程恰好少发一次，也不能让同一线程重复发送抵消计数差异。
+      let stopped = false;
+      this.postMessage = new Proxy(this.postMessage, {
+        apply(original, target, args) {
+          const result = Reflect.apply(original, target, args);
+          if (args[0]?.type === 101) {
+            stats.stopsSent++;
+            if (stopped || Object.keys(args[0]).length !== 1) stats.invalidStops++;
+            const ports = args[1];
+            if (ports !== undefined) {
+              const state = Array.isArray(ports) && ports.length === 1 ? pairs.get(ports[0]) : undefined;
+              if (!state || state.sent) stats.invalidStops++;
+              else {
+                state.sent = true;
+                stats.stopPorts++;
+              }
+            }
+            stopped = true;
+          }
+          return result;
+        },
+      });
     }
     override terminate() {
       if (!this.ended) stats.workersClosed++;

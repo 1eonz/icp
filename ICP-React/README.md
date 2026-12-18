@@ -82,9 +82,12 @@ npm run preview
 | `npm run test:flow` | 模拟页面消费变慢，比较基线、逐帧确认、限制等待队列 |
 | `npm run test:compare` | 双路 WebCodecs 正常与禁绘、单路 WASM 复制与转移独占 I420 缓冲区，分别交错运行三轮 |
 | `npm run test:cycles` | 默认 20 轮开停，`ICP_CONTROL` 可设为 `clear-log` 或 `revoke-url` 分别复测 |
-| `npm run test:stability` | 默认连续播放 180 秒并观察 30 秒，细节见[验证记录](../docs/validation.md) |
+| `npm run test:stability` | 默认连续播放 180 秒并观察 30 秒。`ICP_STABLE_ROUNDS` 控制同页开停次数，`ICP_STABLE_STOP` 选择 original、guard、confirmed，详见[验证记录](../docs/validation.md) |
 | `npm run build:media` 与 `npm run verify:media` | 常规站点构建后，在 `dist/experiments/` 生成和独立复核免插件候选，不改主站点 |
 | `npm run test:audio` 与 `npm run test:candidate` | 原播放器与单项实验对照、独立产物回归。`npm run preview:media` 在本机 4174 预览，详见[构建与回退](../docs/build-contract.md) |
+| `npm run test:stop` | 同页比较发送 101 后立即终止与等待本路确认，另测监控、视频电话和会议在建链中挂断。仅计数用例为模拟页添加隔离响应头 |
+| `npm run build:bridge` 与 `npm run verify:bridge` | 单独装配多窗口页端、播放器和两个专用线程，保持原脚本名和相对路径。常规预览仍加载原件 |
+| `npm run test:bridge` 与 `npm run test:bridge-ui` | 从组合候选站点运行媒体和工作台回归。用 `npm run preview:bridge` 在本机 4175 查看，撤回时停止该预览、使用 4173 常规站点 |
 | `npm run verify:protocol` | 按三套 SDK 组合核对版本、15 份免插件消息表及关键收发分支，已包含在 `check`，详见[构建规范](../docs/build-contract.md) |
 | `npm run verify:original` | 有本地还原索引时，严格比对同级旧树。同步至 `687af2e` 后已知 15 个上游差异，日常构建没有此依赖 |
 | `npm run prepare:runtime` | 缺失旧运行文件时，从同级完整旧树按锁补充，不覆盖不同版本 |

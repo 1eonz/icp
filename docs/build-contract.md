@@ -55,6 +55,19 @@
 
 `npm run test:audio` 使用原版站点和受控测试响应分别比较单项改动。`npm run test:candidate` 使用独立构建的无诊断钩子版本。两者均可用 `$env:ICP_BROWSER='firefox'` 复测。套件串行，结束后 `Remove-Item Env:ICP_BROWSER`。`npm run preview:media` 在本机 4174 端口仅替换清单指定的模块响应，调试页位于 `/sdk/multi/mock-monitor.html`，选择打包链。未变资源来自已验证的常规站点，不单独复制整站。停止预览后改用 `npm run preview` 的 4173 端口即可回退。没有给旧上级增加查询参数、脚本或服务器头，也没有引入上传流程。
 
+#### 组合验证本地建链与停流
+
+用 `npm run build:bridge`、`npm run verify:bridge` 生成并重验第二组清单。它包含相同的播放器优化，另在 [bridge-source.ts](../ICP-React/build/bridge-source.ts) 中为多窗口 `js/huaweiSDK/ICPSDK_ALL.js`、`js/worker/rtp.handle.worker.js` 和 `js/worker/video.play.worker.js` 装配本地建链与停止保护。四个输入都有固定摘要，重新检查输出的消息表和关键收发分支。响应中没有注入测试探针。页端、RTP 与解码线程按组切换，不能单独抽走其中一份。原网页、登录与信令共享线程、插件运行材料、WASM 二进制、两套 UMP 和旧发布流程不变。
+
+| 目的 | 本机命令 | 观察范围 |
+| --- | --- | --- |
+| 只测原件内停止分支能否执行 | `npm run test:stop` | 测试响应附加原子计数。跨源隔离只用于该组进度观察，不要求上级增加响应头 |
+| 组合候选的媒体回归 | `npm run test:bridge` | 从清单中的 HTTP 子路径取文件，核对首帧、暂停、音频、挂断、同号复用和清理确认。无真实信令与摄像头 |
+| 组合候选的上级页面与插件兼容回归 | `npm run test:bridge-ui` | 原工作台用例，包含原登录端口、主从标签、插件和 UMP。使用 `ICP_BROWSER=firefox` 另跑一遍 |
+| 本机查看组合 | `npm run preview:bridge` | 回环地址 4175，入口路径与普通预览一致。只选离线或模拟媒体，真实登录前需核对旧 Worker 日志去向 |
+
+退回 4174 仅对照播放器，退回 4173 对照原版。使用不同端口隔离站点来源和 SharedWorker，不能靠改脚本查询参数热切正在运行的通话。候选不参加常规站点复制与正式发布。
+
 ## 二、输出目录和不可变规则
 
 ```text

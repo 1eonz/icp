@@ -12,6 +12,8 @@ import { project } from './runtime.ts';
 
 const [kind, ...args] = process.argv.slice(2);
 const development = kind === 'dev';
+const bridge = kind === 'bridge' || kind === 'bridge-ui';
+const candidate = kind === 'candidate' || bridge;
 const base = development ? '/' : process.env.ICP_BASE || '/icp-demo/';
 const host = '127.0.0.1';
 // Firefox 使用 Playwright 配套的 Gecko 构建，避免误把 Chromium 的 channel 参数传给 Firefox。
@@ -33,7 +35,7 @@ async function openServer() {
     return { server: vite.httpServer, close: () => vite.close() };
   }
   // 候选测试只使用重算摘要后通过的独立产物，其它套件仍直接读取锁定 Demo。
-  const candidates = kind === 'candidate' ? await (await import('./media-candidate.ts')).mediaCandidate() : undefined;
+  const candidates = candidate ? await (await import('./media-candidate.ts')).mediaCandidate(false, bridge) : undefined;
   const server = createPreview(base, candidates);
   server.listen(Number(process.env.ICP_PORT || 0), host);
   await once(server, 'listening');
@@ -50,6 +52,10 @@ try {
     // 原播放器与替换 PCM 输出的本地隔离对照，分别测突发、暂停、恢复和多路释放。
     audio: '@media-audio',
     candidate: '@media-candidate',
+    // 组合候选覆盖原播放器回归和独立建链测试。bridge-ui 走下方非媒体套件，复核工作台及插件模式。
+    bridge: '@media-(candidate|bridge)',
+    // 使用隔离文档观察 101 分支，不能与运行时是否已经退出混为一个指标。
+    stop: '@media-stop',
     flow: '@media-flow',
     cycles: '@media-cycles',
     stability: '@media-stability',
@@ -70,7 +76,8 @@ try {
         ICP_PORT: String(address.port),
         ICP_BASE: base,
         ICP_DEV: development ? '1' : '0',
-        ICP_TEST_CANDIDATE: kind === 'candidate' ? '1' : '0',
+        ICP_TEST_CANDIDATE: candidate ? '1' : '0',
+        ICP_TEST_BRIDGE: bridge ? '1' : '0',
       },
     },
   );

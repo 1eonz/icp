@@ -174,7 +174,7 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 下一版内部音频层适合分阶段演进。当前锁定组合已验证回调第三字段是 `cid`，下一步需查清如何从解码帧或 RTP 输入安全保留真实音频时钟，再按 `AudioContext.currentTime` 建立排程观测。候选 [PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 已固定容量、报告队列时长，并在确认时间戳可用时裁重叠或丢弃整块迟到数据。[PcmAudioScheduler](../ICP-React/src/runtime/media/pcm-audio-scheduler.ts) 将它接到独立 Web Audio 候选，限制 PCM 队列和 AudioContext 前方排程范围，追踪并释放 BufferSource，已在真实浏览器内接入下文的独立候选。后续评估 `AudioWorklet` 消费和每页共享 `AudioContext`。共享时钟、按 `cid` 隔离增益与销毁必须一起设计，不能先将独立会话混在一起。
 
-视频和释放路径有三项独立取舍。第一，每路媒体当前由 RTP 与解码两个 Worker 承载。四路本地合成视频实测有 8 个专用 Worker。把它们改成共享线程可能降低固定开销，也会让 WASM 状态、错误隔离和单路重启互相影响，因此需先量化 Worker 与线性内存占用，再做按会话隔离的池化实验。第二，WebCodecs `VideoFrame` 已经通过转移句柄跨线程，页面需负责最终绘制或关闭。现有缩放和两帧发送窗口实验未证明可以安全成为默认设置，不能用未经验证的确认消息替换旧页面行为。第三，页面端释放函数给 Worker 发送 `CMD_STOP` 后在同一调用里立即 `terminate()`。Worker 中的停止分支包含关闭解码器、停止每路 WASM RTP 解析与清空队列的操作；需要用受控观察确认停止消息能否执行，再决定候选实现是否等待显式确认并设置超时兜底。Worker 被终止后其 Realm 会结束，但不能因此宣称显式清理代码已运行。
+视频和释放路径有三项独立取舍。第一，每路媒体当前由 RTP 与解码两个 Worker 承载。四路本地合成视频实测有 8 个专用 Worker。把它们改成共享线程可能降低固定开销，也会让 WASM 状态、错误隔离和单路重启互相影响，因此需先量化 Worker 与线性内存占用，再做按会话隔离的池化实验。第二，WebCodecs `VideoFrame` 已经通过转移句柄跨线程，页面需负责最终绘制或关闭。现有缩放和两帧发送窗口实验未证明可以安全成为默认设置，不能用未经验证的确认消息替换旧页面行为。第三，页面端释放函数给 Worker 发送 `CMD_STOP` 后在同一调用里立即 `terminate()`。Worker 中的停止分支包含关闭解码器、停止每路 WASM RTP 解析与清空队列的操作；第 20 节用受控观察对照停止分支是否执行。Worker 被终止后其 Realm 会结束，但不能因此宣称显式清理代码已运行。
 
 以上都是内部实现候选。适配层继续保留原全局对象、方法签名、`cid` 类型、服务器与 MSP 数据、回调顺序、脚本相对路径以及多标签页语义。插件路径保持原实现。每阶段都要以锁定原件和离线业务回放为对照，再分别核对媒体透传、截图、录像、多消费者及异常重连。当前测试不含真实音频、摄像头、现场 MSP 或授权服务器。
 
@@ -191,6 +191,18 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 原播放器将二进制模块作为 `data:application/wasm;base64,` 字符串嵌入 ESM。旧加载器只把另一种 MIME 前缀当作内联数据。浏览器收到带有整段 URL 的响应后，用流式 API 创建 WASM 实例。如果此后在 WASM 同步回调内读取 JavaScript 的 `Error.stack`，脚本地址可能连同整段内联数据出现在每份栈文本中。
 
 [preparePlayerCandidate](../ICP-React/build/player-candidate.ts) 只把内联数据交给已有的缓冲区实例化路径。外部文件仍可流式加载，解码二进制不变。用 `npm run test:audio` 查看 `wasm-url-*.json`，两个浏览器在同一 PCMU 回调位置读一次调用栈，原组超过 1,600 万字符，候选不足 1,000 字符。测试只记长度，不保存正文。字符串的字符数、浏览器实际分配字节、日志是否长期持有以及进程崩溃是不同问题。不要生成大量栈或无限循环日志来验证。
+
+### 20. Worker 消失前，怎样确认它执行了清理
+
+原页面 `releaseMediaSdkServerWs` 连续执行 `postMessage({ type: 101 })` 和 `terminate()`。前者只负责排队，后者可在任务开始前结束线程。单看线程计数为零，无法知道 `_StopRTPParse`、关闭视频解码器和清空队列是否执行。原模拟器还会额外终止一次，测试时先把这次兜底隔离开。
+
+[stopMediaWorker](../ICP-React/src/sdk/bridge/worker-stop.ts) 给本次最终停止附带单独的 MessagePort。事件对象的 `data` 仍是原来的 101。页面同步解除本路绑定，等待期间收到迟到的 115 帧只归还，不派发给同号新通话。线程清理结束通过私有端口回报，页面只终止闭包内保存的旧线程。通道损坏、失败或本地 500 ms 计时器到期都有强制回收。后台页面计时器可能被浏览器节流，500 ms 不构成实时保证。该端口不连接服务器、MSP 或共享线程。
+
+[guardDecoderShutdown](../ICP-React/src/sdk/bridge/decoder-lifecycle.ts) 只等本路已经开始的解码与摄像头编码初始化，随后执行原 101 分支。最终停止关闭收包端口、等候异步 WebCodecs 关闭，再确认。解码器自愈时会直接调用 `self.onmessage({data: ...})`，没有确认端口，必须保留即时清理并重新初始化的行为。确认只表示本地清理分支到达指定位置，不能证明内部捕获的每个错误均已恢复或浏览器已回收显存。
+
+另一种情况是上级已经请求本地挂断，旧处理器尚未把初始化命令发到解码 Worker。[installOpeningRelease](../ICP-React/src/runtime/media/opening-release.ts) 仅在本次连接标记 `skipDecoderStart`。保留原挂载、登记和关闭时序，跳过尚未开始的编解码。未启动的解码线程依旧发送 101 后立即终止，不等初始化也不把它算作成功确认。RTP 线程仍要清队列与断开连接。这一分支在 Firefox 上另有失败对照，见[验证记录](validation.md)。
+
+运行 `npm run test:stop`，在本机 `dist/reports/stop-*.json` 查看 `samples`。前四项依次为 RTP 探针就绪、页面下发、线程进入和到达末尾次数，后四项为解码线程的同样计数。该实验使用隔离文档的共享内存原子计数保证退出后仍可读。业务循环和普通候选不要求跨源隔离。另看 `calls-*-confirmed.json` 的 `remaining`、`stopResults`、`frameReceived` 和 `frameClosed`。页面调用 terminate、线程返回确认和浏览器实际撤走 Worker 三者分开验证。
 
 ## 不改代码也能做的阅读练习
 

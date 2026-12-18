@@ -338,6 +338,36 @@ Windows 10.0.26200、i7-7700K、Chromium 159.0.8154.108 和 Firefox 162.0 无头
 
 `npm run check` 通过，18 个文件、95 项单元与契约测试。独立 `build:media` 与 `verify:media` 通过。本批候选播放器摘要为 `2a3f20806005f48992fc22f7bbc6f7ab0f2619be652265f9c9971fd451ff51f0`，16,401,210 字节。两浏览器 `test:candidate` 各通过 5 项，实测子路径响应、更换扬声器、无测试钩子的 PCM 排程与释放，另以 1080p25 H.264、4 Mbps、无音频各跑 6 秒单路 WebCodecs、单路 WASM 和双路 WebCodecs，有画面且停流后 Worker 归零。独立 UMP、原 SDK 与 Worker 保持原摘要。命令和回退见[构建规范](build-contract.md)。
 
+### 2026-12-19 停止确认与四路反复播放
+
+Windows 10.0.26200 x64、i7-7700K、Chromium 159.0.8154.108 与 Firefox 162.0，无头浏览器、原模拟器生成 H.264 1080p25、4 Mbps。用 `npm run test:stop` 在单页依次 WebCodecs、WASM、WebCodecs、WASM，每次各一只 RTP 和解码 Worker。两组都归还待绘帧，都移除模拟器在 SDK 释放之后额外执行的两次 terminate。测试页用共享内存记录**页面投递、Worker 进入、清理分支到达末尾**，即使线程退出也能读到计数。结果依赖调度，下表为首次完整对照的分支末尾计数与投递数。
+
+| 浏览器 | 发 101 后立即终止 | 有界等待本路确认 | 页面签收并关闭的 115 帧，立即 / 确认 |
+| --- | --- | --- | --- |
+| Chromium | RTP 4/4，解码 4/4 | RTP 4/4，解码 4/4 | 60/60、65/65 |
+| Firefox | RTP 0/4，解码 0/4 | RTP 4/4，解码 4/4 | 66/66、72/72 |
+
+诊断早期在 Firefox 复现过建链后很快终止时浏览器仍列出解码线程。部分尝试在监听端口、等待初始化或调整终止时刻后仍失败。本机留有 `stop-firefox-early-*` 的中间报告。最后的组合把明确要求提前挂断且未发送初始化的解码 Worker 单独处理，保留 101、跳过初始化、沿用立即终止，不计入确认数。正常初始化线程用独占端口确认。端口传输的是本地回收结果，未修改 `event.data` 里的 101、服务器协议、错误码或原业务回调。
+
+同机 Chromium 另跑 `test:stability`。每组独立启动一次，在各自同一文档进行 4 轮，每轮所有 4 路出图后再播 45 秒，停流后观察 30 秒，不强制 GC。两组均用待绘帧保护、原模拟时基、原 WASM 和播放器、无音频视频源，模拟器的独占 Blob 由测试在终止时撤销。依次运行 guard、confirmed，间隔约 15 秒采样。两组分开统计，每行单位 MiB，四个值按轮次排列。
+
+| 条件 | 进程私有提交采样峰值 | 停流 30 秒私有提交 | 停流 30 秒工作集 | 累计收帧 / 关闭 / 绘制 |
+| --- | --- | --- | --- | --- |
+| guard 立即终止 | 3905、3874、3972、3987 | 1168、1137、1174、1228 | 689、708、706、727 | 13177 / 13177 / 13143 |
+| confirmed 确认后终止 | 3908、3906、3904、3924 | 997、1137、1072、1157 | 676、705、734、726 | 12105 / 12105 / 12052 |
+
+两组均累计投递 32 次 101，32 只专用线程退出，16 个 AudioContext 关闭，16 个模拟 URL 撤销。每轮冷却时页面周期定时器为 0，绘制不再增加。确认组每轮 8 只都返回成功。主页面 JS 堆停流后约 21～22 MiB，外部存储约 58 MiB。私有提交高于冷启动的 221、222 MiB，逐轮有升有降。两组均出现超过 500 ms 的绘制间隔。顺序、页面生成测试源、浏览器内存池、各轮实际送入量与本机并行开发负载均可影响测量，不能据此判定泄漏、帧率改善或排除现场崩溃。报告在 `dist/reports/stability-webcodecs-4-45-*-r4-cool30.json`。
+
+### 2026-12-19 组合候选的浏览器回归
+
+独立清单 `media-506048bded0c5d8fd8ce` 仅覆盖多窗口页面、播放器和两只媒体线程。常规预览及独立 UMP 保持原件，整站 80 项通过。执行 `npm run check` 通过 20 个文件共 104 项测试、91 项输入和三套组合的 15 份消息表。组合由 `build:bridge` 生成，`verify:bridge` 复算，浏览器 `test:bridge` 在子路径直接加载这组文件。原模拟器仍在本地提供合成下行与静默采集，未改业务文件、未注入测试版停止函数、未使用真实设备。
+
+同机设 `ICP_CALL_ROUNDS=8`、`ICP_CALL_COOL_SECONDS=30`，每个浏览器依次执行监控、视频电话和会议共 24 次，交替在出图后与建链中释放，覆盖 3003 和 3006。Chromium 与 Firefox 分别收到并关闭 384/384、460/460 张 115 帧。每浏览器共 24 个播放器、16 个静默采集器，含预热 25 个音频上下文、50 个线程和 25 个模拟壳 URL，全部配对回收。每个线程仅发出一次 `{type:101}`。38 个已启动的线程各自确认成功，12 个提前挂断的解码线程在初始化前直接结束。各路第一次主动释放后线程归零。3、10、20 和 30 秒复核均无新增帧和资源。报告为 `calls-*-bridge-rounds8-cool30.json`。
+
+Firefox 首次同号重开检查在新播放器挂载后读到 3 个线程，旧测试立即要求总数为 2 而失败，保留 `bridge-firefox-reuse-01.zip`。这个瞬时总数无法证明是哪一只线程在退出。现按 Worker 实例核对两只旧线程都消失、新 RTP 与解码线程均存活、旧事件未关闭新播放器，再释放新路并检查 101、确认及音频关闭。Firefox 独立重复三次通过。另存 `reuse-*-bridge.json`，其中 `overlapping` 是重放旧事件后仍可见的旧角色，`elapsedMs` 是重开到测试完成观察的时间，含浏览器调度与测试轮询，不当作精确退出延迟。
+
+复核时两浏览器 `test:bridge` 各 8 项、`test:stop` 各 3 项、`test:bridge-ui` 各 26 项通过。第二次 Firefox 立即终止组有一只解码线程进入了停止分支，仍没有到达末尾。确认组 8 只均完成。初次进度报告另存 `stop-*-initial.json`。UI 回归覆盖工作台、多标签与插件模拟端口，不包含正式上级应用或真机 MSP。
+
 ## 四、交接时的验证范围
 
 2026-12-19 再次同步后的还原索引有 15 个文件差异，未改变校验锁或发布产物。详情见[上游对照](upstream-sync.md)和[评估复核](refactor-review.md)。下表保留历次验证时的实际结果。
@@ -355,3 +385,5 @@ Windows 10.0.26200、i7-7700K、Chromium 159.0.8154.108 和 Firefox 162.0 无头
 在 `ICP-React/` 内完成 `npm run build` 后，按需运行 `npm run test:e2e`、`npm run test:firefox`。媒体短测使用 `npm run test:media`，Firefox 需要单独在 PowerShell 设置 `$env:ICP_BROWSER = 'firefox'`，结束后恢复浏览器选择。当前机器在项目的 `.cache/browsers/` 安装了 Playwright 配套 Firefox。新环境如缺少该浏览器，可在工程目录执行 `npx playwright install firefox`。
 
 长测可设置 `ICP_STABLE_MODE` 为 `webcodecs` 或 `wasm`，`ICP_STABLE_STREAMS` 为 1、2 或 4，`ICP_STABLE_SECONDS` 和 `ICP_COOL_SECONDS` 默认为 180 和 30。限单路 WASM 的 `ICP_WASM_DELIVERY` 可选 `original`、`copy` 和 `transfer`。设置后运行 `npm run test:stability`。该命令和 `test:cycles` 使用 Chromium 调试协议，不能直接用于 Firefox。不要并发运行占用同一报告目录的浏览器套件。
+
+反复开停另设 `ICP_STABLE_ROUNDS` 为 1～12、`ICP_STABLE_STOP` 为 `original`、`guard` 或 `confirmed`。默认单轮原版。新长测从本轮出图样本开始按单调时钟计时，避免重开时沿用模拟器还没刷新的上一轮秒数。旧结果从页面计时开始，两种统计范围不能直接相减。

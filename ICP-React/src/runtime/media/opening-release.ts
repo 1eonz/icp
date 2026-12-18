@@ -12,6 +12,8 @@ interface MediaParams {
 interface Link {
   readyState?: number;
   closedByRelease?: boolean;
+  /** 仅当上层已明确发起本路关闭时才标记。组合候选将跳过尚未启动的解码和摄像头编码。 */
+  skipDecoderStart?: boolean;
   /** 仅隔离测试文档在异步边界调用，真实 SDK 不识别此属性。 */
   checkOpening?: (capture?: Capture) => boolean;
   onclose?: (event: unknown) => void;
@@ -34,10 +36,15 @@ interface Opening {
 }
 
 /**
- * 只对当前页面私有的 noplugin 实例安装。传入实例便于无 DOM 测试，省略时从当前 SDK 读取。
+ * 只对当前页面私有的 noplugin 实例安装。独立候选显式传入适配对象、原释放函数及撤销回调，
+ * 浏览器实验省略时从当前 SDK 读取。回收前先让适配层解除本实例的缓存，允许往返缓存恢复后重新建链。
  * 返回撤销函数。原样调用不相关方法，保留原 this、同步返回和异步结果。原页不主动开启实验。
  */
-export function installOpeningRelease(instance?: LocalMedia) {
+export function installOpeningRelease(
+  instance?: LocalMedia,
+  releaseConnection?: (link: Link) => void,
+  onDispose?: () => void,
+) {
   const host = window as unknown as {
     cloudICP?: { dispatch?: { noplugin?: LocalMedia } };
     releaseMediaSdkServerWs?: (connection: Link) => void;
@@ -74,7 +81,10 @@ export function installOpeningRelease(instance?: LocalMedia) {
     } finally {
       entry.capture = undefined;
       // 原工具函数只结束这两个专用 Worker 和消息端口，不走异常断线的重拨分支。
-      if (!link.closedByRelease) host.releaseMediaSdkServerWs?.(link);
+      if (!link.closedByRelease) {
+        if (releaseConnection) releaseConnection(link);
+        else host.releaseMediaSdkServerWs?.(link);
+      }
     }
   }
 
@@ -139,6 +149,9 @@ export function installOpeningRelease(instance?: LocalMedia) {
             return;
           }
           entry.registered = true;
+          // 原处理器的外层 await 尚未返回，Worker 的初始化命令还没发出。保留登记与挂断顺序，
+          // 让已经请求关闭的这一路避免先冷启动 WASM 再立即终止，正常通话不写入此属性。
+          if (entry.requested) connection.skipDecoderStart = true;
           entry.capture = undefined;
           entry.deferred = window.setTimeout(() => {
             if (opening.get(cid) !== entry) return;
@@ -197,6 +210,7 @@ export function installOpeningRelease(instance?: LocalMedia) {
     // 先卸下本实验安装的入口，避免 stop 回调重入时又把新连接加入待清理表。保留其他调用方后来安装的入口。
     if (runtime.buildWebsocketCon === connect) runtime.buildWebsocketCon = build;
     if (runtime.closeMspPlayerAndDom === request) runtime.closeMspPlayerAndDom = close;
+    onDispose?.();
     let failure: { error: unknown } | undefined;
     for (const [cid, entry] of opening) {
       try {

@@ -57,6 +57,8 @@ test('建链本身超过 60 秒仍可提前挂断，连点仅延后一次本地�
   expect(close.mock.calls).toEqual([['7']]);
   call.resolve({});
   await call.promise;
+  // 外层拿到播放器时即已可判断本路不必启动编解码器，但原挂断仍须等登记之后执行。
+  expect(call.link.skipDecoderStart).toBe(true);
   expect(close).toHaveBeenCalledTimes(1);
   await vi.runAllTimersAsync();
   expect(close.mock.calls).toEqual([['7'], [7]]);
@@ -80,6 +82,8 @@ test('建链一直不返回时只回收明确要求结束的一代，迟到回�
   old.resolve({});
   next.resolve({});
   await vi.runAllTimersAsync();
+  // 同号新一代未收到挂断，不能继承旧连接的取消标记。
+  expect(next.link.skipDecoderStart).toBeUndefined();
   expect(close).not.toHaveBeenCalled();
   runtime.closeMspPlayerAndDom(7);
   expect(close).toHaveBeenCalledExactlyOnceWith(7);

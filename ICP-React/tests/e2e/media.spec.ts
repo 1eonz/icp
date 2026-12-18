@@ -53,11 +53,13 @@ const plans = [
 
 // 只有明确启动候选预览的测试进程才走变更后的模块，报告分开保存，不覆盖历史原组。
 const candidate = process.env.ICP_TEST_CANDIDATE === '1';
+// 区分单项播放器、包含本地资源清理的组合与原版三类报告，避免同参数复测互相覆盖。
+const candidatePrefix = process.env.ICP_TEST_BRIDGE === '1' ? 'bridge-' : 'candidate-';
 const suite = candidate ? '@media-candidate 候选媒体链 ' : '@media 原媒体链 ';
 for (const { chain, mode, count } of plans) {
   if (candidate && chain !== 'pkg') continue;
   const label =
-    (candidate ? 'candidate-' : '') +
+    (candidate ? candidatePrefix : '') +
     (process.env.ICP_BROWSER === 'firefox' ? 'firefox-' : '') +
     [chain, mode, count].join('-');
   test(suite + label + ' 首帧、连续输出与停流', async ({ page, context, baseURL, browser }) => {

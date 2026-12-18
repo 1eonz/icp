@@ -44,10 +44,15 @@ export function createPreview(base: string, candidates?: ReadonlyMap<string, Buf
 
 // 作为模块被测试工具导入时不监听默认端口，避免和用户的调试页面相互干扰。
 if (import.meta.main) {
-  const previewMedia = process.argv.includes('--media');
-  const port = Number(process.env.ICP_PORT || (previewMedia ? 4174 : 4173));
+  const bridge = process.argv.includes('--bridge');
+  const previewMedia = bridge || process.argv.includes('--media');
+  // 三个独立端口使缓存与共享线程按来源分开，普通预览继续只提供原件。
+  const mediaPort = bridge ? 4175 : 4174;
+  const port = Number(process.env.ICP_PORT || (previewMedia ? mediaPort : 4173));
   const base = process.env.ICP_BASE || '/';
-  const candidates = previewMedia ? await (await import('./media-candidate.ts')).mediaCandidate() : undefined;
+  const candidates = previewMedia
+    ? await (await import('./media-candidate.ts')).mediaCandidate(false, bridge)
+    : undefined;
   const name = previewMedia ? 'ICP 免插件隔离候选' : 'ICP 联调台';
   createPreview(base, candidates).listen(port, '127.0.0.1', () =>
     console.log(name + ' http://127.0.0.1:' + port + base),

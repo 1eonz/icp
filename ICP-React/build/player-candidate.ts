@@ -4,6 +4,7 @@
  * 适配只在实验构建及浏览器对照中启用。换版本时先核查实际入口和原方法，禁止放宽匹配继续套用。
  */
 import { build } from 'vite';
+import { replaceOnce } from './replace-once.ts';
 import { project, sha256, within } from './runtime.ts';
 
 export const playerPath = 'sdk/multi/js/msp-plugin.js';
@@ -16,12 +17,7 @@ export interface PlayerOptions {
   diagnostics?: boolean;
 }
 
-/** 精确匹配已审核的唯一语句。拒绝静默跳过或批量替换其它版本的同名实现。 */
-export function replaceOnce(source: string, anchor: string, replacement: string) {
-  const first = source.indexOf(anchor);
-  if (!anchor || first < 0 || source.indexOf(anchor, first + 1) >= 0) throw new Error('候选装配位置不唯一 ' + anchor);
-  return source.slice(0, first) + replacement + source.slice(first + anchor.length);
-}
+export { replaceOnce } from './replace-once.ts';
 
 /** Vite 只打包新的 TypeScript 播放实现。独立闭包放在原模块内，播放器无需额外请求或 React 依赖。 */
 async function buildAudioAdapter() {

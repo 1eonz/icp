@@ -6,10 +6,19 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { Page } from '@playwright/test';
 import { createH264Assembler } from '../../src/runtime/media/h264-assembler';
-import { closePendingFrame, renderFrame } from '../../src/runtime/media/frame-owner';
+import { withFrameOwner } from '../../build/bridge-source';
+import { replaceOnce as substitute } from '../../build/replace-once';
+export { withFrameOwner, withOpeningChecks } from '../../build/bridge-source';
+export { substitute };
 
 /** 页面只接收指定站点内原 .090 的同名脚本，禁止跟随重定向到别的地址。 */
-export async function fixtureScript(page: Page, baseURL: string, name: string, adapt: (source: string) => string) {
+export async function fixtureScript(
+  page: Page,
+  baseURL: string,
+  name: string,
+  adapt: (source: string) => string,
+  isolateWorker = false,
+) {
   const path = new URL('sdk/multi/' + name, baseURL);
   const digest = JSON.parse(readFileSync('build/runtime-lock.json', 'utf8')).sdk[name][1];
   await page.route(
@@ -19,16 +28,13 @@ export async function fixtureScript(page: Page, baseURL: string, name: string, a
       const bytes = await response.body();
       if (!response.ok() || createHash('sha256').update(bytes).digest('hex') !== digest)
         throw new Error('实验样本摘要不匹配 ' + name);
-      await route.fulfill({ response, body: adapt(bytes.toString('utf8')) });
+      // 仅用 SharedArrayBuffer 采样停止进度时，独立加载的模块 Worker 要与测试文档使用相同隔离策略。
+      const headers = isolateWorker
+        ? { ...response.headers(), 'Cross-Origin-Embedder-Policy': 'require-corp' }
+        : undefined;
+      await route.fulfill({ response, headers, body: adapt(bytes.toString('utf8')) });
     },
   );
-}
-
-/** 插桩只允许命中一次，出现多个同名语句时需人工重新核对范围。 */
-export function substitute(source: string, anchor: string, replacement: string) {
-  const parts = source.split(anchor);
-  if (parts.length !== 2) throw new Error('无法唯一确认实验位置 ' + anchor);
-  return parts.join(replacement);
 }
 
 /**
@@ -49,34 +55,6 @@ export function withFeedClock(source: string) {
   );
   const rebase = 'next = performance.now() + FRAME_MS;';
   return substitute(anchored, rebase, rebase + '\n      feedOriginMs = next - sent * FRAME_MS;');
-}
-
-/**
- * 原处理器局部的采集实例在登记前外部不可见。只在 3003/3006 中声明所有权并检查异步返回后的代次。
- * 取消时返回原处理器已有的 null，外层按原失败路径收尾，不伪造 onMediaNotify 或服务器回执。
- */
-export function withOpeningChecks(source: string) {
-  const start = source.indexOf('ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_3003_3006 =');
-  const end = source.indexOf('ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_1006 =', start);
-  if (start < 0 || end <= start) throw new Error('缺少 .090 处理器');
-  let body = source.slice(start, end);
-  const check = 'if (_mediaSDKServerWs.checkOpening?.() === false) return null;\n';
-  const before = 'await VideoCapture.init(';
-  body = substitute(
-    body,
-    before,
-    'if (_mediaSDKServerWs.checkOpening?.(VideoCapture) === false) return null;\n' + before,
-  );
-  // init 期间可能发生断链。把晚到的采集器交还给旧连接检查，不能让它开始发送或写入新路。
-  const startCapture = 'VideoCapture.start();';
-  body = substitute(
-    body,
-    startCapture,
-    'if (_mediaSDKServerWs.checkOpening?.(VideoCapture) === false) return null;\n' + startCapture,
-  );
-  const play = 'MspPlayer = new window.MspPlayer(mspPlayConfig);';
-  body = substitute(body, play, check + play);
-  return source.slice(0, start) + body + source.slice(end);
 }
 
 /**
@@ -156,43 +134,6 @@ export function withVideoOnly(source: string) {
       throw new Error('本地纯视频对照不支持 WASM 路径');
     };`,
   );
-}
-
-/**
- * 限定在多窗口 115 页端消费分支。保留原定时调度和各容器尺寸登记，最后一位同步消费者返回后归还帧。
- * 断开入口要在连接引用被置空前抢先归还还没开始绘制的帧，不能依赖 terminate 替页面执行 close。
- */
-export function withFrameOwner(source: string) {
-  const cleanup = 'function releaseMediaSdkServerWs(_mediaWs) {';
-  let script = substitute(
-    source,
-    cleanup,
-    closePendingFrame.toString() +
-      '\n' +
-      renderFrame.toString() +
-      '\n' +
-      cleanup +
-      '\n if (_mediaWs) closePendingFrame(_mediaWs);',
-  );
-  const old = '_mediaSDKServerWs.videoPlayers[i].handleFrame(_mediaSDKServerWs.bitmap.frameDecData, true);';
-  const offset = script.indexOf(old);
-  const reset = '_mediaSDKServerWs.renderingFlag = false;';
-  const end = script.indexOf(reset, offset);
-  if (offset < 0 || end < 0) throw new Error('未找到 115 的消费入口');
-  const block = script.slice(offset, end + reset.length);
-  script = substitute(
-    script,
-    block,
-    `
-    }
-    const drawing = _mediaSDKServerWs;
-    const frame = drawing.bitmap.frameDecData;
-    drawing.bitmap = null;
-    try { renderFrame(frame, drawing.videoPlayers); }
-    finally { drawing.renderingFlag = false; }
-  `,
-  );
-  return script;
 }
 
 /**
