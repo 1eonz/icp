@@ -37,25 +37,8 @@ export async function fixtureScript(
   );
 }
 
-/**
- * 只调整合成源的墙钟调度。原 tStart 在逐路建链前记录，落后超过 400 ms 时只修正当轮的 next。
- * 下一轮又从旧起点计算，可能一直在工作结束后多等 40 ms。实验用第一轮喂流作为独立时基，
- * 后续超过同一阈值时同步移动时基。保留统计起点、包序号、90 kHz 时间戳以及每一张压缩帧。
- */
-export function withFeedClock(source: string) {
-  const tick = 'function feedTick() {';
-  const feed = substitute(source, tick, 'var feedOriginMs = 0;\n' + tick);
-  const original = 'var next = tStart + (streams[0] ? streams[0].fedCount : 1) * FRAME_MS;';
-  const anchored = substitute(
-    feed,
-    original,
-    `var sent = streams[0].fedCount;
-    if (sent === 1) feedOriginMs = now;
-    var next = feedOriginMs + sent * FRAME_MS;`,
-  );
-  const rebase = 'next = performance.now() + FRAME_MS;';
-  return substitute(anchored, rebase, rebase + '\n      feedOriginMs = next - sent * FRAME_MS;');
-}
+// 分档与连续性对照复用本地校时预览的实现，普通预览始终读取原脚本。
+export { withFeedClock } from '../../build/monitor-clock';
 
 /**
  * 在 .090 解码 Worker 的输入与输出边界接入合成流实验。保留原 RTP 排队和抽帧、WebCodecs 健康检查、

@@ -206,6 +206,34 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 运行 `npm run test:stop`，在本机 `dist/reports/stop-*.json` 查看 `samples`。前四项依次为 RTP 探针就绪、页面下发、线程进入和到达末尾次数，后四项为解码线程的同样计数。该实验使用隔离文档的共享内存原子计数保证退出后仍可读。业务循环和普通候选不要求跨源隔离。另看 `calls-*-confirmed.json` 的 `remaining`、`stopResults`、`frameReceived` 和 `frameClosed`。页面调用 terminate、线程返回确认和浏览器实际撤走 Worker 三者分开验证。
 
+### 21. 四路一起卡，先看是不是真的送够了 25 帧
+
+原 [feedTick](../ICP-React/vendor/sdk/js/mock-monitor.js#L1032) 在页面主线程里给每路发同一段合成 H.264，每张帧的 RTP 时间戳增加 3,600 个 90 kHz 刻度，也就是 40 ms。普通模式截取首个关键帧到下一关键帧之前的内容，本次实测每段 50 帧。建链开始时已经记下起点，如果四路建完时落后超过 400 ms，原逻辑只把这一次定时器设到工作结束后 40 ms，下一次仍按旧起点算。实际若每 50 ms 才送一帧，150 帧之后媒体时间只前进 6 秒，页面时钟却走了 7.5 秒。
+
+这会碰到解码 Worker 内 [realtimeRtpDropDecision](../ICP-React/vendor/sdk/js/worker/video.play.worker.js#L153) 的 1,500 ms 保护。它跳过旧包直到关键帧，关键帧收齐后重新校准。此时输入仍在继续，解码队列未必满，单路依然可能等近一个关键帧间隔。直接关掉保护会损害真实积压时的恢复。实验只改变[合成源计时](../ICP-React/build/monitor-clock.ts)，首次喂流开始独立计时，超过旧阈值时同时移动基准，原压缩数据、顺序及时间戳不变。
+
+在 [createContinuity](../ICP-React/tests/e2e/continuity-probe.ts) 看同一页面的三处毫秒计时。每路整帧送出、115 到页、首次成功绘制分别记账。相邻绘制间隔达到 500 ms 后，记录这期间的输入数量和最长静默时长。只有所有路共同空窗达到 500 ms 才记为同时停顿。首绘等待、未结束的尾段另看，单路超过 128 次时保留总数并将交集标成未知。探针只持有数字，帧仍按原消费者路径归还。校时后还要对照 `receive` 与 `draw`，短停顿减少不能代替每秒实际绘制数量。
+
+### 22. 一次跨线程交付到底省掉哪次复制
+
+[postDecoderOutput](../ICP-React/src/sdk/bridge/decoder-output.ts)只用在显式开启转移的组合。多窗口解码 Worker 的 WASM 先在共享的线性内存中写出 I420 或 PCM。原 `new Uint8Array(u8s)` 会把当帧内容完整取走，避免下一帧覆写。以 1920 × 1080 的 I420 为例，亮度平面和两个半宽半高色度平面合为 3,110,400 字节。直接把堆的视图转走会影响其它解码工作，这次保留第一份副本。
+
+原版 `postMessage` 不给转移列表，浏览器还要为页面克隆这份数据。候选把独占副本的整个 ArrayBuffer 交给页面，成功时 Worker 中长度立即归零，页面仍持有完整的字节。无效长度、子视图、堆或共享缓冲仍走克隆。转移被浏览器以 DataCloneError 明确拒绝且字节未脱离时才克隆一次。发送端不能在成功转移后重试，页面的 130 仍表示本次消费完成。115 视频帧、采集上行和软解转换路径未改。
+
+可从 [observeTransfer](../ICP-React/tests/e2e/transfer-probe.ts) 看到真实 Worker 的发送耗时与脱离数。运行 `npm run test:bridge -- --transfer`，查看 `wasm-*-bridge-transfer.json`。接收与 130 另计，不能把发送耗时当作整路延迟。[两种 114](../ICP-React/tests/e2e/decoder-consumers.spec.ts) 分别检查缺省与开启透传时的字段、两个监听者同包读取、后续包到达及解码器退出后保存的字节。没有把音频交给另一条业务通道。
+
+### 23. 先到的语音为什么可能等不到播放
+
+音视频共用下行通道时，RTP 线程先接收 0、8、114 负载的语音。11 代表解码线程已完成初始化。若直接在 11 前把包转给解码端，锁定组合在 `pushAudioRtpToWasm` 读不到实例就返回。若保留原缓存，11 只改变就绪标记，下一次收到网络包才会分派此前内容。如果说完首句正好停顿，等待可能明显超过音频自己的时长。纯音频走 125，不能用这个解释套用所有通话。
+
+本机对照在每个批次之后向同一消息端口发一个测试标记，等前面的同步输出全部返回，再清点 114。这样能区分未转发、已转发却未解码、已解码但排程积压三类情况。详见[首句复核](upstream-sync.md#2026-12-19-提前直送音频的隔离复核)。提前发送和就绪即排空只在实验中执行。
+
+### 24. 颜色转换挪到线程里为什么会更慢
+
+[createSurface](../ICP-React/tests/e2e/worker-surface.ts) 让现有解码线程用一张可复用的 OffscreenCanvas 先画原尺寸图，再产生临时 VideoFrame。原帧由 WebCodecs 输出回调在 finally 关闭，临时帧成功转移后由页面关闭，发送失败时在解码线程关闭。101 清理画布。无法创建或尺寸不匹配时回到原图，计时组会把任何回退标成不适用。画质组单独取五对副本，按相同顺序缩小后读回 RGB 并关闭，计时组不复制样本。
+
+25 fps 留给每路每帧约 40 ms。Firefox 四路实验中线程同步转换平均已超过 40 ms，导致解码输出回调排队，且同一路的音频与停止命令也可能受阻。只看主页面耗时会错过这一点。查看 `continuity[].workers` 中的 `prepareMs / prepared`、`queuePeak` 和 `meanMs`，再与实际绘制率、清理确认对照。实测因此未采用，见[分段结果](validation.md#绘制分段与移到解码线程的反例)。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。

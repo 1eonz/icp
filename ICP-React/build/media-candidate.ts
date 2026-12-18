@@ -8,6 +8,7 @@ import { output, project, sha256, targets, verifyOutput, verifyResource, within 
 import { playerBaseline, playerPath, preparePlayerCandidate } from './player-candidate.ts';
 import { withMediaBridge, withWorkerShutdown } from './bridge-source.ts';
 import { checkMediaRoutes, inspectMediaMessages } from './media-protocol.ts';
+import { withDecoderTransfer } from './decoder-output.ts';
 
 /** 只认可已读过的 .090 多窗口输入。即使运行锁后续升级，也需人工核对装配位置后再调整本清单。 */
 export const bridgeFiles = {
@@ -39,11 +40,14 @@ function assemble(path: string, input: string, transform: (source: string) => st
 }
 
 /** 三份脚本属于同一组。拒绝只更新页面而遗漏任一确认端，避免所有通话都落入超时强制终止。 */
-function buildBridge() {
+function buildBridge(transfer: boolean) {
   const { page, transport, decoder } = bridgeFiles;
   const script = assemble(page.path, page.input, withMediaBridge);
   const rtp = assemble(transport.path, transport.input, (source) => withWorkerShutdown(source, false));
-  const video = assemble(decoder.path, decoder.input, (source) => withWorkerShutdown(source, true));
+  const video = assemble(decoder.path, decoder.input, (source) => {
+    const guarded = withWorkerShutdown(source, true);
+    return transfer ? withDecoderTransfer(guarded) : guarded;
+  });
   checkMediaRoutes('sdk', {
     page: inspectMediaMessages('sdk', 'page', script.data.toString()),
     transport: inspectMediaMessages('sdk', 'transport', rtp.data.toString()),
@@ -62,7 +66,8 @@ function ensureFolder(root: string, child: string) {
 }
 
 /** 内容地址与清单一起复核，校验依据由当前源码重算，不能用待测目录自行生成期望摘要。 */
-export async function mediaCandidate(create = false, bridge = false) {
+export async function mediaCandidate(create = false, bridge = false, transfer = false) {
+  if (transfer && !bridge) throw new Error('独占输出只能与完整的多窗口组合候选一起启用');
   const dist = within(project, 'dist');
   if (!existsSync(dist) || lstatSync(dist).isSymbolicLink()) throw new Error('请先构建独立的本地 Demo');
   verifyDemoReceipt(output);
@@ -71,8 +76,10 @@ export async function mediaCandidate(create = false, bridge = false) {
   const files = [assemble(playerPath, playerBaseline, transform)];
   const changes = ['pcm-output', 'wasm-inline-buffer'];
   if (bridge) {
-    files.push(...buildBridge());
+    files.push(...buildBridge(transfer));
     changes.push('opening-release', 'frame-owner', 'worker-stop');
+    // 单独内容地址。启用转移后仍只改变原四个候选文件，随时可回退到不带转移的同一组合。
+    if (transfer) changes.push('decoder-transfer');
   }
   const folders = new Set<string>();
   for (const { path } of files) {
@@ -98,7 +105,10 @@ export async function mediaCandidate(create = false, bridge = false) {
   const parent = ensureFolder(dist, 'experiments');
   const root = within(parent, folder);
   if (!existsSync(root)) {
-    if (!create) throw new Error('缺少与当前源码一致的候选，请先运行 npm run build:media');
+    if (!create) {
+      const command = bridge ? 'build:bridge' : 'build:media';
+      throw new Error('缺少与当前源码一致的候选，请先运行 npm run ' + command + (transfer ? ' -- --transfer' : ''));
+    }
     // 新目录只允许本次构建创建。并发、失败或盘上已有文件均不得静默重写。
     mkdirSync(root);
     // 路径由固定清单分层推导，父目录总是先于子目录创建。拒绝已有输出、链接或跨工程写入。
@@ -116,4 +126,9 @@ export async function mediaCandidate(create = false, bridge = false) {
   return new Map(files.map(({ path, data }) => [path, data]));
 }
 
-if (import.meta.main) await mediaCandidate(!process.argv.includes('--verify'), process.argv.includes('--bridge'));
+if (import.meta.main)
+  await mediaCandidate(
+    !process.argv.includes('--verify'),
+    process.argv.includes('--bridge'),
+    process.argv.includes('--transfer'),
+  );

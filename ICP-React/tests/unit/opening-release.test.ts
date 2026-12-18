@@ -77,6 +77,7 @@ test('建链一直不返回时只回收明确要求结束的一代，迟到回�
   await vi.advanceTimersByTimeAsync(1);
   expect(stop).toHaveBeenCalledTimes(1);
   expect(release).toHaveBeenCalledExactlyOnceWith(old.link);
+  expect(old.link.skipDecoderStart).toBe(true);
   const next = open();
   expect(old.link.checkOpening?.()).toBe(false);
   old.resolve({});
@@ -104,6 +105,7 @@ test('建链拒绝与同步异常保留原失败，撤销与换页不向原运�
   const latest = open();
   runtime.closeMspPlayerAndDom(7);
   host.dispatchEvent(new Event('pagehide'));
+  expect(latest.link.skipDecoderStart).toBe(true);
   uninstall();
   latest.resolve({});
   await vi.runAllTimersAsync();
@@ -166,6 +168,7 @@ test('同号重开早于旧连接打开，晚到的打开、错误、关闭均�
   const old = begin();
   const current = begin();
   expect(release).toHaveBeenCalledExactlyOnceWith(old);
+  expect(old.skipDecoderStart).toBe(true);
   await expect(starts[0]!()).resolves.toBeNull();
   old.onerror?.('旧错误');
   old.onclose?.('旧关闭');
@@ -176,8 +179,33 @@ test('同号重开早于旧连接打开，晚到的打开、错误、关闭均�
   current.onerror?.('新错误');
   current.onclose?.('新关闭');
   current.onclose?.('重复关闭');
+  expect(current.skipDecoderStart).toBeUndefined();
   expect(events.mock.calls).toEqual([['新错误'], ['新关闭']]);
   dispose();
+});
+
+test('断线时原 onclose 同步回收尚未登记的解码器，返回后不再重复收回', async () => {
+  const { release, uninstall } = harness();
+  uninstall();
+  const handler = vi.fn(function (this: Link) {
+    // 与锁定页面相同，在原函数返回之前执行本地释放。只检查最终标记会漏过此顺序错误。
+    expect(this.skipDecoderStart).toBe(true);
+    release(this);
+  });
+  const runtime: Runtime = {
+    buildWebsocketCon() {
+      return { readyState: 1, onclose: handler };
+    },
+    closeMspPlayerAndDom: vi.fn(),
+  };
+  const dispose = installOpeningRelease(runtime);
+  const link = runtime.buildWebsocketCon({ cid: 7, rsp: 3006 }, 'audioAndVideo', async () => null)!;
+  link.onclose?.({});
+  link.onclose?.({});
+  dispose();
+  expect(handler).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledExactlyOnceWith(link);
+  expect(runtime.closeMspPlayerAndDom).not.toHaveBeenCalled();
 });
 
 test('初始化期间取消后迟到的资源与处理器返回 null 时的半成品均交还原连接', async () => {

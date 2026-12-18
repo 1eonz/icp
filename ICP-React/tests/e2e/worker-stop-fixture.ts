@@ -5,6 +5,9 @@
 import type { Page } from '@playwright/test';
 import { withPageShutdown, withWorkerShutdown } from '../../build/bridge-source';
 import { fixtureScript, substitute, withFrameOwner, withOpeningChecks } from './media-fixture';
+import { withContinuity } from './continuity-probe';
+import { traceCodec, traceWorker } from './decode-probe';
+import { withWorkerSurface } from './worker-surface';
 
 export interface StopProbe extends Window {
   stopCounters: Int32Array;
@@ -69,7 +72,15 @@ function observeWorker(source: string, decoder: boolean, confirm: boolean) {
 }
 
 /** 仅对原模拟页开启跨源隔离。正式页面、原 Worker 路径和服务器均无需增加响应头。 */
-export async function prepareStopProbe(page: Page, baseURL: string, confirm: boolean, guardOpening = false) {
+export async function prepareStopProbe(
+  page: Page,
+  baseURL: string,
+  confirm: boolean,
+  guardOpening = false,
+  clock: 'off' | 'original' | 'aligned' = 'off',
+  surface = false,
+) {
+  if (surface && clock !== 'aligned') throw new Error('离屏转换只允许使用校时纯视频源');
   // 三类业务组合使用普通页面独立验证，避免把跨源隔离当作正式运行前提。
   const mock = new URL('sdk/multi/mock-monitor.html', baseURL);
   if (guardOpening) {
@@ -96,11 +107,13 @@ export async function prepareStopProbe(page: Page, baseURL: string, confirm: boo
       'if (st.shell) st.shell.terminate();',
       'if (!st.ws && st.shell) st.shell.terminate();',
     );
-    return substitute(
+    const cleanup = substitute(
       shell,
       'if (st.decode) st.decode.terminate();',
       'if (!st.ws && st.decode) st.decode.terminate();',
     );
+    // 同一个脚本只安装一次响应处理，避免第二次路由把停止清理或送流统计覆盖掉。
+    return clock === 'off' ? cleanup : withContinuity(cleanup, clock === 'aligned');
   });
   await fixtureScript(page, baseURL, 'js/huaweiSDK/ICPSDK_ALL.js', (source) => {
     const guarded = withFrameOwner(guardOpening ? withOpeningChecks(source) : source);
@@ -113,7 +126,13 @@ export async function prepareStopProbe(page: Page, baseURL: string, confirm: boo
     page,
     baseURL,
     'js/worker/video.play.worker.js',
-    (source) => observeWorker(source, true, confirm),
+    (source) => {
+      const worker = observeWorker(source, true, confirm);
+      if (clock === 'off') return worker;
+      const traced = traceWorker(worker);
+      return surface ? withWorkerSurface(traced) : traced;
+    },
     !guardOpening,
   );
+  if (clock !== 'off') await fixtureScript(page, baseURL, 'js/worker/webcodecs.js', traceCodec);
 }

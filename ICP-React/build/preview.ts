@@ -46,15 +46,23 @@ export function createPreview(base: string, candidates?: ReadonlyMap<string, Buf
 if (import.meta.main) {
   const bridge = process.argv.includes('--bridge');
   const previewMedia = bridge || process.argv.includes('--media');
-  // 三个独立端口使缓存与共享线程按来源分开，普通预览继续只提供原件。
-  const mediaPort = bridge ? 4175 : 4174;
-  const port = Number(process.env.ICP_PORT || (previewMedia ? mediaPort : 4173));
+  const aligned = process.argv.includes('--aligned');
+  const transfer = process.argv.includes('--transfer');
+  if (transfer && !bridge) throw new Error('--transfer 仅用于 preview:bridge');
+  // 以独立端口分开共享线程和缓存。普通预览继续只提供原件，显式转移组使用 4176。
+  const mediaPort = bridge ? 4175 + Number(transfer) : 4174;
+  // 校时预览在对应默认端口上增加 10，便于同时打开两个完全隔离的页面对照。
+  const port = Number(process.env.ICP_PORT || (previewMedia ? mediaPort : 4173) + (aligned ? 10 : 0));
   const base = process.env.ICP_BASE || '/';
   const candidates = previewMedia
-    ? await (await import('./media-candidate.ts')).mediaCandidate(false, bridge)
+    ? await (await import('./media-candidate.ts')).mediaCandidate(false, bridge, transfer)
     : undefined;
-  const name = previewMedia ? 'ICP 免插件隔离候选' : 'ICP 联调台';
-  createPreview(base, candidates).listen(port, '127.0.0.1', () =>
+  const overrides = aligned ? (await import('./monitor-clock.ts')).alignedMonitor(candidates) : candidates;
+  const name =
+    (previewMedia ? 'ICP 免插件隔离候选' : 'ICP 联调台') +
+    (transfer ? '（解码输出转移）' : '') +
+    (aligned ? '（合成源校时）' : '');
+  createPreview(base, overrides).listen(port, '127.0.0.1', () =>
     console.log(name + ' http://127.0.0.1:' + port + base),
   );
 }

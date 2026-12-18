@@ -12,9 +12,9 @@ interface MediaParams {
 interface Link {
   readyState?: number;
   closedByRelease?: boolean;
-  /** 仅当上层已明确发起本路关闭时才标记。组合候选将跳过尚未启动的解码和摄像头编码。 */
+  /** 仅在建链已取消，且尚未投递编解码初始化时标记。组合候选跳过启动并直接回收闲置解码线程。 */
   skipDecoderStart?: boolean;
-  /** 仅隔离测试文档在异步边界调用，真实 SDK 不识别此属性。 */
+  /** 由组合候选或隔离测试在异步边界调用，原运行文件不识别此属性。 */
   checkOpening?: (capture?: Capture) => boolean;
   onclose?: (event: unknown) => void;
   onerror?: (event: unknown) => void;
@@ -75,6 +75,9 @@ export function installOpeningRelease(
     }
     // 正常登记后的主动关闭也会同步调用 onclose。只有未登记的取消才提前屏蔽旧事件。
     entry.retired = true;
+    // 3003/3006 的外层在处理器返回播放器后才发 1 和 2。换页、同号覆盖、初始化失败都可能早于这一步。
+    // 这时 RTP 线程仍需清理网络和计时器，空闲解码线程无需创建停止确认端口。
+    if (!entry.registered) link.skipDecoderStart = true;
     link.readyState = 0;
     try {
       entry.capture?.stop();
@@ -188,6 +191,9 @@ export function installOpeningRelease(
           connection.onclose = function (event) {
             if (entry.retired) return;
             entry.retired = true;
+            // 旧 onclose 在尚未入表时就会同步调用 releaseMediaSdkServerWs(this)，不能等 finally 才标记。
+            // 已登记分支可能仍在初始化 WebCodecs 或 WASM，必须保留专用确认端口和超时回收。
+            if (!entry.registered) connection.skipDecoderStart = true;
             try {
               return disconnected.call(this, event);
             } finally {

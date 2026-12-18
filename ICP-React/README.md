@@ -82,16 +82,20 @@ npm run preview
 | `npm run test:flow` | 模拟页面消费变慢，比较基线、逐帧确认、限制等待队列 |
 | `npm run test:compare` | 双路 WebCodecs 正常与禁绘、单路 WASM 复制与转移独占 I420 缓冲区，分别交错运行三轮 |
 | `npm run test:cycles` | 默认 20 轮开停，`ICP_CONTROL` 可设为 `clear-log` 或 `revoke-url` 分别复测 |
-| `npm run test:stability` | 默认连续播放 180 秒并观察 30 秒。`ICP_STABLE_ROUNDS` 控制同页开停次数，`ICP_STABLE_STOP` 选择 original、guard、confirmed，详见[验证记录](../docs/validation.md) |
+| `npm run test:stability` | 默认连续播放 180 秒并观察 30 秒。`ICP_STABLE_ROUNDS` 控制同页开停次数，`ICP_STABLE_STOP` 选择 original、guard、confirmed。后两组可配 `ICP_STABLE_CLOCK=original` 或 `aligned` 核对 WebCodecs 逐路停顿，详见[验证记录](../docs/validation.md) |
+| `npm run preview -- --aligned` | [本机模拟器校时对照](http://127.0.0.1:4183/sdk/multi/mock-monitor.html)。只在内存中把合成源计时起点改为首次送帧，默认端口为对应预览端口加 10。去掉参数恢复原样，不改变真实设备流 |
 | `npm run build:media` 与 `npm run verify:media` | 常规站点构建后，在 `dist/experiments/` 生成和独立复核免插件候选，不改主站点 |
 | `npm run test:audio` 与 `npm run test:candidate` | 原播放器与单项实验对照、独立产物回归。`npm run preview:media` 在本机 4174 预览，详见[构建与回退](../docs/build-contract.md) |
 | `npm run test:stop` | 同页比较发送 101 后立即终止与等待本路确认，另测监控、视频电话和会议在建链中挂断。仅计数用例为模拟页添加隔离响应头 |
 | `npm run build:bridge` 与 `npm run verify:bridge` | 单独装配多窗口页端、播放器和两个专用线程，保持原脚本名和相对路径。常规预览仍加载原件 |
 | `npm run test:bridge` 与 `npm run test:bridge-ui` | 从组合候选站点运行媒体和工作台回归。用 `npm run preview:bridge` 在本机 4175 查看，撤回时停止该预览、使用 4173 常规站点 |
+| `npm run build:bridge -- --transfer` | 可选的独占缓冲区转移。之后对 `verify:bridge`、`test:bridge`、`test:bridge-ui`、`preview:bridge` 同样加 `-- --transfer`，预览为 4176。只在本机用合成源观察 112/114，去掉参数退回 4175 |
 | `npm run verify:protocol` | 按三套 SDK 组合核对版本、15 份免插件消息表及关键收发分支，已包含在 `check`，详见[构建规范](../docs/build-contract.md) |
 | `npm run verify:original` | 有本地还原索引时，严格比对同级旧树。同步至 `687af2e` 后已知 15 个上游差异，日常构建没有此依赖 |
 | `npm run prepare:runtime` | 缺失旧运行文件时，从同级完整旧树按锁补充，不覆盖不同版本 |
 | `npm run import:mock -- --source="含 data 的目录"` | 重新转换本批样例并更新 mock 摘要。仅在换资料时显式执行，需复核脱敏结果 |
+
+音频启动对照包含在 `npm run test:audio` 中。在 `dist/reports/audio-startup-*.json` 对照 `early`、`ready`、`next` 三个边界前的输出数和顺序。提前送包和就绪时排空只在实验响应中使用，见[上游记录](../docs/upstream-sync.md)。
 
 浏览器用例按顺序运行，共用 `dist/reports/playwright/`，性能 JSON 单独保存在 `dist/reports/`。新旧运行文件保持隔离。发现手工改动的既有站点时构建会退出，先把该站点与对应回执留存。回退时撤下新站即可，保留原应用及整套原运行时。正式旧包的 `stage:legacy`、`verify:legacy` 需要独立确认的清单，详见[构建与交付规范](../docs/build-contract.md)。
 

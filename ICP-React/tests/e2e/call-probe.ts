@@ -19,6 +19,9 @@ interface Counts {
   workersClosed: number;
   stopsSent: number;
   invalidStops: number;
+  // 只统计实际投递过 1 或 2 的解码线程。多次配置、重建编码器仍按本线程一次计算。
+  initializedDecoders: number;
+  unstartedStopped: number;
   stopPorts: number;
   stopAcknowledged: number;
   intervals: number;
@@ -52,6 +55,8 @@ export function trackMediaResources() {
     workersClosed: 0,
     stopsSent: 0,
     invalidStops: 0,
+    initializedDecoders: 0,
+    unstartedStopped: 0,
     stopPorts: 0,
     stopAcknowledged: 0,
     intervals: 0,
@@ -111,10 +116,18 @@ export function trackMediaResources() {
       // 从真实发送处核对每个线程的最终 101。端口属于浏览器转移列表，不能出现在业务数据对象中。
       // 即使另一个线程恰好少发一次，也不能让同一线程重复发送抵消计数差异。
       let stopped = false;
+      const decoder = String(url).includes('video.play.worker.js');
+      let initialized = false;
       this.postMessage = new Proxy(this.postMessage, {
         apply(original, target, args) {
           const result = Reflect.apply(original, target, args);
+          if (decoder && (args[0]?.type === 1 || args[0]?.type === 2)) {
+            if (!initialized) stats.initializedDecoders++;
+            if (stopped) stats.invalidStops++;
+            initialized = true;
+          }
           if (args[0]?.type === 101) {
+            if (decoder && !initialized) stats.unstartedStopped++;
             stats.stopsSent++;
             if (stopped || Object.keys(args[0]).length !== 1) stats.invalidStops++;
             const ports = args[1];

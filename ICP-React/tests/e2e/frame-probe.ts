@@ -4,6 +4,7 @@
  * 计数截止页面取得消息：Worker 与浏览器内部尚未送到页面的队列不在统计范围。
  */
 import type { PageTiming } from './delivery-timing';
+import type { ContinuityWindow } from './continuity-probe';
 
 export interface FrameCounters {
   /** 按模拟器串行建链顺序保存数字，解码线程重建时另算一路，压测会标记路数异常。 */
@@ -80,7 +81,14 @@ export function installFrameProbe(options: {
   if (options.timingLimit) (window as unknown as ProbeWindow).icpPageTimings = timings;
   const owners = new WeakMap<
     VideoFrame,
-    { worker: Worker; seq: number; stream: StreamCounters; timing?: PageTiming }
+    {
+      worker: Worker;
+      seq: number;
+      stream: StreamCounters;
+      timing?: PageTiming;
+      index?: number;
+      probe?: ContinuityWindow['icpGaps'];
+    }
   >();
   const closed = new WeakSet<Worker>();
   const blobWorkers = new WeakMap<Worker, string>();
@@ -115,6 +123,8 @@ export function installFrameProbe(options: {
         // drawImage 成功才记首绘。500 ms 是本地观察阈值，含页面调度停顿，并不等于网络丢包。
         const { stream } = owner;
         const now = performance.now();
+        // 只在连续性实验记录本路的页面时钟，115 的 cid 由离线模拟器按 1000 + 窗口下标分配。
+        owner.probe?.draw(owner.index!, now);
         stream.firstDrawMs ??= now;
         const gap = now - (stream.lastDrawMs ?? now);
         if (gap >= 500) stream.stalls++;
@@ -202,7 +212,11 @@ export function installFrameProbe(options: {
           timing = { seq: packet.seq, received: performance.timeOrigin + performance.now() };
           times.push(timing);
         }
-        owners.set(frame, { worker: this, seq: packet.seq, stream, timing });
+        const probe = (window as unknown as ContinuityWindow).icpGaps;
+        const index = probe ? packet.cid - 1000 : undefined;
+        probe?.arrive(index!, performance.now());
+        // 帧归属绑定到本轮的观察器。即使下轮已经复用同号，迟到的旧帧也无法增加新一轮计数。
+        owners.set(frame, { worker: this, seq: packet.seq, stream, timing, index, probe });
         if (options.perStream) {
           stream.received++;
           stream.width = frame.displayWidth;

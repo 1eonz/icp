@@ -19,7 +19,7 @@ type ProbeScope = typeof globalThis & { icpTransferStats: TransferStats };
  * 待首帧到达后找到唯一解码线程。在基线和实验组安装相同的计时逻辑。
  * postMessage 返回耗时不含接收端排队、WebGL 绘制或 WASM 解码，不能当成端到端时延。
  */
-export async function observeTransfer(page: Page, transfer: boolean) {
+export async function observeTransfer(page: Page, transfer: boolean | 'built') {
   const workers = page.workers().filter((worker) => worker.url().includes('video.play.worker.js'));
   expect(workers).toHaveLength(1);
   const worker = workers[0]!;
@@ -33,9 +33,13 @@ export async function observeTransfer(page: Page, transfer: boolean) {
         if (packet?.type !== 112) return Reflect.apply(original, target, args);
         const data = packet.data;
         // 这一版 handleYUVData 先用 new Uint8Array(u8s) 复制像素。只允许这个固定格式的副本。
-        // 如果未来原文件改成共享内存、其他尺寸或自带转移列表，原样放行并令本轮断言失败。
+        // built 只观察候选原本提供的转移列表。其它组遇到未知列表时拒绝结果，不能由测试替候选完成转移。
+        const validArguments =
+          transfer === 'built'
+            ? args.length === 2 && Array.isArray(args[1]) && args[1].length === 1 && args[1][0] === data?.buffer
+            : args.length === 1;
         if (
-          args.length !== 1 ||
+          !validArguments ||
           packet.width !== 1920 ||
           packet.height !== 1080 ||
           packet.size !== (1920 * 1080 * 3) / 2 ||
@@ -49,7 +53,7 @@ export async function observeTransfer(page: Page, transfer: boolean) {
           return Reflect.apply(original, target, args);
         }
         const buffer = data.buffer;
-        const params = transfer ? [packet, [buffer]] : args;
+        const params = transfer === true ? [packet, [buffer]] : args;
         const startMs = performance.now();
         const result = Reflect.apply(original, target, params);
         stats.syncMs += performance.now() - startMs;

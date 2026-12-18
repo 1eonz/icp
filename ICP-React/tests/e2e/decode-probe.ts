@@ -29,6 +29,11 @@ export function createDecodeProbe(now = () => performance.now()) {
       keys: 0,
       output: 0,
       transferred: 0,
+      // 只在明确选用离屏画布的固定源实验中增加。未启用为零，不当作等价的零耗时转换。
+      prepared: 0,
+      fallback: 0,
+      prepareMs: 0,
+      maxPrepareMs: 0,
       queuePeak: 0,
       pendingStart: pending.size,
       pendingPeak: pending.size,

@@ -16,6 +16,10 @@ import { fixtureScript, withFrameOwner, withOpeningChecks } from './media-fixtur
 import { runLadder } from './stream-ladder';
 import { installPixelProbe, withPixelProbe, type PixelWindow } from './scale-pixels';
 import { prepareStopProbe, type StopProbe } from './worker-stop-fixture';
+import { beginDecodeSample, traceCodec, traceWorker } from './decode-probe';
+import { installSurfaceCheck, withWorkerSurface, type SurfaceCheck } from './worker-surface';
+import { commonGaps, type ContinuityWindow } from './continuity-probe';
+import { drawDelta, installDrawCost, parseDrawMode, withDrawCost } from './draw-cost';
 
 const count = Number(process.env.ICP_MEDIA_CYCLES || 20);
 // 控制组各只改一个变量，写入独立的报告，不能用它们的结果覆盖原链路。
@@ -62,6 +66,8 @@ test.beforeEach(async ({ context, baseURL }) => {
 const problems = new WeakMap<object, string[]>();
 // 组合候选只用审核过的 HTTP 响应，禁止测试再次覆盖页端或 Worker，确保观察到实际发布形态的行为。
 const builtBridge = process.env.ICP_TEST_BRIDGE === '1';
+const builtTransfer = process.env.ICP_TEST_TRANSFER === '1';
+const bridgeLabel = builtTransfer ? 'bridge-transfer' : 'bridge';
 const callSuite = builtBridge ? '@media-bridge' : '@media-calls';
 // 固定在第一次 115 入队和绘制之间挂断，复现线程归零但帧没关闭的窗口，不以最终内存猜测所有权。
 for (const guard of builtBridge ? [true] : [false, true]) {
@@ -80,7 +86,7 @@ for (const guard of builtBridge ? [true] : [false, true]) {
     await expect.poll(() => page.workers().length).toBe(0);
     await page.waitForFunction(() => document.querySelector<HTMLButtonElement>('#btnStop')!.disabled);
     const { frames } = await metrics(page);
-    const suffix = builtBridge ? '-bridge' : guard ? '-guard' : '';
+    const suffix = builtBridge ? '-' + bridgeLabel : guard ? '-guard' : '';
     writeFileSync(
       'dist/reports/pending-' + browserName + suffix + '.json',
       JSON.stringify({ ...environment(page), guard, frames }, null, 2) + '\n',
@@ -111,6 +117,33 @@ test('@media-compare 同帧缩放像素差', async ({ page, baseURL, browserName
   for (const sample of samples) {
     expect(sample.stagedColor).toBeGreaterThan(0.2);
     expect(sample.directColor).toBeGreaterThan(0.2);
+  }
+});
+
+/** 只核对解码线程转换前后的同帧差异，保留原播放器分支和消息编号，不把像素回读算入性能。 */
+test('@media-compare 离屏转换同帧像素、时标与归还', async ({ page, baseURL, browserName }) => {
+  test.setTimeout(90000);
+  await fixtureScript(page, baseURL!, 'js/worker/video.play.worker.js', (source) =>
+    withWorkerSurface(traceWorker(source), true),
+  );
+  await fixtureScript(page, baseURL!, 'js/worker/webcodecs.js', traceCodec);
+  await fixtureScript(page, baseURL!, 'js/huaweiSDK/ICPSDK_ALL.js', withFrameOwner);
+  await page.addInitScript(installSurfaceCheck);
+  await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
+  await open(page);
+  await start(page);
+  await page.waitForFunction(() => (window as unknown as SurfaceCheck).surfacePairs.length === 5);
+  const { frames } = await stop(page);
+  const samples = await page.evaluate(() => (window as unknown as SurfaceCheck).surfacePairs);
+  writeFileSync(
+    'dist/reports/surface-pixels-' + browserName + '.json',
+    JSON.stringify({ ...environment(page), frames, samples }, null, 2) + '\n',
+  );
+  expect(frames.frameReceived).toBe(frames.frameClosed);
+  expect(frames.objectUrls).toBe(frames.revokedUrls);
+  for (const sample of samples) {
+    expect(sample.sameTime && sample.sameGeometry).toBe(true);
+    expect(sample.colorful).toBeGreaterThan(0.2);
   }
 });
 
@@ -145,6 +178,36 @@ async function start(page: Page, mode = 'webcodecs', streams = 1) {
   await expect(page.locator('#stMode')).toContainText(mode);
   await expect(page.locator('.m-first')).toHaveText(Array(streams).fill(/^\d+$/), { timeout: 20000 });
 }
+
+/** 直接请求已构建的两个候选。测试只计时，不替换 112 或补发 130，真实转移列表由 Worker 自身创建。 */
+test('@media-bridge WASM 独占 I420 输出、目标绘制与原 130 确认', async ({ page, browserName }) => {
+  test.setTimeout(90000);
+  await page.addInitScript(installFrameProbe, {
+    ackAfterClose: false,
+    delayMs: 0,
+    checkI420: true,
+    revokeOnStop: true,
+  });
+  await open(page, 'wasm');
+  await start(page, 'wasm');
+  const worker = await observeTransfer(page, builtTransfer ? 'built' : false);
+  const first = await readTransfer(worker);
+  const before = await playbackSample(page);
+  await page.waitForFunction((until) => performance.now() >= until, before.clockMs + 5000);
+  const after = await playbackSample(page);
+  const timing = transferDelta(first, await readTransfer(worker), builtTransfer);
+  const rates = playbackDelta(before, after, 'wasm', 1, false);
+  const { frames } = await stop(page);
+  writeFileSync(
+    'dist/reports/wasm-' + browserName + '-' + bridgeLabel + '.json',
+    JSON.stringify({ ...environment(page), variant: bridgeLabel, timing, rates, frames }, null, 2) + '\n',
+  );
+  expect(frames.invalidI420).toBe(0);
+  expect(frames.yuvAck).toBe(frames.yuvReceived);
+  expect(frames.yuvReceived).toBeGreaterThan(0);
+  expect(frames.frameReceived).toBe(0);
+  expect(frames.revokedUrls).toBe(frames.objectUrls);
+});
 
 /** 原页面按秒显示数据，读取时保留样本本身的时间值，以便辨别跳秒和慢设备。 */
 async function metrics(page: Page) {
@@ -282,7 +345,7 @@ for (const kind of ['render', 'transfer'] as const) {
  * 在同一文档轮换监控、视频电话、视频会议。先核对原 SDK 自己回收的资源，
  * 再调用模拟器停止按钮。原模拟器最后还会主动 terminate 两个线程，不能只看它兜底后的数量。
  */
-for (const group of builtBridge ? ['bridge'] : ['baseline', 'guard', 'confirmed']) {
+for (const group of builtBridge ? [bridgeLabel] : ['baseline', 'guard', 'confirmed']) {
   const protect = group !== 'baseline';
   const confirmed = group === 'confirmed';
   const title = confirmed
@@ -445,6 +508,7 @@ for (const group of builtBridge ? ['bridge'] : ['baseline', 'guard', 'confirmed'
         expect(closed.stopsSent).toBe(closed.workersCreated);
         if (confirmed || builtBridge) {
           // 用真实 MessageChannel 的回包独立复核，不能仅依赖诊断字符串或 terminate 计数。
+          expect(closed.unstartedStopped).toBe(closed.earlyRequests);
           expect(closed.stopPorts).toBe(closed.workersCreated - closed.earlyRequests);
           expect(closed.stopAcknowledged).toBe(closed.stopPorts);
         }
@@ -575,6 +639,42 @@ test(callSuite + ' 建链探测时断开、同号重开和换页回收', async (
     await expect.poll(() => page.workers().length).toBe(2);
     const old = new Set(page.workers());
     const started = performance.now();
+    /** 失败时记录残留角色、停止确认和浏览器是否仍可执行任务，不保留 Worker 地址或业务对象。 */
+    async function checkExited(which: 'old' | 'all') {
+      const pending = () => page.workers().filter((worker) => which === 'all' || old.has(worker));
+      try {
+        await expect.poll(() => pending().length, { message: reason + ' 等待专用线程退出 ' + which }).toBe(0);
+      } catch (error) {
+        const remaining = await Promise.all(
+          pending().map(async (worker) => {
+            // 有些浏览器调试器仍列出已经不可执行的 Worker。两种情况都视为未通过，另记探测结果。
+            const role = worker.url().startsWith('blob:') ? 'rtp' : 'decoder';
+            const state = await Promise.race([
+              worker
+                .evaluate(() => (typeof globalThis.onmessage === 'function' ? 'listening' : 'loading'))
+                .catch(() => 'closed'),
+              wait(500).then(() => 'unresponsive'),
+            ]);
+            return { role, state, previous: old.has(worker) };
+          }),
+        );
+        const label = builtBridge ? bridgeLabel : 'guard';
+        const report = {
+          reason,
+          which,
+          before,
+          after: await read(),
+          remaining,
+          elapsedMs: Math.round(performance.now() - started),
+        };
+        console.log('退出超时', JSON.stringify(report));
+        writeFileSync(
+          'dist/reports/exit-' + browserName + '-' + label + '-' + Date.now() + '.json',
+          JSON.stringify(report, null, 2) + '\n',
+        );
+        throw error;
+      }
+    }
     if (reason === 'reuse') {
       await page.evaluate(() => (window as unknown as MediaWindow).startEarly());
       await expect.poll(async () => (await read()).mounted).toBe(before.mounted + 1);
@@ -592,7 +692,7 @@ test(callSuite + ' 建链探测时断开、同号重开和换页回收', async (
       // 按实际实例身份分别断言旧路全部消失、新路的 RTP 和解码线程都保留，避免误关新路也凑出两个。
       const remaining = () => page.workers().filter((worker) => old.has(worker));
       const overlapping = remaining().map((worker) => (worker.url().startsWith('blob:') ? 'rtp' : 'decoder'));
-      await expect.poll(() => remaining().length).toBe(0);
+      await checkExited('old');
       await expect.poll(() => page.workers().length).toBe(2);
       const live = page.workers();
       expect(live.every((worker) => !old.has(worker))).toBe(true);
@@ -610,7 +710,7 @@ test(callSuite + ' 建链探测时断开、同号重开和换页回收', async (
         api.cloudICP.dispatch.noplugin.closeMspPlayerAndDom(4001);
       });
     }
-    await expect.poll(() => page.workers().length).toBe(0);
+    await checkExited('all');
     const after = await read();
     expect(after.mounted - before.mounted).toBe(reason === 'reuse' ? 1 : 0);
     expect(after.captures).toBe(after.capturesStopped);
@@ -618,10 +718,16 @@ test(callSuite + ' 建链探测时断开、同号重开和换页回收', async (
     expect(after.workersCreated).toBe(after.workersClosed);
     expect(after.invalidStops).toBe(0);
     expect(after.stopsSent).toBe(after.workersCreated);
-    if (builtBridge) expect(after.stopAcknowledged).toBe(after.stopPorts);
+    if (builtBridge) {
+      // 三种中断各有一只未初始化的解码器。只有同号重开后的新路实际发过初始化。
+      expect(after.unstartedStopped - before.unstartedStopped).toBe(1);
+      expect(after.initializedDecoders - before.initializedDecoders).toBe(reason === 'reuse' ? 1 : 0);
+      expect(after.stopPorts).toBe(after.workersCreated - after.unstartedStopped);
+      expect(after.stopAcknowledged).toBe(after.stopPorts);
+    }
     await expect.poll(async () => (await read()).audioClosed).toBe(after.audioCreated);
     evidence.push({ reason, after: await read() });
-    const label = builtBridge ? 'bridge' : 'guard';
+    const label = builtBridge ? bridgeLabel : 'guard';
     writeFileSync(
       'dist/reports/reuse-' + browserName + '-' + label + '.json',
       JSON.stringify({ ...environment(page), label, evidence }, null, 2) + '\n',
@@ -771,7 +877,7 @@ test('@media-cycles 原打包链重复启停同一页面', async ({ page }) => {
  * 连续播放和停流后自然回落。默认运行 180 秒、停止后跟踪 30 秒。这里不主动 GC，
  * 由浏览器自行决定回收时机。播放中的工作集、JS 堆和帧持有数量是三个独立指标。
  */
-test('@media-stability 原打包链连续播放、内存采样与停流回落', async ({ page, browser, baseURL }) => {
+test('@media-stability 原打包链连续播放、内存采样与停流回落', async ({ page, browser, browserName, baseURL }) => {
   const mode = process.env.ICP_STABLE_MODE || 'webcodecs';
   const streams = Number(process.env.ICP_STABLE_STREAMS || 1);
   const duration = Number(process.env.ICP_STABLE_SECONDS || 180);
@@ -787,14 +893,37 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
   // 同一个文档连续开停，每轮独立保留播放与冷却阶段。比较时两组均保护待绘帧，避免用漏帧换取低读数。
   const rounds = Number(process.env.ICP_STABLE_ROUNDS ?? 1);
   const stopMode = process.env.ICP_STABLE_STOP || 'original';
+  // 连续性观测只用于有帧释放保护的 WebCodecs 对照，避免用吞掉帧或提前终止模拟器的结果比较间隔。
+  const clock = process.env.ICP_STABLE_CLOCK || 'off';
+  if (clock !== 'off' && clock !== 'original' && clock !== 'aligned') throw new Error('未知的合成源时钟');
+  if (clock !== 'off' && (mode !== 'webcodecs' || stopMode === 'original'))
+    throw new Error('连续性观测需要 WebCodecs 及 guard 或 confirmed 停止保护');
+  // 每个条件必须用相同的合成源时基和相同观察点，避免将送入时钟误差误判成缩放开销。
+  const drawMode = parseDrawMode(process.env.ICP_STABLE_DRAW);
+  if (drawMode !== 'off') {
+    if (clock !== 'aligned') throw new Error('绘制计时仅允许校时组');
+    await page.addInitScript(installDrawCost);
+    await fixtureScript(page, baseURL!, 'js/msp-plugin.js', (source) => withDrawCost(source, drawMode));
+  }
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > 12) throw new Error('连续开停轮数须为 1～12');
   if (!['original', 'guard', 'confirmed'].includes(stopMode)) throw new Error('不支持的停止策略');
   // 两个对照组均去掉模拟器额外的 terminate，保留相同的待绘帧保护与异步检查，仅停止策略不同。
-  if (stopMode !== 'original') await prepareStopProbe(page, baseURL!, stopMode === 'confirmed', true);
+  if (stopMode !== 'original')
+    await prepareStopProbe(page, baseURL!, stopMode === 'confirmed', true, clock, drawMode === 'worker');
   test.setTimeout(rounds * (120000 + (duration + cool) * 1600));
   const suffix = rounds === 1 && stopMode === 'original' ? '' : '-' + stopMode + '-r' + rounds + '-cool' + cool;
   const id =
-    'stability-' + mode + '-' + streams + '-' + duration + (delivery === 'original' ? '' : '-' + delivery) + suffix;
+    'stability-' +
+    mode +
+    '-' +
+    streams +
+    '-' +
+    duration +
+    (delivery === 'original' ? '' : '-' + delivery) +
+    suffix +
+    (clock === 'off' ? '' : '-clock-' + clock) +
+    (drawMode === 'off' ? '' : '-draw-' + drawMode) +
+    (browserName === 'chromium' ? '' : '-' + browserName);
   await page.addInitScript(trackMediaResources);
   await page.addInitScript(installFrameProbe, {
     ackAfterClose: false,
@@ -805,10 +934,12 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
     revokeOnStop: stopMode !== 'original',
   });
   await open(page, mode, streams);
-  const cdp = await page.context().newCDPSession(page);
-  const processSession = await browser.newBrowserCDPSession();
+  // Gecko 不支持 Chromium 调试协议。仍核对逐路计数与退出，不填造进程内存或 JS 堆读数。
+  const cdp = browserName === 'chromium' ? await page.context().newCDPSession(page) : null;
+  const processSession = browserName === 'chromium' ? await browser.newBrowserCDPSession() : null;
   const rows: Awaited<ReturnType<typeof snapshot>>[] = [];
-  const config = { ...environment(page), mode, streams, duration, cool, delivery, rounds, stopMode };
+  const config = { ...environment(page), mode, streams, duration, cool, delivery, rounds, stopMode, clock, drawMode };
+  const continuity: Awaited<ReturnType<typeof readContinuity>>[] = [];
   let round = 0;
   let decoder: Worker | undefined;
 
@@ -821,8 +952,8 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
     const decoded = await page
       .locator('.m-total')
       .evaluateAll((nodes) => nodes.map((node) => Number(node.textContent)));
-    const heap = await cdp.send('Runtime.getHeapUsage');
-    const processes = await sampleProcesses(processSession);
+    const heap = await cdp?.send('Runtime.getHeapUsage');
+    const processes = processSession ? await sampleProcesses(processSession) : null;
     const resources = await page.evaluate(() => (window as unknown as MediaWindow).callStats);
     return {
       phase,
@@ -835,8 +966,8 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
       frames,
       decoded,
       workers: page.workers().length,
-      jsHeapBytes: heap.usedSize,
-      backingBytes: heap.backingStorageSize,
+      jsHeapBytes: heap?.usedSize ?? null,
+      backingBytes: heap?.backingStorageSize ?? null,
       processes,
     };
   }
@@ -844,8 +975,8 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
   async function record(phase: string) {
     const row = await snapshot(phase);
     rows.push(row);
-    writeFileSync('dist/reports/' + id + '.json', JSON.stringify({ ...config, rows }, null, 2) + '\n');
-    const rss = row.processes.workingSetBytes;
+    writeFileSync('dist/reports/' + id + '.json', JSON.stringify({ ...config, rows, continuity }, null, 2) + '\n');
+    const rss = row.processes?.workingSetBytes ?? null;
     console.log(
       id,
       phase,
@@ -858,9 +989,38 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
     if (phase === 'playing' && freemem() < 1024 ** 3) throw new Error('本机可用内存不足 1 GiB，已停止本次媒体测试');
     return row;
   }
+  /** 结束前各读取一次。页面计数从本轮首帧开始，线程计数从所有路出图后开始，不跨边界相减。 */
+  async function readContinuity(read: Awaited<ReturnType<typeof beginDecodeSample>>) {
+    const workers = await read();
+    const sample = await page.evaluate(() => {
+      const host = window as unknown as ContinuityWindow & ProbeWindow;
+      const state = host.icpGaps!.snapshot(performance.now());
+      return { ...state, draws: host.icpMediaProbe.streams.slice(-state.rows.length) };
+    });
+    expect(sample.rows).toHaveLength(streams);
+    for (const [index, row] of sample.rows.entries()) {
+      const worker = workers[index]!;
+      expect(worker.submitted).toBeGreaterThan(0);
+      expect(worker.transferred).toBeGreaterThan(0);
+      // 只要出现一次不支持、异常回退或已准备但未发送，均不能将此轮算作成功的离屏转换。
+      expect(worker.fallback).toBe(0);
+      expect(worker.prepared).toBe(drawMode === 'worker' ? worker.transferred : 0);
+      expect(row.feedCount).toBe(sample.rows[0]!.feedCount);
+      expect(row.drawCount).toBeGreaterThan(0);
+      // 同一任务内抓两套独立计数，任何错路、重建或重复采样都会使这组核对失败。
+      expect(sample.draws[index]).toMatchObject({
+        received: row.arrivalCount,
+        drawn: row.drawCount,
+        longestGapMs: row.maxDrawGapMs,
+        stalls: row.stalls,
+      });
+    }
+    return { round, workers, ...sample, common: commonGaps(sample) };
+  }
   /** 独立一轮的增量从本轮首个播放采样计算，保留跨轮累计计数供核对。 */
   async function measureRound() {
     await start(page, mode, streams);
+    const read = clock === 'off' ? undefined : await beginDecodeSample(page, streams);
     if (delivery !== 'original') decoder = await observeTransfer(page, delivery === 'transfer');
     let current = await record('playing');
     const first = current;
@@ -888,6 +1048,13 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
       console.log('稳定期像素交付', delivery, JSON.stringify({ result, rates }));
       decoder = undefined;
     }
+    if (drawMode !== 'off') {
+      const before = first.playback!;
+      const after = current.playback!;
+      const costs = drawDelta(before.drawCosts!, after.drawCosts!, after.render.n - before.render.n, drawMode);
+      console.log('单帧同步绘制毫秒', drawMode, JSON.stringify(costs));
+    }
+    if (read) continuity.push(await readContinuity(read));
     await stop(page);
     const stopped = await record('stopped');
     if (stopMode !== 'original') {
@@ -931,7 +1098,7 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
     for (round = 1; round <= rounds; round++) await measureRound();
   } finally {
     if (await page.locator('#btnStop').isEnabled()) await page.locator('#btnStop').click();
-    await cdp.detach();
-    await processSession.detach();
+    await cdp?.detach();
+    await processSession?.detach();
   }
 });

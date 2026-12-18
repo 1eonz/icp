@@ -10,9 +10,13 @@ import { createServer } from 'vite';
 import { createPreview } from './preview.ts';
 import { project } from './runtime.ts';
 
-const [kind, ...args] = process.argv.slice(2);
+const [kind, ...options] = process.argv.slice(2);
+// 显式选择另一份组合清单。专用参数由入口消费，其余参数仍交给 Playwright。
+const transfer = options.includes('--transfer');
+const args = options.filter((option) => option !== '--transfer');
 const development = kind === 'dev';
 const bridge = kind === 'bridge' || kind === 'bridge-ui';
+if (transfer && !bridge) throw new Error('--transfer 仅用于 test:bridge 或 test:bridge-ui');
 const candidate = kind === 'candidate' || bridge;
 const base = development ? '/' : process.env.ICP_BASE || '/icp-demo/';
 const host = '127.0.0.1';
@@ -35,7 +39,9 @@ async function openServer() {
     return { server: vite.httpServer, close: () => vite.close() };
   }
   // 候选测试只使用重算摘要后通过的独立产物，其它套件仍直接读取锁定 Demo。
-  const candidates = candidate ? await (await import('./media-candidate.ts')).mediaCandidate(false, bridge) : undefined;
+  const candidates = candidate
+    ? await (await import('./media-candidate.ts')).mediaCandidate(false, bridge, transfer)
+    : undefined;
   const server = createPreview(base, candidates);
   server.listen(Number(process.env.ICP_PORT || 0), host);
   await once(server, 'listening');
@@ -78,6 +84,7 @@ try {
         ICP_DEV: development ? '1' : '0',
         ICP_TEST_CANDIDATE: candidate ? '1' : '0',
         ICP_TEST_BRIDGE: bridge ? '1' : '0',
+        ICP_TEST_TRANSFER: transfer ? '1' : '0',
       },
     },
   );

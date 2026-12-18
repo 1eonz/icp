@@ -4,20 +4,26 @@
  */
 import { expect, type Page } from '@playwright/test';
 import type { ProbeWindow } from './frame-probe';
+import type { DrawCosts } from './draw-cost';
 
 type Timing = { ms: number; n: number };
-type PlaybackWindow = ProbeWindow & { __tdiag: { feed: Timing; render: Timing; onmsg: Timing } };
+type PlaybackWindow = ProbeWindow & {
+  __tdiag: { feed: Timing; render: Timing; onmsg: Timing };
+  icpDrawCosts?: DrawCosts;
+};
 
 /** performance.now 以毫秒计。面板每秒才刷新一次，每路累计输出只用于确认两路均在连续工作。 */
 export async function playbackSample(page: Page) {
   return page.evaluate(() => {
-    const { __tdiag, icpMediaProbe } = window as unknown as PlaybackWindow;
+    const { __tdiag, icpMediaProbe, icpDrawCosts } = window as unknown as PlaybackWindow;
     return {
       clockMs: performance.now(),
       feed: __tdiag.feed,
       render: __tdiag.render,
       onmsg: __tdiag.onmsg,
       frames: icpMediaProbe,
+      // 分段计时须与 render 同一任务取值，不能在两次跨进程读取之间多算一张图。
+      drawCosts: icpDrawCosts,
       perStream: [...document.querySelectorAll('.m-total')].map((node) => Number(node.textContent)),
     };
   });

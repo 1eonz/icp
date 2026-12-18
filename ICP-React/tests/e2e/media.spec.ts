@@ -53,8 +53,9 @@ const plans = [
 
 // 只有明确启动候选预览的测试进程才走变更后的模块，报告分开保存，不覆盖历史原组。
 const candidate = process.env.ICP_TEST_CANDIDATE === '1';
-// 区分单项播放器、包含本地资源清理的组合与原版三类报告，避免同参数复测互相覆盖。
-const candidatePrefix = process.env.ICP_TEST_BRIDGE === '1' ? 'bridge-' : 'candidate-';
+// 区分单项播放器、包含本地清理的组合及其独占转移变体，避免同参数复测互相覆盖。
+const bridgePrefix = process.env.ICP_TEST_TRANSFER === '1' ? 'bridge-transfer-' : 'bridge-';
+const candidatePrefix = process.env.ICP_TEST_BRIDGE === '1' ? bridgePrefix : 'candidate-';
 const suite = candidate ? '@media-candidate 候选媒体链 ' : '@media 原媒体链 ';
 for (const { chain, mode, count } of plans) {
   if (candidate && chain !== 'pkg') continue;
