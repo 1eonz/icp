@@ -234,6 +234,14 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 25 fps 留给每路每帧约 40 ms。Firefox 四路实验中线程同步转换平均已超过 40 ms，导致解码输出回调排队，且同一路的音频与停止命令也可能受阻。只看主页面耗时会错过这一点。查看 `continuity[].workers` 中的 `prepareMs / prepared`、`queuePeak` 和 `meanMs`，再与实际绘制率、清理确认对照。实测因此未采用，见[分段结果](validation.md#绘制分段与移到解码线程的反例)。
 
+### 25. 还没有播放器，为什么摄像头可能已经在工作
+
+[采集生命周期](../ICP-React/src/sdk/bridge/capture-lifecycle.ts)的 `prepare` 运行在页面线程。原 `VideoCapture.init` 并行请求媒体设备和 WebAssembly 编码模块。浏览器把已开始的音频、视频轨道放在 MediaStream（媒体流）中交给页面。如果流先返回而模块还没就绪，流只在异步任务里，挂断时查 `this.mediaStream` 可能得到空值。
+
+候选在加载开始时登记本次请求。设备先到就暂存，模块也就绪才交给原采集器。挂断、加载失败或同一采集器重新选择设备都撤销旧请求。迟到流的每条独占轨道都调用 `stop()`，新流仍在用的轨道保留。释放时还要移除 `ended` 和 `removetrack` 监听，已排队的回调仍需检查是哪一代，否则挂断会被当作设备掉线，重启静默音频甚至视频。通话中真实掉线仍进入旧的保活流程。
+
+麦克风优先由 AudioWorklet（浏览器音频线程上的处理器）采样，模块加载失败时降级到页面线程的 ScriptProcessor。主线程按 8 kHz、单声道、每样本 16 位的 PCM（脉冲编码调制）送入原编码器。160 个样本正好是 20 ms，占 320 字节。回调块可以跨包，末尾不足一包的样本仍可由录音接口读出。查看[上行测试](../ICP-React/tests/e2e/capture-input.ts)的 `mismatch`、`recorded` 和 `delivered`，验证前 `delivered × 160` 个样本逐一相同。测试中使用浏览器单调时钟测量回调，到达间隔包括调度抖动，不能直接当成对端听到声音的延迟。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。

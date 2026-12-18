@@ -67,7 +67,7 @@ const problems = new WeakMap<object, string[]>();
 // 组合候选只用审核过的 HTTP 响应，禁止测试再次覆盖页端或 Worker，确保观察到实际发布形态的行为。
 const builtBridge = process.env.ICP_TEST_BRIDGE === '1';
 const builtTransfer = process.env.ICP_TEST_TRANSFER === '1';
-const bridgeLabel = builtTransfer ? 'bridge-transfer' : 'bridge';
+const bridgeLabel = process.env.ICP_TEST_VARIANT || 'bridge';
 const callSuite = builtBridge ? '@media-bridge' : '@media-calls';
 // 固定在第一次 115 入队和绘制之间挂断，复现线程归零但帧没关闭的窗口，不以最终内存猜测所有权。
 for (const guard of builtBridge ? [true] : [false, true]) {

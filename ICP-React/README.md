@@ -90,6 +90,8 @@ npm run preview
 | `npm run build:bridge` 与 `npm run verify:bridge` | 单独装配多窗口页端、播放器和两个专用线程，保持原脚本名和相对路径。常规预览仍加载原件 |
 | `npm run test:bridge` 与 `npm run test:bridge-ui` | 从组合候选站点运行媒体和工作台回归。用 `npm run preview:bridge` 在本机 4175 查看，撤回时停止该预览、使用 4173 常规站点 |
 | `npm run build:bridge -- --transfer` | 可选的独占缓冲区转移。之后对 `verify:bridge`、`test:bridge`、`test:bridge-ui`、`preview:bridge` 同样加 `-- --transfer`，预览为 4176。只在本机用合成源观察 112/114，去掉参数退回 4175 |
+| `npm run test:memory` | Chromium 空白页分开记录播放器导入、WASM 预热、换页和关页。先 `npm run build:media` 再加 `-- --player` 比较播放器候选。设置 `ICP_MEMORY_PRELOAD=hold` 可暂缓原模块的自动预热，默认 auto。自然等待每段默认 10 秒，`ICP_MEMORY_IDLE_SECONDS` 可设 1 至 180 秒。结果仅代表本机空载 |
+| `npm run build:bridge -- --capture` | 指定采集保护，后续 `verify:bridge`、`test:bridge`、`test:bridge-ui`、`preview:bridge` 带相同参数。单独预览为 4177，同时加 `--transfer` 为 4178。见[设备与录音回归](../docs/build-contract.md#采集保护与设备切换) |
 | `npm run verify:protocol` | 按三套 SDK 组合核对版本、15 份免插件消息表及关键收发分支，已包含在 `check`，详见[构建规范](../docs/build-contract.md) |
 | `npm run verify:original` | 有本地还原索引时，严格比对同级旧树。同步至 `687af2e` 后已知 15 个上游差异，日常构建没有此依赖 |
 | `npm run prepare:runtime` | 缺失旧运行文件时，从同级完整旧树按锁补充，不覆盖不同版本 |

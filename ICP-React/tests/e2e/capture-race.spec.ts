@@ -1,0 +1,110 @@
+/** 合成音轨和广播文件的时序回归。两组都读取站点真实响应，不改写播放器，不触发系统设备权限。 */
+import { writeFileSync } from 'node:fs';
+import { expect, test } from '@playwright/test';
+import { exerciseCapture } from './capture-race';
+import { exerciseCaptureInput } from './capture-input';
+
+const guarded = process.env.ICP_TEST_CAPTURE === '1';
+const group = guarded ? '@media-bridge' : '@media-audio';
+const label = guarded ? process.env.ICP_TEST_VARIANT! : 'original';
+
+test.beforeEach(async ({ page, baseURL }) => {
+  const origin = new URL(baseURL!).origin;
+  await page.context().route('**/*', (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === origin || ['blob:', 'data:'].includes(url.protocol)) return route.continue();
+    return route.abort();
+  });
+  await page.context().routeWebSocket('**/*', (socket) => socket.close());
+  await page.goto(baseURL!);
+});
+
+test(group + ' 采集挂断后轨道、模块和文件的迟到回调 ' + label, async ({ page, baseURL, browserName, browser }) => {
+  test.setTimeout(60000);
+  const data = await page.evaluate(exerciseCapture, new URL('sdk/multi/js/msp-plugin.js', baseURL!).href);
+  writeFileSync(
+    'dist/reports/capture-race-' + browserName + '-' + label + '.json',
+    JSON.stringify({ browser: browser.version(), label, ...data }, null, 2) + '\n',
+  );
+  expect(data.requests).toBe(0);
+  expect(data.freed).toBe(data.allocations);
+  expect(data.track.started).toBe(true);
+  expect(data.track.listeners).toBe(guarded ? 0 : 1);
+  // 锁定版的复现条件与保护组分开记录。不能以测试页 finally 的兜底回收代替 SDK 自身清理。
+  expect(data.track.restarted).toBe(!guarded);
+  expect(data.track.lateAllocations).toBe(guarded ? 0 : 1);
+  expect(data.track.lateEncoded).toBe(guarded ? 0 : 1);
+  for (const result of data.worklet) {
+    expect(result.stopped).toBe(true);
+    expect(result.createdAfterStop).toBe(guarded ? 0 : 1);
+    expect(result.hasContext).toBe(!guarded);
+  }
+  expect(data.wave).toEqual({ sameRecorder: guarded, oldNode: !guarded, oldHandler: !guarded, fallback: !guarded });
+  for (const file of data.files) {
+    expect(file.fallback).toBe(file.failure);
+    expect(file.signal > 0).toBe(!file.failure);
+    expect(file.loads).toBeGreaterThanOrEqual(file.failure ? 1 : 2);
+    expect(file.late).toBe(0);
+  }
+  expect(data.input.recreated).toBe(!guarded);
+  if (guarded) expect(data.input.contexts).toBe(0);
+  for (const action of data.switches) {
+    const replacing = action.stage === 'replace';
+    const cancelled = guarded && action.stage !== 'active';
+    const neverRequested = cancelled && action.stage === 'enumerate';
+    expect(action.success).toBe(!cancelled);
+    expect(action.calls).toEqual(neverRequested ? [] : replacing ? ['first', 'second'] : ['first']);
+    expect(action.initialStopped).toBe(true);
+    expect(action.nextLive).toBe(true);
+    // 若枚举时已取消，测试预先创建的合成流未交给 SDK。此时它仍属于本测试，必须保持原样。
+    expect(action.lateLive).toBe(cancelled && !neverRequested ? 0 : 2);
+    expect(action.resumed).toBe(Number(replacing) + Number(!cancelled));
+    expect(action.attached).toBe(cancelled ? (replacing ? 'second' : 'none') : 'first');
+  }
+  for (const opening of data.openings) {
+    const accepted = opening.stage === 'normal' || (!guarded && opening.stage !== 'failure');
+    const retry = opening.stage === 'retry';
+    expect(opening.success).toBe(accepted);
+    expect(opening.attached).toBe(accepted);
+    expect(opening.initialized).toBe(Number(accepted));
+    expect(opening.removed).toBe(opening.initialized);
+    if (opening.stage === 'loader') expect(opening.liveBeforeResume).toBe(!guarded);
+    // 取消重试时测试页预备的第二条流未曾交给 SDK，仍应保持活跃。
+    expect(opening.live).toBe(!guarded || retry || accepted);
+    expect(opening.calls).toEqual(retry ? (guarded ? ['va'] : ['va', 'v']) : ['a']);
+  }
+});
+
+for (const fallback of [false, true]) {
+  const mode = fallback ? 'fallback' : 'worklet';
+  test(group + ' 合成麦克风完整录音与上行 ' + mode + ' ' + label, async ({ page, baseURL, browserName, browser }) => {
+    const path = new URL('sdk/multi/js/msp-plugin.js', baseURL!).href;
+    const data = await page.evaluate(exerciseCaptureInput, { path, fallback });
+    writeFileSync(
+      'dist/reports/capture-input-' + browserName + '-' + label + '-' + mode + '.json',
+      JSON.stringify({ browser: browser.version(), label, ...data }, null, 2) + '\n',
+    );
+    expect(data.requests).toEqual([
+      {
+        audio: { deviceId: { exact: 'sine' }, echoCancellation: true, noiseSuppression: true },
+        video: false,
+      },
+    ]);
+    expect(data.modules).toBe(1);
+    expect(data.worklet).toBe(!fallback);
+    expect(data.errors).toEqual([]);
+    expect(data.samples).toBe(data.recorded);
+    expect(data.delivered).toBe(Math.floor(data.recorded / 160));
+    expect(data.mismatch).toBe(0);
+    expect(data.allocated).toBe(data.delivered);
+    expect(data.freed).toBe(data.allocated);
+    expect(data.dtmf).toEqual([0, -1, 0]);
+    expect(data.afterStopDtmf).toBe(-2);
+    expect(data.lateFrames).toBe(0);
+    expect(data.lateCallbacks).toBe(0);
+    expect(data.closed).toBe(data.contexts);
+    expect(data.attached).toBe(false);
+    expect(data.track).toBe('ended');
+    if (guarded) expect(data.handler).toBe(false);
+  });
+}

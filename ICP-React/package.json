@@ -47,6 +47,7 @@
     "test:flow": "node build/browser-tests.ts flow",
     "test:cycles": "node build/browser-tests.ts cycles",
     "test:stability": "node build/browser-tests.ts stability",
+    "test:memory": "node build/browser-tests.ts memory",
     "test:compare": "node build/browser-tests.ts compare",
     "test:calls": "node build/browser-tests.ts calls",
     "test:ladder": "node build/browser-tests.ts ladder",

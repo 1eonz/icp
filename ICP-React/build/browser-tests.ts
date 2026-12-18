@@ -13,11 +13,16 @@ import { project } from './runtime.ts';
 const [kind, ...options] = process.argv.slice(2);
 // 显式选择另一份组合清单。专用参数由入口消费，其余参数仍交给 Playwright。
 const transfer = options.includes('--transfer');
-const args = options.filter((option) => option !== '--transfer');
+const capture = options.includes('--capture');
+// 内存分段测试可复用单播放器候选，避免把工作台、采集和多线程装配混入模块预热成本。
+const memoryPlayer = kind === 'memory' && options.includes('--player');
+const args = options.filter(
+  (option) => option !== '--transfer' && option !== '--capture' && !(memoryPlayer && option === '--player'),
+);
 const development = kind === 'dev';
 const bridge = kind === 'bridge' || kind === 'bridge-ui';
-if (transfer && !bridge) throw new Error('--transfer 仅用于 test:bridge 或 test:bridge-ui');
-const candidate = kind === 'candidate' || bridge;
+if ((transfer || capture) && !bridge) throw new Error('--transfer、--capture 仅用于 test:bridge 或 test:bridge-ui');
+const candidate = kind === 'candidate' || bridge || memoryPlayer;
 const base = development ? '/' : process.env.ICP_BASE || '/icp-demo/';
 const host = '127.0.0.1';
 // Firefox 使用 Playwright 配套的 Gecko 构建，避免误把 Chromium 的 channel 参数传给 Firefox。
@@ -40,7 +45,7 @@ async function openServer() {
   }
   // 候选测试只使用重算摘要后通过的独立产物，其它套件仍直接读取锁定 Demo。
   const candidates = candidate
-    ? await (await import('./media-candidate.ts')).mediaCandidate(false, bridge, transfer)
+    ? await (await import('./media-candidate.ts')).mediaCandidate({ bridge, transfer, capture })
     : undefined;
   const server = createPreview(base, candidates);
   server.listen(Number(process.env.ICP_PORT || 0), host);
@@ -65,6 +70,7 @@ try {
     flow: '@media-flow',
     cycles: '@media-cycles',
     stability: '@media-stability',
+    memory: '@media-memory',
     compare: '@media-compare',
     calls: '@media-calls',
     ladder: '@media-ladder',
@@ -85,6 +91,9 @@ try {
         ICP_TEST_CANDIDATE: candidate ? '1' : '0',
         ICP_TEST_BRIDGE: bridge ? '1' : '0',
         ICP_TEST_TRANSFER: transfer ? '1' : '0',
+        ICP_TEST_CAPTURE: capture ? '1' : '0',
+        // 每个统计文件独立标明构建条件。普通、转移、采集与两者并用的结果不能互相覆盖。
+        ICP_TEST_VARIANT: 'bridge' + (transfer ? '-transfer' : '') + (capture ? '-capture' : ''),
       },
     },
   );

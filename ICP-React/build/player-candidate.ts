@@ -4,6 +4,7 @@
  * 适配只在实验构建及浏览器对照中启用。换版本时先核查实际入口和原方法，禁止放宽匹配继续套用。
  */
 import { build } from 'vite';
+import { withCaptureLifecycle } from './capture-lifecycle.ts';
 import { replaceOnce } from './replace-once.ts';
 import { project, sha256, within } from './runtime.ts';
 
@@ -15,6 +16,8 @@ export interface PlayerOptions {
   bounded: boolean;
   inlineFix: boolean;
   diagnostics?: boolean;
+  /** 仅供显式开启的组合候选使用，单项播放对照保持原采集路径。 */
+  capture?: boolean;
 }
 
 export { replaceOnce } from './replace-once.ts';
@@ -39,7 +42,12 @@ async function buildAudioAdapter() {
 }
 
 /** 根据隔离实验选项生成转换函数。原摘要在替换前核对，避免升级 vendor 后误改其它 minify 变量。 */
-export async function preparePlayerCandidate({ bounded, inlineFix, diagnostics = false }: PlayerOptions) {
+export async function preparePlayerCandidate({
+  bounded,
+  inlineFix,
+  diagnostics = false,
+  capture = false,
+}: PlayerOptions) {
   const adapter = bounded ? await buildAudioAdapter() : '';
   return (source: string) => {
     if (sha256(Buffer.from(source)) !== playerBaseline) throw new Error('播放器候选仅支持已核对的多窗口 .090 快照');
@@ -62,6 +70,6 @@ export async function preparePlayerCandidate({ bounded, inlineFix, diagnostics =
         adapter + '\nclass jA{constructor(B){' + call + '}init(B){',
       );
     }
-    return result;
+    return capture ? withCaptureLifecycle(result) : result;
   };
 }

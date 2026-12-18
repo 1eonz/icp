@@ -74,6 +74,24 @@
 
 模拟器另有 `--aligned` 参数，给普通、播放器、组合或转移预览的默认端口加 10。比如 `npm run preview:bridge -- --transfer --aligned` 使用 4186。它只在本地内存中替换已核对的 `mock-monitor.js` 送包时钟，标题标注合成源校时，不写候选清单和原压缩码流。实际收发不使用这个计时器。退回原版时退出相关通话和预览，打开 4173。
 
+#### 采集保护与设备切换
+
+`npm run build:bridge -- --capture` 以多窗口 .090 的播放器和页面经典脚本为装配点，保留原地址、Worker 和 WASM。加 `--transfer` 可同时启用解码输出转移。两组选项需分别构建、校验和回归，不能交叉使用回执。默认端口 4177 和 4178，合成时钟模式分别为 4187 和 4188。去掉 `--capture` 后原播放器的采集器、声卡查询和切换恢复锁定行为。旧站点和插件包没有替换。
+
+```powershell
+npm run build:bridge -- --capture
+npm run verify:bridge -- --capture
+npm run test:audio -- capture-race.spec.ts
+npm run test:bridge -- --capture capture-race.spec.ts
+npm run test:bridge -- --capture
+npm run test:bridge-ui -- --capture
+npm run preview:bridge -- --capture
+```
+
+[播放器装配](../ICP-React/build/capture-lifecycle.ts)管理设备权限、轨道监听、模块和广播文件的异步完成。正常采集使用原采样率、压缩器、按键音、编码和静默回退。[声卡装配](../ICP-React/build/device-switch.ts)仅在已核对的两个免插件方法内共享最近一次设备摘要。原本回执会删掉 `cid`，100 ms 后再写连接表会生成一个键为 `undefined` 的非连接条目。保留历史单条设备查询、`number` 缺省和全局 `devInfo`，分别判断连接、播放器、采集器是否仍属枚举前的通话。挂断或换权后跳过过期的本地切换，不延迟或追加原回调。
+
+测试中 `ICP_BROWSER=firefox` 使用 Firefox，其余按项目浏览器约定执行。合成麦克风测试只向内存中的编码入口写数据。外部授权对话框、USB 热拔插、蓝牙路由和真实回声消除需另测。
+
 ## 二、输出目录和不可变规则
 
 ```text
