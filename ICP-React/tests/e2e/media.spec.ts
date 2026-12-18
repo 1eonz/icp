@@ -51,9 +51,16 @@ const plans = [
   { chain: 'pkg', mode: 'webcodecs', count: 2 },
 ] as const;
 
+// 只有明确启动候选预览的测试进程才走变更后的模块，报告分开保存，不覆盖历史原组。
+const candidate = process.env.ICP_TEST_CANDIDATE === '1';
+const suite = candidate ? '@media-candidate 候选媒体链 ' : '@media 原媒体链 ';
 for (const { chain, mode, count } of plans) {
-  const label = (process.env.ICP_BROWSER === 'firefox' ? 'firefox-' : '') + [chain, mode, count].join('-');
-  test('@media 原媒体链 ' + label + ' 首帧、连续输出与停流', async ({ page, context, baseURL, browser }) => {
+  if (candidate && chain !== 'pkg') continue;
+  const label =
+    (candidate ? 'candidate-' : '') +
+    (process.env.ICP_BROWSER === 'firefox' ? 'firefox-' : '') +
+    [chain, mode, count].join('-');
+  test(suite + label + ' 首帧、连续输出与停流', async ({ page, context, baseURL, browser }) => {
     test.setTimeout(100000 + seconds * 1500);
     const issues: string[] = [];
     const origin = new URL(baseURL!).origin;
@@ -129,6 +136,7 @@ for (const { chain, mode, count } of plans) {
       frames,
       samples,
       issues,
+      candidate,
       baseline,
     };
     writeFileSync('dist/reports/media-' + label + '.json', JSON.stringify(summary, null, 2) + '\n');

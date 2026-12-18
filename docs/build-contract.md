@@ -49,6 +49,12 @@
 
 表中只列 125 以外的扩展。共同部分是 1～11、100～102、110～125 及加载和停止字符串。内嵌 UMP 外壳为 .090，SDK 和共享线程为 .070。126 由解码器构造诊断，页面没有对应分支。127 从 RTP 端口到解码器。128/129 为解码降级请求和诊断。130 的确认仅在两套 .090 页面与解码端配对，RTP 声明它并不表示参与传输。131 仅多窗口解码器保留接收能力。变化时应核实两端实际版本、消息构造方式及所有权，再明确更新清单。静态引用不能证明路径被实际执行。
 
+### 生成、验证与回退独立免插件候选
+
+常规 `npm run build` 和 `npm run verify:demo` 通过后，可执行 `npm run build:media`。由 [media-candidate.ts](../ICP-React/build/media-candidate.ts) 生成 `dist/experiments/media-<摘要>/media.json` 与同目录的 `sdk/multi/js/msp-plugin.js`，只面向已核对的多窗口 .090。内容未变时只复验，内容变化时新建目录。清单包含原件摘要、变更项、长度和输出摘要。独立 `npm run verify:media` 根据当前源码重算，不根据磁盘待测文件重新登记期望值。
+
+`npm run test:audio` 使用原版站点和受控测试响应分别比较单项改动。`npm run test:candidate` 使用独立构建的无诊断钩子版本。两者均可用 `$env:ICP_BROWSER='firefox'` 复测。套件串行，结束后 `Remove-Item Env:ICP_BROWSER`。`npm run preview:media` 在本机 4174 端口仅替换清单指定的模块响应，调试页位于 `/sdk/multi/mock-monitor.html`，选择打包链。未变资源来自已验证的常规站点，不单独复制整站。停止预览后改用 `npm run preview` 的 4173 端口即可回退。没有给旧上级增加查询参数、脚本或服务器头，也没有引入上传流程。
+
 ## 二、输出目录和不可变规则
 
 ```text
@@ -67,7 +73,7 @@ dist/
 │     ├─ css/                         对应 UMP 样式
 │     └─ js/                          ump-standalone 运行子集，原名原内容
 ├─ legacy/                            仅在独立清单和原包核验成功后暂存
-├─ experiments/                       预留，当前实验由测试进程注入，不创建发布文件
+├─ experiments/                       独立免插件候选与专用清单，禁止当作旧交付包
 └─ reports/                           文件差异、测试、版本与性能记录
 ```
 

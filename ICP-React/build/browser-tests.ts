@@ -32,7 +32,9 @@ async function openServer() {
     await vite.listen();
     return { server: vite.httpServer, close: () => vite.close() };
   }
-  const server = createPreview(base);
+  // 候选测试只使用重算摘要后通过的独立产物，其它套件仍直接读取锁定 Demo。
+  const candidates = kind === 'candidate' ? await (await import('./media-candidate.ts')).mediaCandidate() : undefined;
+  const server = createPreview(base, candidates);
   server.listen(Number(process.env.ICP_PORT || 0), host);
   await once(server, 'listening');
   return { server, close: () => server[Symbol.asyncDispose]() };
@@ -45,6 +47,9 @@ try {
   // 慢消费实验与重复开停需要单独控制时长，常规冒烟不替代它们。
   const suite: Record<string, string> = {
     media: '@media ',
+    // 原播放器与替换 PCM 输出的本地隔离对照，分别测突发、暂停、恢复和多路释放。
+    audio: '@media-audio',
+    candidate: '@media-candidate',
     flow: '@media-flow',
     cycles: '@media-cycles',
     stability: '@media-stability',
@@ -65,6 +70,7 @@ try {
         ICP_PORT: String(address.port),
         ICP_BASE: base,
         ICP_DEV: development ? '1' : '0',
+        ICP_TEST_CANDIDATE: kind === 'candidate' ? '1' : '0',
       },
     },
   );

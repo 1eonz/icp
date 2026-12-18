@@ -62,7 +62,7 @@ Windows 上运行 `npm run test:ladder`，按 720p 和 1080p 各跑一组，从 
 
 免插件 Worker 和页面把 C++ 音频回调的第三个整数命名为 `pts`。本地浏览器探针已对当前锁定 Worker/WASM 哈希组合实际解码合成 PCMU 包，Chromium 与 Firefox 都观察到该值等于输入 `cid`，而不是 RTP 时间戳。相邻播放器目录的 C++ 源码与打包文件构建映射仍有差异，所以该结论限定当前锁定哈希组合；版本切换后应重跑探针。没有经核实的音频时钟时，候选只按样本容量限流。队列容量、播放块和排程范围都由调用方明确提供，合成测试中的数字不作为业务默认。
 
-在 `ICP-React/` 根目录运行 `npm run check` 可执行假 Web Audio 节点测试，覆盖溢出时保留新样本、声道拆分、排程上限、异常失败统计和逐节点销毁。测试不连接真实 `AudioContext`、麦克风、MSP 或旧 Worker，不能测出扬声器时延或验证呼叫改善。若后续接入浏览器仿真，逐项记录 PCM 入队、排程时间、AudioContext 当前时间、`baseLatency`/`outputLatency` 和设备听感，并保留原播放器回退。
+在 `ICP-React/` 根目录运行 `npm run check` 可执行假 Web Audio 节点测试，覆盖溢出时保留新样本、声道拆分、排程上限、异常失败统计和逐节点销毁。测试不连接真实 `AudioContext`、麦克风、MSP 或旧 Worker，不能测出扬声器时延或验证呼叫改善。另运行 `npm run test:audio` 在真实浏览器对照 PCMU 与 PCMA 的两条播放路径。`src/sdk/audio/pcm-output.ts` 在原定时器绑定前接入独立候选，切换扬声器时创建新实例。`npm run build:media` 及 `npm run test:candidate` 验收不带诊断钩子的产物。原理和测量限制见[视频笔记](../../../../docs/video-monitor.md)。
 
 ## 跨线程计时和启动限流
 

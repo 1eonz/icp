@@ -8,7 +8,7 @@ import { extname } from 'node:path';
 import { mime, output, resolveStatic } from './runtime.ts';
 
 /** 命令行和浏览器测试共用同一静态服务。测试在自身进程中持有 server，结束时可以精确关闭。 */
-export function createPreview(base: string) {
+export function createPreview(base: string, candidates?: ReadonlyMap<string, Buffer>) {
   if (!/^\/(?:[\w-]+\/)*$/.test(base)) throw new Error('部署前缀应类似 /icp-demo/');
   return createServer((req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -16,7 +16,15 @@ export function createPreview(base: string) {
     try {
       const path = decodeURIComponent(new URL(req.url || '/', 'http://localhost').pathname);
       if (!path.startsWith(base) || !['GET', 'HEAD'].includes(req.method || '')) throw new Error();
-      const file = resolveStatic(output, path.slice(base.length) + (path.endsWith('/') ? 'index.html' : ''));
+      // 只有显式启动隔离预览才传入通过独立校验的候选。其余 GET、HEAD、子路径和 MIME 行为不变。
+      const relative = path.slice(base.length) + (path.endsWith('/') ? 'index.html' : '');
+      const candidate = candidates?.get(relative);
+      if (candidate) {
+        res.writeHead(200, { 'Content-Type': mime[extname(relative)]!, 'Content-Length': candidate.length });
+        res.end(req.method === 'HEAD' ? undefined : candidate);
+        return;
+      }
+      const file = resolveStatic(output, relative);
       const info = statSync(file);
       if (!info.isFile()) throw new Error();
       res.writeHead(200, {
@@ -36,7 +44,12 @@ export function createPreview(base: string) {
 
 // 作为模块被测试工具导入时不监听默认端口，避免和用户的调试页面相互干扰。
 if (import.meta.main) {
-  const port = Number(process.env.ICP_PORT || 4173);
+  const previewMedia = process.argv.includes('--media');
+  const port = Number(process.env.ICP_PORT || (previewMedia ? 4174 : 4173));
   const base = process.env.ICP_BASE || '/';
-  createPreview(base).listen(port, '127.0.0.1', () => console.log('ICP 联调台 http://127.0.0.1:' + port + base));
+  const candidates = previewMedia ? await (await import('./media-candidate.ts')).mediaCandidate() : undefined;
+  const name = previewMedia ? 'ICP 免插件隔离候选' : 'ICP 联调台';
+  createPreview(base, candidates).listen(port, '127.0.0.1', () =>
+    console.log(name + ' http://127.0.0.1:' + port + base),
+  );
 }

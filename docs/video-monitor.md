@@ -162,7 +162,7 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 旧播放器 `feed` 每次把旧 `samples` 和新块拼成一块新数组，`flush` 再切片剩余样本。默认 20 ms 定时器每次具备至少 40 ms 样本才播放，并沿 `startTime` 顺序安排 buffer source。若 JS 线程被占用，样本会晚到；现有静态代码也没有 PCM 总时长上限，过期语音可能排在队列中逐段播放。这是值得优先测量的候选解释，尚无现场语音采样和各段耗时，不能把它当成 1 至 2 秒延迟的已证实根因。
 
-[PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 是新的隔离候选，固定样本容量、溢出时丢弃最旧的完整采样帧，并报告排队毫秒、丢弃量和重锚次数。单测在合成 8 kHz、单声道、20 ms 样本输入中，模拟两秒未消费，只保留配置的 120 ms。配套 [MediaTimestampUnwrapper](../ICP-React/src/runtime/media/media-timestamp.ts) 要求调用方显式指定 tick 频率，支持 32 位有符号表示、回绕和迟到时间戳。其 8 kHz 与 90 kHz 仅用于验证算术。新增的 [PcmAudioScheduler](../ICP-React/src/runtime/media/pcm-audio-scheduler.ts) 用假 Web Audio 节点测试定长 PCM、排程提前量上限、BufferSource 结束后的断连及销毁时逐个停止节点。该调度器的样本容量和排程范围必须显式配置，仍未接旧播放器、服务器或实时呼叫。120 ms 等数字均是测试输入，不是业务默认值。
+[PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 是新的隔离候选，固定样本容量、溢出时丢弃最旧的完整采样帧，并报告排队毫秒、丢弃量和重锚次数。单测在合成 8 kHz、单声道、20 ms 样本输入中，模拟两秒未消费，只保留配置的 120 ms。配套 [MediaTimestampUnwrapper](../ICP-React/src/runtime/media/media-timestamp.ts) 要求调用方显式指定 tick 频率，支持 32 位有符号表示、回绕和迟到时间戳。其 8 kHz 与 90 kHz 仅用于验证算术。新增的 [PcmAudioScheduler](../ICP-React/src/runtime/media/pcm-audio-scheduler.ts) 用假 Web Audio 节点测试定长 PCM、排程提前量上限、BufferSource 结束后的断连及销毁时逐个停止节点。该调度器的样本容量和排程范围必须显式配置，仅在隔离候选中接入原播放器，未接服务器或实时呼叫。120 ms 等数字均是测试输入，不是业务默认值。
 
 真实 A/B 要同时记录到包、WASM 解码完成、跨 Worker 送达、PCM 入队、PCM 取出、AudioBufferSource 计划时刻、AudioContext 当前时钟和可用的 `baseLatency`/`outputLatency`。将 RTP 音频时钟与 90 kHz 视频时钟分别展开并映射到单调时钟，再比较合成测试与授权设备的端到端听感。只看 `AudioContext.currentTime` 不能等价于扬声器实际发声时间。
 
@@ -172,11 +172,25 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 静态源码显示该路径有多次整块复制，`PCMPlayer.feed` 还会把旧队列和新块拼成更大的数组。队列目前没有最大时长，计时器每 20 ms 检查一次，至少攒够 40 ms 才创建 `AudioBufferSourceNode`，播放时基还额外提前 50 ms。若主线程短暂停顿后缓慢消费，旧语音会顺着 `startTime` 继续排在后面。这个结构能解释为何队列积压值得优先测量，但不能证明现场 1 至 2 秒延迟的原因。
 
-下一版内部音频层适合分阶段演进。当前锁定组合已验证回调第三字段是 `cid`，下一步需查清如何从解码帧或 RTP 输入安全保留真实音频时钟，再按 `AudioContext.currentTime` 建立排程观测。候选 [PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 已固定容量、报告队列时长，并在确认时间戳可用时裁重叠或丢弃整块迟到数据。[PcmAudioScheduler](../ICP-React/src/runtime/media/pcm-audio-scheduler.ts) 将它接到独立 Web Audio 候选，限制 PCM 队列和 AudioContext 前方排程范围，追踪并释放 BufferSource，但当前只用假的 Web Audio 节点做了合成测试。后续需在浏览器仿真页比较有界队列与当前 40 ms 分段，再评估 `AudioWorklet` 消费和每页共享 `AudioContext`。共享时钟、按 `cid` 隔离增益与销毁必须一起设计，不能先将独立会话混在一起。
+下一版内部音频层适合分阶段演进。当前锁定组合已验证回调第三字段是 `cid`，下一步需查清如何从解码帧或 RTP 输入安全保留真实音频时钟，再按 `AudioContext.currentTime` 建立排程观测。候选 [PcmRingBuffer](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 已固定容量、报告队列时长，并在确认时间戳可用时裁重叠或丢弃整块迟到数据。[PcmAudioScheduler](../ICP-React/src/runtime/media/pcm-audio-scheduler.ts) 将它接到独立 Web Audio 候选，限制 PCM 队列和 AudioContext 前方排程范围，追踪并释放 BufferSource，已在真实浏览器内接入下文的独立候选。后续评估 `AudioWorklet` 消费和每页共享 `AudioContext`。共享时钟、按 `cid` 隔离增益与销毁必须一起设计，不能先将独立会话混在一起。
 
 视频和释放路径有三项独立取舍。第一，每路媒体当前由 RTP 与解码两个 Worker 承载。四路本地合成视频实测有 8 个专用 Worker。把它们改成共享线程可能降低固定开销，也会让 WASM 状态、错误隔离和单路重启互相影响，因此需先量化 Worker 与线性内存占用，再做按会话隔离的池化实验。第二，WebCodecs `VideoFrame` 已经通过转移句柄跨线程，页面需负责最终绘制或关闭。现有缩放和两帧发送窗口实验未证明可以安全成为默认设置，不能用未经验证的确认消息替换旧页面行为。第三，页面端释放函数给 Worker 发送 `CMD_STOP` 后在同一调用里立即 `terminate()`。Worker 中的停止分支包含关闭解码器、停止每路 WASM RTP 解析与清空队列的操作；需要用受控观察确认停止消息能否执行，再决定候选实现是否等待显式确认并设置超时兜底。Worker 被终止后其 Realm 会结束，但不能因此宣称显式清理代码已运行。
 
 以上都是内部实现候选。适配层继续保留原全局对象、方法签名、`cid` 类型、服务器与 MSP 数据、回调顺序、脚本相对路径以及多标签页语义。插件路径保持原实现。每阶段都要以锁定原件和离线业务回放为对照，再分别核对媒体透传、截图、录像、多消费者及异常重连。当前测试不含真实音频、摄像头、现场 MSP 或授权服务器。
+
+### 18. 为什么丢弃本地旧语音仍能保留完整回调
+
+输入为本地 G.711 PCMU 或 PCMA，每个实时传输协议（RTP）包带 160 个采样，8 kHz 下是 20 ms。解码后是 320 字节有符号 16 位单声道 PCM。纯音频由页面 WASM 解码，音视频经专用 Worker 解码，消息 114 携带从 WASM 堆复制出来的字节。原播放器先执行媒体回调再交给 `feed`，因此可以只在本地播放这一侧丢过时样本。不能在解码前无条件丢包，否则上级可见的字节与次数也会变化。
+
+[initPcmOutput](../ICP-React/src/sdk/audio/pcm-output.ts) 在原 20 ms 定时器绑定前接入。仍是 40 ms 一块，断档后提前 50 ms 起播。先用音频时钟扣除已经安排给浏览器的部分，剩余预算才给环形队列。例如 350 ms 预算、130 ms 已排程，只能再留下 220 ms，即 1,760 个采样。溢出时移动环形队列的读指针，下一次播放副本的开头用 2 ms 淡入。源数组和上传通知不变。代价是超出预算的旧语音不会全部听到，不能用于要求完整回放的录音链。设备暂停时不新增排程。自然结束断开节点，切换扬声器和挂断先销毁本路节点，再由原播放器清理定时器并关闭上下文。
+
+用 `npm run test:audio` 查看 `dist/reports/audio-playback-*.json` 的 `steadyDrops`、`burstMs`、`after200Ms`、`scheduledPeakMs`、`notifications` 与 `invalid`。前四项表示稳态舍弃的采样数、突发后总待播毫秒、约 200 ms 后剩余毫秒和浏览器前方排程峰值。后两项是播放器通知数和数据核对异常数。麦克风与真实信令未接入，输出增益为零。这里不含设备发声时间。
+
+### 19. 内联 WASM 如何进入调用栈
+
+原播放器将二进制模块作为 `data:application/wasm;base64,` 字符串嵌入 ESM。旧加载器只把另一种 MIME 前缀当作内联数据。浏览器收到带有整段 URL 的响应后，用流式 API 创建 WASM 实例。如果此后在 WASM 同步回调内读取 JavaScript 的 `Error.stack`，脚本地址可能连同整段内联数据出现在每份栈文本中。
+
+[preparePlayerCandidate](../ICP-React/build/player-candidate.ts) 只把内联数据交给已有的缓冲区实例化路径。外部文件仍可流式加载，解码二进制不变。用 `npm run test:audio` 查看 `wasm-url-*.json`，两个浏览器在同一 PCMU 回调位置读一次调用栈，原组超过 1,600 万字符，候选不足 1,000 字符。测试只记长度，不保存正文。字符串的字符数、浏览器实际分配字节、日志是否长期持有以及进程崩溃是不同问题。不要生成大量栈或无限循环日志来验证。
 
 ## 不改代码也能做的阅读练习
 
