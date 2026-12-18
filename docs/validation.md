@@ -317,6 +317,10 @@ Firefox 原版 1080p 四路停流后 3 秒，线程为 0，收到 1828 张 Video
 
 Chromium 159 与 Firefox 162 的 `npm run test:media` 各 5/5 项通过，包括四种原媒体链短测与锁定 WASM 音频回调探针。探针实际解码本地合成 PCMU，不创建 `AudioContext`，不连接 MSP 或真实设备；只确认当前锁定组合中回调第三字段等于 `cid`。更换 Worker 或 WASM 后应重新运行。
 
+### 2026-12-19 协议静态检查
+
+`npm run check` 通过，17 个文件、91 项单元与契约测试，运行材料 91 个。新增 `verify:protocol` 核对三套 SDK 的版本、15 份消息表及主要收发分支。[反例](../ICP-React/tests/unit/media-protocol.test.ts)在内存中试验混用入口、重复属性、同值字符串、误改编号、未知消息、删除分支和用注释冒充发送，均按预期拒绝。核对结果见[构建规范](build-contract.md)。未更改 vendor 或运行锁。
+
 ## 四、交接时的验证范围
 
 2026-12-19 再次同步后的还原索引有 15 个文件差异，未改变校验锁或发布产物。详情见[上游对照](upstream-sync.md)和[评估复核](refactor-review.md)。下表保留历次验证时的实际结果。

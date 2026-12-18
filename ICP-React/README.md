@@ -83,7 +83,8 @@ npm run preview
 | `npm run test:compare` | 双路 WebCodecs 正常与禁绘、单路 WASM 复制与转移独占 I420 缓冲区，分别交错运行三轮 |
 | `npm run test:cycles` | 默认 20 轮开停，`ICP_CONTROL` 可设为 `clear-log` 或 `revoke-url` 分别复测 |
 | `npm run test:stability` | 默认连续播放 180 秒并观察 30 秒，细节见[验证记录](../docs/validation.md) |
-| `npm run verify:original` | 有本地还原索引时，严格比对同级旧树。同步至 `e106fe6` 后已知 9 个上游差异，日常构建没有此依赖 |
+| `npm run verify:protocol` | 按三套 SDK 组合核对版本、15 份免插件消息表及关键收发分支，已包含在 `check`，详见[构建规范](../docs/build-contract.md) |
+| `npm run verify:original` | 有本地还原索引时，严格比对同级旧树。同步至 `687af2e` 后已知 15 个上游差异，日常构建没有此依赖 |
 | `npm run prepare:runtime` | 缺失旧运行文件时，从同级完整旧树按锁补充，不覆盖不同版本 |
 | `npm run import:mock -- --source="含 data 的目录"` | 重新转换本批样例并更新 mock 摘要。仅在换资料时显式执行，需复核脱敏结果 |
 

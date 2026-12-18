@@ -14,7 +14,7 @@ export default [
   },
   {
     // 维护依赖方向，避免会话管理、协议类型和原脚本意外带入框架。
-    files: ['src/{contracts,runtime,services,session,diagnostics}/**/*.ts'],
+    files: ['src/{contracts,runtime,services,session,diagnostics,sdk}/**/*.ts'],
     rules: {
       'no-restricted-imports': ['error', { patterns: ['react', 'react-dom*', 'antd*', '@/pages/*', '@/components/*'] }],
     },
