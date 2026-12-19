@@ -88,6 +88,88 @@ test('不裁低幅声、非周期噪声、直流、非标准块，重新启动�
   expect(overlap.shorten(input)).toBe(input);
 });
 
+test('全包极差 511 保留原件，达到 512 的方波仍可匹配并使用上一包额度', () => {
+  // 偏置与响度分开验证。32 点周期在 64 点窗口内正好两个周期，有效值恰为极差的一半。
+  for (const offset of [-32768, -256, 32255]) {
+    const overlap = new PeriodOverlap();
+    const square = (range: number) => Int16Array.from({ length: 160 }, (_, i) => offset + (i % 32 < 16 ? 0 : range));
+    const quiet = square(511);
+    expect(overlap.shorten(quiet)).toBe(quiet);
+    const boundary = square(512);
+    expect(overlap.shorten(boundary)).toEqual(boundary.slice(0, 128));
+    expect(boundary).toEqual(square(512));
+  }
+});
+
+/** 正常播放六包数字静音，设备时间轴最后一块结束于 170 ms。返回空队列，供后续断档对照使用。 */
+function afterPause(gapSeconds: number) {
+  const { player, context } = create();
+  const quiet = new Int16Array(160).fill(-8);
+  for (let i = 0; i < 3; i++) {
+    context.currentTime = i * 0.04;
+    player.push(quiet);
+    player.push(quiet);
+    expect(player.scheduleNext()).toMatchObject({ status: 'scheduled', frames: 320 });
+  }
+  context.currentTime = 0.17 + gapSeconds;
+  expect(player.stats.totalPendingMs).toBe(0);
+  return { player, context, quiet };
+}
+
+test('设备空播后集中补发静音保留起播块，抵扣最多六包，弱音与原输入仍完整', () => {
+  const { player, quiet } = afterPause(1.2);
+  for (let i = 0; i < 9; i++) player.push(quiet);
+  expect(player.stats).toMatchObject({
+    queuedFrames: 480,
+    skippedQuietFrames: 960,
+    gapQuietFrames: 960,
+    droppedFrames: 0,
+    shortenedFrames: 0,
+  });
+  const weak = quiet.slice();
+  weak[159] = 9;
+  player.push(weak);
+  expect(player.stats.queuedFrames).toBe(640);
+  expect(quiet[159]).toBe(-8);
+  expect(weak[159]).toBe(9);
+  player.destroy();
+  expect(() => player.push(quiet)).toThrow('销毁');
+});
+
+test('时钟断档不足、单包迟到或正常间隔恢复均不抵扣，新一代不继承上一次额度', () => {
+  for (const gap of [0.119, 1.2]) {
+    const { player, context, quiet } = afterPause(gap);
+    player.push(quiet);
+    expect(player.stats.queuedFrames).toBe(160);
+    for (let i = 0; i < 5; i++) {
+      if (gap >= 1) context.currentTime += 0.02;
+      player.push(quiet);
+    }
+    expect(player.stats).toMatchObject({ queuedFrames: 960, skippedQuietFrames: 0, gapQuietFrames: 0 });
+    player.destroy();
+  }
+  const { player } = create();
+  for (let i = 0; i < 8; i++) player.push(new Int16Array(160));
+  expect(player.stats).toMatchObject({ queuedFrames: 1280, gapQuietFrames: 0 });
+  player.destroy();
+});
+
+test('补包中间的弱音、暂停、时标或非标准块均打断连续静音检测', () => {
+  for (const variant of ['weak', 'suspend', 'clock', 'short']) {
+    const { player, context, quiet } = afterPause(0.2);
+    player.push(quiet);
+    player.push(quiet);
+    if (variant === 'suspend') context.state = 'suspended';
+    if (variant === 'weak') player.push(tone(9));
+    else if (variant === 'short') player.push(quiet.subarray(0, 80));
+    else player.push(quiet, variant === 'clock' ? 300000 : undefined);
+    context.state = 'running';
+    for (let i = 0; i < 5; i++) player.push(quiet);
+    expect(player.stats).toMatchObject({ skippedQuietFrames: 0, gapQuietFrames: 0, droppedFrames: 0 });
+    player.destroy();
+  }
+});
+
 test('常态、暂停和显式时钟均不缩短，超限硬保护与停止后的计数独立', () => {
   const { player, context } = create();
   const input = tone();

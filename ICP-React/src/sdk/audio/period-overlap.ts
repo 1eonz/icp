@@ -5,12 +5,30 @@
 const overlap = 64; // 8 ms，比较窗口完全位于同一包，不能跨代次或依赖后续包。
 const minPeriod = 20; // 400 Hz
 const maxPeriod = 96; // 约 83 Hz
+const minRms = 256; // 交流有效值门限，单位为有符号 16 位 PCM 采样值。
+
+/**
+ * 任一子窗口的方差不超过整包极差平方的四分之一。低于两倍门限时，所有候选必定都被原能量检查排除。
+ * 只跳过不可能命中的 77 组相关计算，不改变包内容或追赶额度。等号处的方波仍可能命中，必须保留。
+ */
+function belowEnergyFloor(samples: Int16Array) {
+  let low = samples[0]!;
+  let high = low;
+  for (let i = 1; i < samples.length; i++) {
+    const value = samples[i]!;
+    if (value < low) low = value;
+    if (value > high) high = value;
+    if (high - low >= 2 * minRms) return false;
+  }
+  return true;
+}
 
 /**
  * 计算居中窗口的归一化互相关。先去除直流分量，排除数字静音、弱音和电平明显不同的片段。
  * 先找可接受的局部峰值，优先较短周期，避免把多个波峰当成一个周期。返回 0 表示不处理。
  */
 function findPeriod(samples: Int16Array) {
+  if (belowEnergyFloor(samples)) return 0;
   let best = 0;
   let peak = 0.94;
   for (let lag = minPeriod; lag <= maxPeriod; lag++) {
@@ -32,7 +50,7 @@ function findPeriod(samples: Int16Array) {
     const powerA = aa - (a * a) / overlap;
     const powerB = bb - (b * b) / overlap;
     // 约 -42 dBFS 的交流有效值门限。噪声和非周期过渡段优先原样通过。
-    if (Math.min(powerA, powerB) < 256 ** 2 * overlap || Math.max(powerA, powerB) > 1.6 * Math.min(powerA, powerB))
+    if (Math.min(powerA, powerB) < minRms ** 2 * overlap || Math.max(powerA, powerB) > 1.6 * Math.min(powerA, powerB))
       continue;
     const score = (ab - (a * b) / overlap) / Math.sqrt(powerA * powerB);
     if (score > peak) {

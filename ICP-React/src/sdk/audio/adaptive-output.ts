@@ -15,11 +15,34 @@ export class PcmAudioScheduler extends SpeechScheduler {
   private shortenedFrames = 0;
   private disposed = false;
   private lastInputSeconds = 0;
+  private burstUntilSeconds = 0;
+  private remainingQuietPackets = 0;
+  private gapQuietFrames = 0;
 
   /** 不创建音频设备，使用与父类相同的 AudioContext 读取排程时间。 */
   constructor(options: PcmAudioSchedulerOptions) {
     super(options);
     this.device = options.context;
+  }
+
+  /**
+   * 连续数字静音已保留至少 120 ms 时，检查设备是否又空播至少 120 ms。只对队列已空后的同一批补包生效。
+   * 先收足 40 ms 作为正常起播块，之后必须在一个 20 ms 周期内连续收到更多静音才算突发。
+   * 最多抵扣六包，与实际断档时长有交集。极弱音、显式时标、设备暂停等由父类在进入此方法前排除。
+   */
+  protected override shouldSkipQuiet(pendingMs: number) {
+    const now = this.device.currentTime;
+    const end = this.nextStartTimeSeconds;
+    if (pendingMs === 0 && end > 0 && now - end >= 0.12) {
+      this.burstUntilSeconds = now + 0.02;
+      this.remainingQuietPackets = 6;
+    }
+    if (now < this.burstUntilSeconds && this.remainingQuietPackets && pendingMs === 40 && end < now) {
+      this.remainingQuietPackets--;
+      this.gapQuietFrames += 160;
+      return true;
+    }
+    return super.shouldSkipQuiet(pendingMs);
   }
 
   /** 350 ms 启动，回落到 180 ms 结束。使用两个水位防止刚过临界点时反复启动。 */
@@ -66,14 +89,15 @@ export class PcmAudioScheduler extends SpeechScheduler {
     }
   }
 
-  /** 周期重叠、静音省略、超限丢弃三项分别统计。仅诊断实例读取，无新增业务回调。 */
+  /** 断档抵扣是静音省略的子集。与周期重叠、超限丢弃分开核对，避免重复扣除。仅诊断实例读取。 */
   override get stats() {
-    return { ...super.stats, shortenedFrames: this.shortenedFrames };
+    return { ...super.stats, shortenedFrames: this.shortenedFrames, gapQuietFrames: this.gapQuietFrames };
   }
 
   /** 清理本路追赶状态，节点、环形队列及迟到调用仍由基类统一处理。 */
   override destroy() {
     this.disposed = true;
+    this.remainingQuietPackets = 0;
     this.overlap.reset();
     super.destroy();
   }

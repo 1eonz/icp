@@ -6,6 +6,8 @@ import { limitSoftwareCopies, refreshPendingFrame } from '../src/sdk/bridge/fram
 import { replaceOnce } from './replace-once.ts';
 import { finishPlayerStop, retireMediaLink } from '../src/sdk/bridge/retire-link.ts';
 import { queueYuvDraw } from '../src/sdk/bridge/yuv-draw.ts';
+import { queueVideoDraw } from '../src/sdk/bridge/video-draw.ts';
+import { closePendingFrame } from '../src/runtime/media/frame-owner.ts';
 
 /**
  * 112 和 115 共用 bitmap，但只有软件像素需要回 130。提取旧 112 里的定时器，保留原渲染和统计体。
@@ -86,12 +88,36 @@ export function withLinkRetirement(source: string) {
   );
 }
 
-/** 旧任务读的是连接的 bitmap，而非其原事件。沿用原丢帧统计，每次替换仍只丢一张。 */
+/**
+ * 115 保留原尺寸登记、同步消费者与耗时统计，连接参数在回调中遮蔽可被 onclose 置空的外层变量。
+ * 只替换已经装配 renderFrame 的分支。两个作用域各自复用同一个清理函数源码，不新增 window 方法。
+ */
 export function withLatestFrame(source: string) {
   const start = 'ICPSDK_Dispatch_NoPlugin.prototype.buildWebsocketCon = function (param, type, hanndleData) {';
   const close = 'resultVal.frameDecData.close();';
-  const script = replaceOnce(source, start, start + '\n' + refreshPendingFrame.toString() + '\n');
-  return replaceOnce(script, close, 'if (refreshPendingFrame(_mediaSDKServerWs, resultVal)) return;\n' + close);
+  const release = 'if (_mediaWs) closePendingFrame(_mediaWs);';
+  const branch = source.indexOf('case ACTION_MSG_TYPE.DATA_TYPE.DEMUX_DATA:');
+  const next = source.indexOf('case ACTION_MSG_TYPE.DATA_TYPE.AUDIO_DATA:', branch);
+  const timer = 'setTimeout(() => {';
+  const finish = '}, 0);';
+  const begin = source.indexOf(timer, branch);
+  const end = source.indexOf(finish, begin);
+  const body = source.slice(begin + timer.length, end);
+  if (
+    branch < 0 ||
+    begin < branch ||
+    end < begin ||
+    next < end ||
+    !body.includes('renderFrame(frame, drawing.videoPlayers)')
+  )
+    throw new Error('无法核对 115 定时绘制与归还入口');
+  const helpers = [refreshPendingFrame, queueVideoDraw, closePendingFrame].join('\n');
+  let script = replaceOnce(source, start, start + '\n' + helpers + '\n');
+  script = replaceOnce(script, release, 'if (_mediaWs) _mediaWs.cancelPendingVideo?.();\n' + release);
+  // 同路较新帧沿用原定时任务与丢帧统计，不给 115 增发任何确认消息。
+  script = replaceOnce(script, close, 'if (refreshPendingFrame(_mediaSDKServerWs, resultVal)) return;\n' + close);
+  const invoke = 'queueVideoDraw(_mediaSDKServerWs, (_mediaSDKServerWs) => {' + body + '}, closePendingFrame);';
+  return replaceOnce(script, source.slice(begin, end + finish.length), invoke);
 }
 
 /**

@@ -114,10 +114,17 @@ export async function compileMedia({
   ];
   const changes = ['pcm-output', 'wasm-inline-buffer'];
   if (surface) changes.push('video-surface');
-  if (speech) changes.push('speech-catchup', 'speech-tail');
+  if (speech) changes.push('speech-catchup', 'speech-tail', 'speech-quiet-bound', 'speech-gap-recovery');
   if (bridge) {
     files.push(...buildBridge(transfer, capture, flow));
-    if (flow) changes.push('software-copy-limit', 'latest-pending-frame', 'link-retirement', 'yuv-draw-release');
+    if (flow)
+      changes.push(
+        'software-copy-limit',
+        'latest-pending-frame',
+        'link-retirement',
+        'yuv-draw-release',
+        'video-draw-release',
+      );
     changes.push('opening-release', 'frame-owner', 'worker-stop', 'software-frame');
     // 单独内容地址。启用转移后仍只改变原四个候选文件，随时可回退到不带转移的同一组合。
     if (transfer) changes.push('decoder-transfer');

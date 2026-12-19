@@ -33,10 +33,15 @@ export class PcmAudioScheduler extends BoundedScheduler {
     this.clock = options.context;
   }
 
+  /** 仅在连续保留六个完整数字静音包后调用。基础保音对照保持原 160 ms 水位，子类可另核对设备断档。 */
+  protected shouldSkipQuiet(pendingMs: number) {
+    return pendingMs >= quietTargetMs;
+  }
+
   /** 暂停、带时标、块长不符和任何非静音都交给基类。只在实际播放且已有积压时省去多余的静音包。 */
   override push(samples: PcmSamples, timestampUs?: number) {
     if (!this.stopped && this.clock.state === 'running' && timestampUs === undefined && digitalSilence(samples)) {
-      if (this.quietFrames >= keepQuietFrames && super.stats.totalPendingMs >= quietTargetMs) {
+      if (this.quietFrames >= keepQuietFrames && this.shouldSkipQuiet(super.stats.totalPendingMs)) {
         this.skippedQuietFrames += packetFrames;
         return;
       }

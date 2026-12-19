@@ -68,7 +68,8 @@ export class PcmAudioScheduler {
   private readonly gainNode: GainNode;
   private readonly analyserNode?: AnalyserNode;
   private readonly activeSources = new Set<AudioBufferSourceNode>();
-  private nextStartTimeSeconds = 0;
+  // 子类只读最后一块实际排程的结束时刻，用设备时钟识别已经耗尽的播放间隔。仍由本类独占写入。
+  protected nextStartTimeSeconds = 0;
   private failedScheduleFrames = 0;
   private destroyed = false;
 
