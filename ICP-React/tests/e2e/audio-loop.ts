@@ -29,13 +29,14 @@ type Module = {
   loadWasm: () => Promise<unknown>;
 };
 type Marker = { clockMs: number; sample: number };
-type Options = { path: string; payload: Payload; fallback: boolean; pulses: number };
+// 只在受控 PCMA 回环里模拟一次静音间隔中的阻塞。原版与候选用同一波形，不能靠裁掉声音来缩短延迟。
+type Options = { path: string; payload: Payload; fallback: boolean; pulses: number; pause?: 'delivery' | 'main' };
 
 /**
  * 三处都用合成源的音频时钟（秒）换算毫秒。排程点另加播放端前方的设备时钟差和起音样本偏移。
  * 由音频信号上升沿顺序匹配，不能把迟到超过一轮的包按墙钟归给下一声。无真实传输和声卡输出测量。
  */
-export async function localAudioLoop({ path, payload, fallback, pulses }: Options) {
+export async function localAudioLoop({ path, payload, fallback, pulses, pause }: Options) {
   const module = (await import(path)) as Module;
   const host = window as Window & { MSP_GLOBAL_WASM_INSTANCE?: unknown };
   const previous = host.MSP_GLOBAL_WASM_INSTANCE;
@@ -60,6 +61,11 @@ export async function localAudioLoop({ path, payload, fallback, pulses }: Option
   const packets: { sent: number; received?: number }[] = [];
   let received = 0;
   let samples = 0;
+  let scheduledSamples = 0;
+  let peakAheadMs = 0;
+  let interrupted = false;
+  const delayed: Uint8Array[] = [];
+  const interruption = { mode: pause ?? 'none', held: 0, wallMs: 0, sourceMs: 0, before: 0, after: 0 };
   let invalid = 0;
   let previousSequence: number | undefined;
   let previousStamp: number | undefined;
@@ -191,18 +197,25 @@ export async function localAudioLoop({ path, payload, fallback, pulses }: Option
       node.start = (when = 0) => {
         const buffer = node.buffer!;
         const ahead = Math.max(0, when - output.currentTime);
+        scheduledSamples += buffer.length;
+        peakAheadMs = Math.max(peakAheadMs, (ahead + buffer.duration) * 1000);
         observeScheduled(buffer.getChannelData(0), (source.currentTime + ahead) * 1000, 1000 / buffer.sampleRate);
         start(when);
       };
       return node;
     };
-    channel.port2.onmessage = ({ data }) => {
+    // 端口交付暂停期间只暂存测试包，按原顺序回放，不改变或合并任意 RTP 字节。
+    const deliver = (data: Uint8Array) => {
       packets[received++]!.received = source.currentTime * 1000;
       try {
         player!.play(data);
       } catch {
         errors.push('本地 RTP 进入播放端失败');
       }
+    };
+    channel.port2.onmessage = ({ data }) => {
+      if (interrupted) delayed.push(data);
+      else deliver(data);
     };
     enableFallback = fallback;
     capture = new module.VideoCapture({
@@ -236,13 +249,38 @@ export async function localAudioLoop({ path, payload, fallback, pulses }: Option
     const startSec = source.currentTime + 0.5;
     const starts: number[] = [];
     for (let i = 0; i < pulses; i++) {
-      const tick = startSec + 0.6 * i;
+      // 第二个音调在 0.75 s 结束，第三个在 2.8 s 才开始。人为阻塞完全落在中间的静音段，
+      // 因而可核对每个实际起音。只有受到阻塞的测试使用这段额外静音。
+      const tick = startSec + 0.6 * i + (pause && i >= 2 ? 1.6 : 0);
       starts.push(tick * 1000);
       volume.gain.setValueAtTime(0.2, tick);
       volume.gain.setValueAtTime(0, tick + 0.15);
     }
+    if (pause) {
+      await until(() => source.currentTime >= startSec + 1, '等待两次基线起音');
+      const at = performance.now();
+      const from = source.currentTime;
+      interruption.before = received;
+      if (pause === 'delivery') {
+        interrupted = true;
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        interrupted = false;
+      } else {
+        // 仅阻塞 Playwright 隔离文档的主线程，合成源继续由浏览器音频线程推进。
+        // 固定单调钟上限，不使用可能随页面任务暂停的音频时钟控制忙循环。
+        while (performance.now() - at < 1200) {
+          // 模拟一个不可中断的长任务，不能 await，否则它会提前让出调度权。
+        }
+      }
+      interruption.wallMs = performance.now() - at;
+      interruption.sourceMs = (source.currentTime - from) * 1000;
+      interruption.held = delayed.length;
+      for (const packet of delayed) deliver(packet);
+      delayed.length = 0;
+      interruption.after = received;
+    }
     await until(
-      () => scheduled.length >= pulses && source.currentTime > startSec + 0.6 * (pulses - 1) + 0.25,
+      () => scheduled.length >= pulses && source.currentTime * 1000 > starts.at(-1)! + 250,
       '回环起音计数',
       pulses * 800 + 12000,
     );
@@ -251,7 +289,8 @@ export async function localAudioLoop({ path, payload, fallback, pulses }: Option
     await until(() => received === packets.length, '端口排空');
     const bytesPerPacket = [...lengths];
     const beforeStop = packets.length;
-    await new Promise((done) => setTimeout(done, 200));
+    // 额外等待原排程收尾，未送入节点的部分含最后不足一块的尾部。不能把此差额全部解释为丢失语音。
+    await new Promise((done) => setTimeout(done, pause ? 1600 : 200));
     player.stop();
     player = undefined;
     await Promise.all(closing);
@@ -280,6 +319,10 @@ export async function localAudioLoop({ path, payload, fallback, pulses }: Option
       bytesPerPacket,
       aligned,
       initialPackets,
+      interruption,
+      peakAheadMs,
+      scheduledSamples,
+      unscheduledSamples: samples - scheduledSamples,
       types: [...types],
       requests,
       invalid,
