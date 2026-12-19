@@ -2,7 +2,7 @@
  * 仅在本机独占的模块 Worker 中运行。对比同一份合成音视频经过原件和复编件得到的 RTP、PCM、I420。
  * 不保存原始媒体，不经服务器。每次编码返回以后才将包送回解码器，避免重入 C++ 的全局状态。
  */
-type ModuleApi = {
+export type ModuleApi = {
   HEAP8: Int8Array;
   _InitDecoder: (mode: number, video: number, audio: number, demux: number) => void;
   _InitEncoder: (send: number, width: number, height: number, fps: number) => number;
@@ -159,7 +159,7 @@ export async function roundTripCodec(load: () => Promise<ModuleApi>) {
 export type CodecResult = Awaited<ReturnType<typeof roundTripCodec>>;
 
 /** 在与生产一致的模块 Worker 环境里加载 JS 工厂。只带回数值和摘要，成功、失败和超时均释放脚本与线程。 */
-export async function runCodec({ path, source }: { path: string; source: string }) {
+export async function runCodec<T = CodecResult>({ path, source }: { path: string; source: string }) {
   const script = [
     'import load from ' + JSON.stringify(path) + ';',
     '(' + source + ')(load).then(data => self.postMessage({data}),',
@@ -171,7 +171,7 @@ export async function runCodec({ path, source }: { path: string; source: string 
   try {
     const instance = new Worker(url, { type: 'module' });
     worker = instance;
-    return await new Promise<CodecResult>((resolve, reject) => {
+    return await new Promise<T>((resolve, reject) => {
       deadline = window.setTimeout(() => reject(new Error('编解码对照超时')), 30000);
       instance.onmessage = ({ data }) => (data.error ? reject(new Error(data.error)) : resolve(data.data));
       instance.onerror = (event) => reject(new Error('编解码线程失败 ' + event.message.slice(0, 120)));

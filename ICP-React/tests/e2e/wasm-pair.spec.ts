@@ -5,9 +5,10 @@
 import { writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { sha256, targets } from '../../build/runtime';
-import { verifiedWorker, workerBuild, workerSignatures } from '../../build/wasm-pair';
+import { verifiedWorker, workerBuild, workerInitialMiB, workerSignatures } from '../../build/wasm-pair';
 import { mediaMessages } from '../../src/sdk/protocol/media-messages';
-import { roundTripCodec, runCodec } from './wasm-codec';
+import { measureRtpBudget, measureRtpReuse } from './rtp-reuse';
+import { roundTripCodec, runCodec, type CodecResult } from './wasm-codec';
 import { prepareStartup } from './audio-startup-fixture';
 import { exerciseStartup } from './audio-startup';
 
@@ -64,10 +65,10 @@ test('@media-wasm 原包与复编音视频逐包对照，增长后复用编码�
     });
   }
   await page.goto(baseURL!);
-  const locked = await page.evaluate(runCodec, { path: new URL('locked/' + path, baseURL!).href, source });
+  const locked = await page.evaluate(runCodec<CodecResult>, { path: new URL('locked/' + path, baseURL!).href, source });
   await expect.poll(() => page.workers().length).toBe(0);
   expect(observed).toEqual([...workerSignatures('original').keys()]);
-  const current = await page.evaluate(runCodec, { path: new URL(path, baseURL!).href, source });
+  const current = await page.evaluate(runCodec<CodecResult>, { path: new URL(path, baseURL!).href, source });
   await expect.poll(() => page.workers().length).toBe(0);
   writeFileSync(
     'dist/reports/wasm-pair-' + browserName + '-' + selected + '.json',
@@ -77,10 +78,10 @@ test('@media-wasm 原包与复编音视频逐包对照，增长后复用编码�
   expect(locked.audio).toBe(48);
   expect(locked.video).toBeGreaterThan(8);
   expect(locked.initial).toBe(512 * 1024 ** 2);
-  expect(current.initial).toBe((selected === '64' ? 64 : 512) * 1024 ** 2);
+  expect(current.initial).toBe(workerInitialMiB(selected) * 1024 ** 2);
   expect(current.invalid).toBe(0);
-  expect(current.growth.detached).toBe(selected === '64');
-  expect(current.growth.to > current.growth.from).toBe(selected === '64');
+  expect(current.growth.detached).toBe(workerInitialMiB(selected) === 64);
+  expect(current.growth.to > current.growth.from).toBe(workerInitialMiB(selected) === 64);
   expect(current.output).toEqual(locked.output);
   expect(current.times).toEqual(locked.times);
   expect(current.released).toBe(locked.released);
@@ -161,3 +162,62 @@ test('@media-wasm 原生 I420 拷贝保留裁剪后每个平面的字节与顺�
   );
   expect(observation.native).toBe('matched');
 });
+
+/** 同一工具链和初始内存，仅改变组帧代码。使用已核验的旧 64 组对照未完成帧的占用。 */
+if (label === 'rtp')
+  test('@media-wasm 同号反复停止时释放未完成帧，保留两种视频组帧结果', async ({
+    page,
+    baseURL,
+    browserName,
+    browser,
+  }) => {
+    test.setTimeout(90000);
+    const path = 'sdk/multi/js/worker/wasm/sdk.js';
+    const source = measureRtpReuse.toString();
+    type Reuse = Awaited<ReturnType<typeof measureRtpReuse>>;
+    for (const [name, body] of verifiedWorker('64')) {
+      await page.route(new URL('control/' + name, baseURL!).href, (route) =>
+        route.fulfill({ body, contentType: name.endsWith('.js') ? 'text/javascript' : 'application/wasm' }),
+      );
+    }
+    await page.goto(baseURL!);
+    const control = await page.evaluate(runCodec<Reuse>, { path: new URL('control/' + path, baseURL!).href, source });
+    await expect.poll(() => page.workers().length).toBe(0);
+    const current = await page.evaluate(runCodec<Reuse>, { path: new URL(path, baseURL!).href, source });
+    await expect.poll(() => page.workers().length).toBe(0);
+    writeFileSync(
+      'dist/reports/rtp-reuse-' + browserName + '.json',
+      JSON.stringify({ version: browser.version(), control, current }, null, 2) + '\n',
+    );
+    expect(control.initial).toBe(64 * 1024 ** 2);
+    expect(current.initial).toBe(control.initial);
+    expect(control.frames).toHaveLength(5);
+    expect(current.frames).toEqual(control.frames);
+    // 原来使用下一时间戳提交，因此 3000 组只输出前 2999 张。
+    expect(control.continuous.emitted).toBe(2999);
+    expect(current.continuous.emitted).toBe(control.continuous.emitted);
+    expect(current.continuous.bytes).toBe(control.continuous.bytes);
+    expect(current.sizes).toHaveLength(12);
+    expect(control.sizes.at(-1)).toBeGreaterThan(control.initial);
+    expect(current.sizes.every((size) => size === current.initial)).toBe(true);
+  });
+
+/** 只向含预算检查的 RTP 复编件投送合成大帧，原版及只改内存大小的对照均不执行。 */
+if (label === 'rtp')
+  test('@media-wasm 组帧输入和输出超预算后整组跳过，下一时标与同号重开仍能交付', async ({ page, baseURL }) => {
+    await page.goto(baseURL!);
+    const path = new URL('sdk/multi/js/worker/wasm/sdk.js', baseURL!).href;
+    const frames = await page.evaluate(runCodec<Awaited<ReturnType<typeof measureRtpBudget>>>, {
+      path,
+      source: measureRtpBudget.toString(),
+    });
+    await expect.poll(() => page.workers().length).toBe(0);
+    // 每轮只交付超限前的 IDR、恢复 IDR 和后续预测帧。超限组不应产生带 3600 时标的回调。
+    expect(frames).toEqual(
+      [19, 38].flatMap((last) => [
+        { type: 5, timestamp: 0, length: 6, last: 16 },
+        { type: 5, timestamp: 7200, length: 6, last },
+        { type: 1, timestamp: 10800, length: 6, last: 77 },
+      ]),
+    );
+  });

@@ -107,7 +107,32 @@ def arguments(initial_mib: int) -> list[str]:
     ]
 
 
-def build(root: Path, node: str) -> None:
+def adapt_rtp(source: Path) -> None:
+    """只在已核验的临时编译副本替换旧包队列，原音频、视频统计、编解码和导出入口均保留。"""
+    target = source / 'web_player_wasm.cpp'
+    data = target.read_bytes().replace(b'\r\n', b'\n')
+
+    def replace(start: bytes, end: bytes, replacement: bytes) -> None:
+        """起止定位均须唯一。保持原文件字节编码，避免把非 UTF-8 的历史注释重新编码。"""
+        nonlocal data
+        if data.count(start) != 1 or data.count(end) != 1:
+            raise ValueError(f'无法唯一定位原队列 {start!r}')
+        left = data.index(start)
+        right = data.index(end, left + len(start))
+        data = data[:left] + replacement + data[right:]
+
+    replace(b'map<int, deque<buffer_data *> *> rtpmap;', b'map<int, MYIOContext *>',
+            b'#include "rtp-frame.h"\n')
+    replace(b'delete rtpitem->second;', b'rtpmap.erase(rtpitem);', b'')
+    replace(b'void parse_rtp_packet(', b'vector<vector<uint8_t>> extractNALUs(', b'')
+    replace(b'int last_ts;', b'void PushVideoRTPPacket(', b'')
+    replace(b'buffer_data *p_buf = new buffer_data();', b'\n\t}\n}\n\nextern "C"\n{\n\tint GetFirstRTPPacket',
+            b'rtpmap[cid].push(data, length, rtp_header->payload, rtp_timestamp);')
+    target.write_bytes(data)
+    shutil.copyfile(PROJECT / 'src/sdk/wasm/rtp-frame.h', source / 'rtp-frame.h')
+
+
+def build(root: Path, node: str, rtp: bool) -> None:
     """从相同路径依次编译，只有完整成对的结果才能进入隔离缓存。失败时不碰先前已核验的输出。"""
     source = root / 'source'
     source.mkdir()
@@ -116,6 +141,8 @@ def build(root: Path, node: str) -> None:
         shutil.copyfile(SOURCE / name, target)
         if digest(target) != expected:
             raise ValueError(f'编译输入已变化，需先复核 {name}')
+    if rtp:
+        adapt_rtp(source)
     unpack(BUNDLE, BUNDLE_HASH, root)
     unpack(SOURCE / 'lib.zip', LIB_HASH, root / 'libraries')
     env = configure(root, node)
@@ -123,20 +150,21 @@ def build(root: Path, node: str) -> None:
     subprocess.run(compiler + ['--version'], cwd=root, env=env, check=True)
     output = root / 'pair'
     output.mkdir()
-    for size in [512, 64]:
+    for size in ([64] if rtp else [512, 64]):
         print(f'开始离线复编 {size} MiB 组', flush=True)
         subprocess.run(compiler + arguments(size), cwd=source, env=env, check=True)
-        group = output / str(size)
+        group = output / ('rtp' if rtp else str(size))
         group.mkdir()
         for name in ['sdk.js', 'sdk.wasm']:
             # 同一工作目录复用相对文件名，上一组移入对应目录，不允许编译失败时复用旧文件。
             (source / name).rename(group / name)
             print(f'{size} MiB {name} {digest(group / name)}', flush=True)
-    subprocess.run([node, str(PROJECT / 'build/wasm-pair.ts'), '--staging', str(output)], cwd=PROJECT, check=True)
-    destination = CACHE / 'wasm-pair'
+    check = [node, str(PROJECT / 'build/wasm-pair.ts')] + (['--rtp'] if rtp else [])
+    subprocess.run(check + ['--staging', str(output)], cwd=PROJECT, check=True)
+    destination = CACHE / ('wasm-rtp-23bf8c10' if rtp else 'wasm-pair')
     if destination.exists():
         # 复编也要核验旧输出，不能静默覆盖供另一项实验读取的同名文件。
-        subprocess.run([node, str(PROJECT / 'build/wasm-pair.ts')], cwd=PROJECT, check=True)
+        subprocess.run(check, cwd=PROJECT, check=True)
     else:
         output.rename(destination)
 
@@ -156,7 +184,9 @@ def main() -> None:
         root = Path(folder).resolve()
         if root.parent != CACHE or not root.name.startswith('wasm-build-'):
             raise ValueError('编译临时目录不在本项目缓存内')
-        build(root, node)
+        if sys.argv[1:] not in ([], ['--rtp']):
+            raise ValueError('复编仅接受独立的 --rtp 选项')
+        build(root, node, bool(sys.argv[1:]))
 
 
 if __name__ == '__main__':

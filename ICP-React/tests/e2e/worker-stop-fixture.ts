@@ -4,7 +4,7 @@
  */
 import type { Page } from '@playwright/test';
 import { withPageShutdown, withWorkerShutdown } from '../../build/bridge-source';
-import { fixtureScript, substitute, withFrameOwner, withOpeningChecks } from './media-fixture';
+import { fixtureScript, withSdkStop, substitute, withFrameOwner, withOpeningChecks } from './media-fixture';
 import { withSoftwareFrames } from '../../build/software-frame';
 import { withContinuity } from './continuity-probe';
 import { traceCodec, traceWorker } from './decode-probe';
@@ -105,16 +105,7 @@ export async function prepareStopProbe(
     await page.addInitScript(installStopProbe);
   }
   await fixtureScript(page, baseURL, 'js/mock-monitor.js', (source) => {
-    const shell = substitute(
-      source,
-      'if (st.shell) st.shell.terminate();',
-      'if (!st.ws && st.shell) st.shell.terminate();',
-    );
-    const cleanup = substitute(
-      shell,
-      'if (st.decode) st.decode.terminate();',
-      'if (!st.ws && st.decode) st.decode.terminate();',
-    );
+    const cleanup = withSdkStop(source);
     // 同一个脚本只安装一次响应处理，避免第二次路由把停止清理或送流统计覆盖掉。
     return clock === 'off' ? cleanup : withContinuity(cleanup, clock === 'aligned');
   });

@@ -1,10 +1,12 @@
 /**
  * 独立分档压测。依次复用同一页的合成源，各档都重新建链并等待停流，禁止跳过低档。
- * 只在当前 Playwright 响应中配置 720p 测试源。SDK、播放器、Worker 和 WASM 来自同一锁。
+ * 普通实验用原锁，完整组合使用已校验的四文件或六文件清单，只有模拟器改动喂流、尺寸和兜底清理。
  */
 import type { Page } from '@playwright/test';
+import { totalmem } from 'node:os';
 import { writeFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
+import { workerBuild, workerInitialMiB } from '../../build/wasm-pair';
 import { installFrameProbe, type ProbeWindow } from './frame-probe';
 import { beginDecodeSample, traceCodec, traceWorker, withFrameWindow, withShortQueue } from './decode-probe';
 import { summarizeDelivery, withDeliveryTiming } from './delivery-timing';
@@ -16,6 +18,7 @@ import {
   withImmediateDraw,
   withLightDemux,
   withVideoOnly,
+  withSdkStop,
 } from './media-fixture';
 import { watchMemory, memoryBlock } from './ladder-memory';
 import { sampleProcesses } from './process-memory';
@@ -28,7 +31,12 @@ if (!['original', 'guard', 'light', 'video-only'].includes(process.env.ICP_LADDE
   throw new Error('分档路径可选 original、guard、light、video-only');
 if (!['original', 'aligned'].includes(process.env.ICP_LADDER_CLOCK || 'original'))
   throw new Error('喂流时钟可选 original、aligned');
-const aligned = process.env.ICP_LADDER_CLOCK === 'aligned';
+// 组合测试的清单由启动器按源码重算。旧 ladder 仍保留全部对照选项，不能再在已校验的组合上叠加脚本替换。
+const bridge = process.env.ICP_TEST_BRIDGE === '1';
+const files = JSON.parse(process.env.ICP_TEST_FILES || '{}') as Record<string, string>;
+const build = workerBuild((bridge && process.env.ICP_TEST_WASM) || 'original');
+const initialMiB = workerInitialMiB(build);
+const aligned = bridge || process.env.ICP_LADDER_CLOCK === 'aligned';
 // 逐段计数与延长停流观察分别开启，报告后缀区分，原基线继续使用同样的脚本和三秒观察。
 if (!['0', '1'].includes(process.env.ICP_LADDER_TRACE || '0')) throw new Error('解码分段观察可选 0、1');
 const trace = process.env.ICP_LADDER_TRACE === '1';
@@ -60,7 +68,7 @@ const guard = light || process.env.ICP_LADDER_DEMUX === 'guard';
 const immediate = process.env.ICP_LADDER_DRAW === 'immediate';
 if (!['timer', 'immediate'].includes(process.env.ICP_LADDER_DRAW || 'timer') || (immediate && !guard))
   throw new Error('绘制可选 timer、immediate，同步绘制需要 guard、light 或 video-only 路径');
-const maximum = Number(process.env.ICP_LADDER_MAX || 9);
+const maximum = Number(process.env.ICP_LADDER_MAX || (bridge ? 16 : 9));
 // 每次实验可分配独立编号，交错运行时保留旧报告。只允许固定枚举和短数字，禁止把路径拼入报告名。
 const scale = process.env.ICP_LADDER_SCALE || 'off';
 const run = process.env.ICP_LADDER_RUN || '';
@@ -75,6 +83,32 @@ if (!Number.isInteger(lastSeconds) || lastSeconds < seconds || lastSeconds > 300
 if (timeline && lastSeconds > 60) throw new Error('逐帧计时适用于 60 秒以内的稳态观察，请关闭该选项后进行长测');
 if (!levels.includes(maximum) || !Number.isInteger(seconds) || seconds < 5 || seconds > 300)
   throw new Error('分档上限可选 1/2/4/9/16/24/36，采样时长为 5 至 300 秒');
+
+// 同一页面依次完成低档保护检查后重复最高档，核对同号重开、停流回落和长尾占用。
+const repeats = Number(process.env.ICP_LADDER_ROUNDS || 1);
+if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10 || (repeats !== 1 && !bridge))
+  throw new Error('仅组合分档可重复最高档，轮数为 1 至 10');
+if (bridge && (guard || trace || scale !== 'off' || process.env.ICP_LADDER_CLOCK === 'original' || maximum > 16))
+  throw new Error('完整组合仅支持校时、原始解码和绘制，最高 16 路');
+if (bridge && Object.keys(files).length !== (build === 'original' ? 4 : 6))
+  throw new Error('组合分档缺少已校验文件清单');
+
+/** 在采样结束后读取每路可见区域与彩条。用页面宿主定位，避免截取原模拟页隐藏的空白 canvas。 */
+function wallTargets() {
+  return Array.from(document.querySelectorAll<HTMLCanvasElement>('[id^="pkg-box-"] canvas'))
+    .filter((canvas) => canvas.getBoundingClientRect().width > 0)
+    .map((canvas) => {
+      const { x, y, width, height, right, bottom } = canvas.getBoundingClientRect();
+      const visible = x >= 0 && y >= 0 && right <= innerWidth && bottom <= innerHeight && height > 0;
+      const row = canvas.getContext('2d')!.getImageData(0, Math.floor(canvas.height / 2), canvas.width, 1).data;
+      let colorful = 0;
+      for (let i = 0; i < row.length; i += 4) {
+        const rgb = [row[i]!, row[i + 1]!, row[i + 2]!];
+        if (Math.max(...rgb) - Math.min(...rgb) > 60) colorful++;
+      }
+      return { x, y, width, height, visible, ratio: colorful / canvas.width };
+    });
+}
 
 type Host = ProbeWindow & MediaWindow & ScaleWindow;
 
@@ -91,6 +125,7 @@ function samplePage() {
       pacing: host.icpPacing,
       costs: host.__tdiag,
     },
+    costs: host.__tdiag,
     resources: host.callStats,
     probe: host.icpMediaProbe,
     failed: document.getElementById('log')?.textContent?.includes('启动失败'),
@@ -125,6 +160,10 @@ export function ladderRates(start: Sample, from: Sample, to: Sample) {
 
 /** 保留 4 Mbps、25 fps、每个 GOP 50 帧和原包建链顺序。时基对照需显式开启，和分辨率共用一次响应。 */
 async function prepare(page: Page, baseURL: string, height: number) {
+  if (bridge) {
+    await page.addInitScript(trackMediaResources);
+    await page.setViewportSize({ width: 1600, height: 1080 });
+  }
   if (scale !== 'off') {
     await fixtureScript(page, baseURL, 'js/msp-plugin.js', (source) => withScaleProbe(source, scale === 'direct'));
     await page.addInitScript(trackMediaResources);
@@ -149,11 +188,12 @@ async function prepare(page: Page, baseURL: string, height: number) {
     timingLimit,
     delayMs: 0,
     perStream: true,
+    wallTarget: bridge,
     revokeOnStop: true,
   });
   if (height === 720 || aligned) {
     await fixtureScript(page, baseURL, 'js/mock-monitor.js', (original) => {
-      const timed = aligned ? withFeedClock(original) : original;
+      const timed = aligned ? withFeedClock(bridge ? withSdkStop(original) : original) : original;
       const source = scale === 'off' ? timed : withPacingProbe(timed);
       if (height !== 720) return source;
       const sized = substitute(source, 'var SRC_W = 1920, SRC_H = 1080;', 'var SRC_W = 1280, SRC_H = 720;');
@@ -161,6 +201,12 @@ async function prepare(page: Page, baseURL: string, height: number) {
     });
   }
   await page.goto('sdk/multi/mock-monitor.html');
+  // 卡片始终为四列，最后一行 16 路也必须完全位于视口内。上方原有控制区保留用于启动和停止。
+  if (bridge)
+    await page.addStyleTag({
+      content:
+        '#grid{position:fixed;left:0;bottom:0;width:100%;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;margin:0;pointer-events:none} .card .metrics{display:none}',
+    });
   await page.locator('#selMode').selectOption('webcodecs');
   await page.locator('#selPkg').selectOption('pkg');
   await page.locator('#selBitrate').selectOption('4000000');
@@ -172,6 +218,7 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
   const engine = browser.browserType().name();
   const variant = videoOnly ? '-video-only' : light ? '-light' : guard ? '-guard' : '';
   const suffix =
+    (bridge ? '-' + process.env.ICP_TEST_VARIANT + '-x' + repeats : '') +
     variant +
     (aligned ? '-aligned' : '') +
     (immediate ? '-immediate' : '') +
@@ -182,10 +229,16 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
     (run ? '-run' + run : '') +
     (lastSeconds !== seconds ? '-last' + lastSeconds : '') +
     (coolSeconds > 3 ? '-cool' + coolSeconds : '');
-  const file = 'dist/reports/ladder-' + engine + '-' + height + suffix + '.json';
+  // 现场整组测试每次分配新目录。仅接受启动器生成的短名称，不能把环境变量作为任意文件路径。
+  const batch = process.env.ICP_WALL_BATCH;
+  if (batch && (!bridge || !/^wall16-[a-zA-Z0-9]{6}$/.test(batch))) throw new Error('十六路报告目录不符');
+  const folder = batch ? 'dist/reports/' + batch : 'dist/reports';
+  const file = folder + '/ladder-' + engine + '-' + height + suffix + '.json';
   const processSession = engine === 'chromium' ? await browser.newBrowserCDPSession() : null;
   const processes = () => (processSession ? sampleProcesses(processSession) : null);
   const monitor = watchMemory();
+  // 用同一批逐路数据生成紧凑统计。记录最低一路和长停顿，避免平均值掩盖个别黑屏。
+  const summary: object[] = [];
   const rows: object[] = [];
   const save = () =>
     writeFileSync(
@@ -193,6 +246,11 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
       JSON.stringify(
         {
           ...metadata,
+          // 实测设备按操作系统可见总量登记，不以现场标称 32 GB 反推测试机的可用内存或吞吐。
+          physicalMiB: Math.round(totalmem() / 1024 ** 2),
+          workerInitialMiB: videoOnly ? null : initialMiB,
+          overrides: files,
+          repeats,
           source: 'H.264 ' + height + 'p25 4 Mbps 合成下行，无音频',
           light,
           guard,
@@ -213,6 +271,7 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
           maximum,
           seconds,
           lastSeconds,
+          summary,
           rows,
         },
         null,
@@ -222,10 +281,10 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
   try {
     await monitor.ready();
     await prepare(page, baseURL, height);
-    for (const count of levels) {
-      if (count > maximum) break;
+    const steps = [...levels.filter((count) => count < maximum), ...Array<number>(repeats).fill(maximum)];
+    for (const count of steps) {
       const before = monitor.read();
-      const reason = memoryBlock(before, count, videoOnly);
+      const reason = memoryBlock(before, count, videoOnly, initialMiB);
       const row = {
         count,
         before,
@@ -241,7 +300,8 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
       if (reason) {
         console.log(height, count, reason, before);
         if (!before.commitMiB || before.commitMiB < 0) throw new Error(reason);
-        break;
+        // 资源不足时留存前档实测，并将完整组合标记为未测到目标，避免只看 Playwright 绿灯。
+        return count + ' 路未启动，' + reason;
       }
       // 定时检查与页面执行互相独立。即使页面 evaluate、启动或停止一直挂起也停止本档。
       let heartbeat = performance.now();
@@ -273,6 +333,7 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
           acknowledged: probe.frameAck,
           closedAfterStop: probe.closeAfterStop,
           drawn: probe.frameDrawn,
+          costs: result.costs,
           resources: result.resources,
           urls: probe.objectUrls,
           revoked: probe.revokedUrls,
@@ -331,6 +392,17 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
             throw new Error('实际解码尺寸不符');
         }
         row.rates = ladderRates(start, from, to);
+        if (bridge) {
+          const targets = await page.evaluate(wallTargets);
+          Object.assign(row, { targets });
+          const distinct = new Set(targets.map(({ x, y }) => [x, y].join(',')));
+          if (
+            targets.length !== count ||
+            distinct.size !== count ||
+            targets.some((target) => !target.visible || !(target.ratio >= 0.2))
+          )
+            throw new Error('缺少可见画布或实际彩条');
+        }
         if (scale !== 'off') {
           Object.assign(row, { scaling: summarizeScaling(from.scale, to.scale, scale === 'direct') });
         }
@@ -382,12 +454,23 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
         await wait(500);
         const stopped = await read('stopped');
         await wait(2500);
+        let lastIdle = stopped;
         /** 先核对原三秒门限，延长观察不能把较早的残留覆盖成成功。 */
         async function checkIdle(phase: string) {
           const idle = await read(phase);
           const probe = idle.probe;
-          if (scale !== 'off') {
+          if (scale !== 'off' || bridge) {
             const resources = idle.resources;
+            if (
+              bridge &&
+              (resources.invalidStops ||
+                resources.workersCreated - start.resources.workersCreated !== count * 2 ||
+                resources.initializedDecoders - start.resources.initializedDecoders !== count ||
+                resources.stopsSent !== resources.workersCreated ||
+                resources.stopPorts !== resources.stopsSent ||
+                resources.stopAcknowledged !== resources.stopPorts)
+            )
+              throw new Error('实际建链、101 停止和私有端口确认不匹配');
             if (
               resources.requestedDevices ||
               resources.intervals !== start.resources.intervals ||
@@ -410,6 +493,24 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
             probe.frameDrawn !== stopped.probe.frameDrawn
           )
             throw new Error('停流仍有线程、在途帧、壳 URL 或继续绘制');
+          if (bridge) {
+            // 总数相等可能掩盖某一路漏绘。逐路按本代解码线程计数，保留首帧、归还、跳过和停止后的快照。
+            const closed = probe.streams.slice(offset);
+            if (
+              closed.length !== count ||
+              closed.some((lane) => lane.closed !== lane.received || lane.drawn > lane.closed)
+            )
+              throw new Error('某路的收帧与关闭计数不一致');
+            Object.assign(row, {
+              returned: closed.map(({ received, drawn, closed }) => ({
+                received,
+                drawn,
+                closed,
+                skipped: closed - drawn,
+              })),
+            });
+          }
+          lastIdle = idle;
           return idle.now;
         }
         const idleMs = await checkIdle('idle');
@@ -434,6 +535,27 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
             save();
           }
         }
+        if (bridge) {
+          const first = row.rates.streams.map((lane) => lane.firstMs);
+          const done = lastIdle.probe.streams.slice(offset);
+          const stats = lastIdle.resources;
+          summary.push({
+            count,
+            // 本档各窗口从开始到首绘的跨度包含逐路建链和首档制备合成源。
+            allVisibleMs: Math.max(...first),
+            elapsedMs: row.rates.elapsedMs,
+            inputFps: row.rates.inputFps,
+            slowestFps: row.rates.slowest,
+            maxGapMs: Math.max(...row.rates.streams.map((lane) => lane.longestGapMs)),
+            stalls: row.rates.streams.reduce((sum, lane) => sum + lane.stalls, 0),
+            skipped: done.reduce((sum, lane) => sum + lane.closed - lane.drawn, 0),
+            unclosed: done.reduce((sum, lane) => sum + lane.received - lane.closed, 0),
+            stopAcknowledged: stats.stopAcknowledged - start.resources.stopAcknowledged,
+            remaining: page.workers().length,
+            minFreeMiB: row.minFreeMiB,
+            minCommitMiB: row.minCommitMiB,
+          });
+        }
         row.status = 'complete';
         console.log(height, count, row.rates.inputFps, row.rates.slowest, row.minFreeMiB, row.minCommitMiB, row.reason);
       }
@@ -450,7 +572,7 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
         clearInterval(alarm);
         save();
       }
-      if (row.reason) break;
+      if (row.reason) return count + ' 路触发保护，' + row.reason;
     }
   } finally {
     monitor.dispose();

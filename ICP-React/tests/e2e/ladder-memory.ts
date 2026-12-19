@@ -62,12 +62,13 @@ export function memoryBlock(
   memory: { availableMiB: number; commitMiB: number | null },
   starting = 0,
   videoOnly = false,
+  initialMiB: 64 | 512 = 512,
 ) {
   if (memory.commitMiB === null || memory.commitMiB < 0) return '提交余量不可读取';
   const physical = 1792 + (starting ? 512 + 192 * starting : 0);
-  // .090 单线程实例的初始线性内存为 512 MiB。仅移除工厂且禁止回退的纯视频实验扣除这部分，
-  // 每路仍保留 320 MiB 给解码器、画布和线程。系统运行底线与可用物理内存要求保持一致。
-  const perStreamMiB = videoOnly ? 320 : 832;
+  // 仅已校验的复编组合可按实际初始页数计费。保留每路 320 MiB 的额外预算及整机运行底线，
+  // 因为堆可继续增长，浏览器解码队列、画布和线程也会占用线性内存之外的空间。
+  const perStreamMiB = 320 + (videoOnly ? 0 : initialMiB);
   const committed = 3072 + (starting ? 1024 + perStreamMiB * starting : 0);
   if (memory.availableMiB < physical) return '可用物理内存低于 ' + physical + ' MiB';
   if (memory.commitMiB < committed) return '提交余量低于 ' + committed + ' MiB';

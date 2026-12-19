@@ -6,7 +6,11 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { project, sha256, targets, verifyResource, within } from './runtime.ts';
 
-export type WorkerBuild = 'original' | '512' | '64';
+export type WorkerBuild = 'original' | '512' | '64' | 'rtp';
+/** RTP 组与 64 使用相同内存档位，但 C++ 组帧实现不同，禁止混入仅修改初始页数的对照。 */
+export function workerInitialMiB(build: WorkerBuild) {
+  return build === '64' || build === 'rtp' ? 64 : 512;
+}
 const compiled = ['512', '64'] as const;
 const cache = within(project, '.cache');
 const pair = within(cache, 'wasm-pair');
@@ -14,10 +18,13 @@ const relative = 'sdk/multi/js/worker/wasm/';
 const scripts = ['sdk.js', 'sdk.wasm'] as const;
 const glue = '5bd11cf741d868bce42cd5d0fbfa6fa02a23317e741fac0ec15e8a4e7cec9453';
 const binaries = {
+  rtp: '23bf8c106c54eb146fc81df27092ae200b26419d6add9c1833b8e851cf0b2119',
   original: 'fbbbb9ed0e3b33058cec7ecb376dcab6b50fe3dbdf6f9ee20bb2020497630ae7',
   '512': '3671bfcb7fd9c6129aadf1afe8373c76ce8ab659b6f66aed6b93325d17fd9562',
   '64': '340aeac7acc8810c3898ad1ef6a3dbc7b2acde40f78fab6e9a1d654c7d85562f',
 };
+// 新模块与对照导入导出表一致，但 FFmpeg 表的静态地址改变，必须同时使用本次链接产生的胶水。
+const rtpGlue = 'a5bd56bd3aa5d35d3753700086efb54239bf087fa54df6fc7f56382c634ce466';
 const originalGlue = '3fba2762aad8018f46152800578faf8fb84d49adbb45b5c324b7bcbb9097cf1e';
 // 构建源按 build.sh 原名导出，WASM 导出表中的名字不带 JS 包装器使用的前导下划线。
 const functions = [
@@ -38,8 +45,8 @@ const functions = [
 
 /** 只允许核对过的条件。避免拼写错误时静默使用原版，导致内存实验分组失真。 */
 export function workerBuild(value: string | undefined): WorkerBuild {
-  if (value === 'original' || value === '512' || value === '64') return value;
-  throw new Error('复编对照组须明确选择 original、512 或 64');
+  if (value === 'original' || value === '512' || value === '64' || value === 'rtp') return value;
+  throw new Error('复编对照组须明确选择 original、512、64 或 rtp');
 }
 
 /**
@@ -110,7 +117,7 @@ export function compareWorkerMemory(large: Buffer, small: Buffer) {
 /** 从已核对的摘要推导响应清单。保留原始文件组合，复编不影响 UMP、页面内联 WASM 和多线程目录。 */
 export function workerSignatures(build: WorkerBuild) {
   return new Map([
-    [relative + 'sdk.js', build === 'original' ? originalGlue : glue],
+    [relative + 'sdk.js', build === 'original' ? originalGlue : build === 'rtp' ? rtpGlue : glue],
     [relative + 'sdk.wasm', binaries[build]],
   ]);
 }
@@ -138,7 +145,7 @@ function readGroup(build: WorkerBuild, folder: string) {
       throw new Error('复编 Worker 缺少原接口 ' + name);
   }
   const memory = inspectMemory(binary);
-  if (memory.minimum !== (build === '64' ? 1024 : 8192) || memory.maximum !== 32768)
+  if (memory.minimum !== workerInitialMiB(build) * 16 || memory.maximum !== 32768)
     throw new Error('Worker 内存声明与构建条件不一致');
   return { responses, binary };
 }
@@ -147,10 +154,20 @@ function readGroup(build: WorkerBuild, folder: string) {
  * 仅给本机测试服务返回两个同名响应。普通对照不依赖本地编译工具或产物。
  * 接收暂存目录仅用于 Python 编译成功后、移动到缓存前的复核，不允许越过当前工程缓存。
  */
-export function verifiedWorker(build: WorkerBuild, folder = pair) {
+export function verifiedWorker(
+  build: WorkerBuild,
+  folder = build === 'rtp' ? within(cache, 'wasm-rtp-23bf8c10') : pair,
+) {
   const original = readGroup('original', folder);
   if (build === 'original') return original.responses;
   if (within(cache, folder) !== folder || realpathSync(folder) !== folder) throw new Error('复编目录不是本机缓存');
+  // 独立校验新源码与产物的对应关系。不把缓存内另一个 64 MiB 文件当作 RTP 优化组。
+  if (build === 'rtp') {
+    const header = readFileSync(within(project, 'src/sdk/wasm/rtp-frame.h'));
+    if (sha256(header) !== '5268380a8b9ba577ea20b475a2bc89a28da0ce99dfa5ef2812c3a64b4c315e76')
+      throw new Error('RTP 源码变更后需重新复编并核对摘要');
+    return readGroup(build, folder).responses;
+  }
   const groups = new Map(compiled.map((key) => [key, readGroup(key, folder)]));
   compareWorkerMemory(groups.get('512')!.binary, groups.get('64')!.binary);
   return groups.get(build)!.responses;
@@ -158,7 +175,10 @@ export function verifiedWorker(build: WorkerBuild, folder = pair) {
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
+  const rtp = args[0] === '--rtp';
+  if (rtp) args.shift();
   if (args.length && (args.length !== 2 || args[0] !== '--staging')) throw new Error('不支持的复编核查参数');
-  verifiedWorker('64', args.length ? resolve(args[1]!) : pair);
-  console.log('单线程 Worker 复编核验通过，两个模块只有初始页数不同，JS 胶水相同');
+  verifiedWorker(rtp ? 'rtp' : '64', args.length ? resolve(args[1]!) : undefined);
+  if (rtp) console.log('单线程 Worker RTP 复编核验通过，初始 64 MiB');
+  else console.log('单线程 Worker 复编核验通过，两个模块只有初始页数不同，JS 胶水相同');
 }

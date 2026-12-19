@@ -30,6 +30,7 @@ export interface FrameCounters {
 }
 export interface StreamCounters {
   received: number;
+  closed: number;
   drawn: number;
   firstDrawMs: number | null;
   lastDrawMs: number | null;
@@ -51,6 +52,8 @@ export function installFrameProbe(options: {
   revokeOnStop?: boolean;
   checkI420?: boolean;
   perStream?: boolean;
+  /** 组合分档只在画进模拟器的最终 DOM 画布后计数，中间离屏缩放不算一次出图。 */
+  wallTarget?: boolean;
   stopAtFrame?: number;
   timingLimit?: number;
 }) {
@@ -110,12 +113,24 @@ export function installFrameProbe(options: {
   });
 
   // 仅在浏览器真正接受 drawImage 后计数。同一帧绘制多次也只记一张。WASM 走独立的 YUV 路径。
+  const staging = new WeakMap<HTMLCanvasElement, VideoFrame>();
   const ctx = CanvasRenderingContext2D.prototype;
   ctx.drawImage = new Proxy(ctx.drawImage, {
     apply(original, target, args) {
       const result = Reflect.apply(original, target, args);
-      const frame = args[0];
+
+      const input = args[0];
+      const frame = options.wallTarget ? (staging.get(input) ?? input) : input;
       const owner = owners.get(frame);
+      // .090 在缩小超过两倍时先画一张中间图。记录来源到下一次同步绘制，用完删除，避免把缩放算两次。
+      if (options.wallTarget && owner) {
+        staging.delete(input);
+        const canvas = target.canvas as HTMLCanvasElement;
+        if (!canvas.closest('[id^="pkg-box-"]')) {
+          staging.set(canvas, frame);
+          return result;
+        }
+      }
       if (owner && !painted.has(frame)) {
         painted.add(frame);
         counters.frameDrawn++;
@@ -145,6 +160,7 @@ export function installFrameProbe(options: {
         if (owner.timing) owner.timing.closed = performance.timeOrigin + performance.now();
         owners.delete(frame);
         counters.frameClosed++;
+        if (options.perStream) owner.stream.closed++;
         if (closed.has(owner.worker)) counters.closeAfterStop++;
         else if (options.ackAfterClose && Number.isInteger(owner.seq)) {
           owner.worker.postMessage({ type: 131, seq: owner.seq });
@@ -165,6 +181,7 @@ export function installFrameProbe(options: {
       counters.decoderWorkers++;
       const stream: StreamCounters = {
         received: 0,
+        closed: 0,
         drawn: 0,
         firstDrawMs: null,
         lastDrawMs: null,

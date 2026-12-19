@@ -25,7 +25,7 @@ test('锁定多窗口的胶水和 WASM 总是成对校验，不依赖本地工�
   for (const [path, bytes] of files) expect(sha256(bytes)).toBe(manifest.get(path));
   const bytes = files.get('sdk/multi/js/worker/wasm/sdk.wasm')!;
   expect(inspectMemory(bytes)).toMatchObject({ minimum: 8192, maximum: 32768 });
-  for (const value of ['original', '512', '64']) expect(workerBuild(value)).toBe(value);
+  for (const value of ['original', '512', '64', 'rtp']) expect(workerBuild(value)).toBe(value);
   for (const value of [undefined, '', '32', '064', '64MiB']) expect(() => workerBuild(value)).toThrow('明确选择');
 });
 

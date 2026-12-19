@@ -54,6 +54,8 @@
     "test:memory": "node build/browser-tests.ts memory",
     "test:compare": "node build/browser-tests.ts compare",
     "test:calls": "node build/browser-tests.ts calls",
+    "test:wall16": "node build/wall16.ts",
+    "test:bridge-ladder": "node build/browser-tests.ts bridge-ladder",
     "test:ladder": "node build/browser-tests.ts ladder",
     "test:all": "npm run check && npm run build && npm run verify:demo && npm run test:e2e && npm run test:media"
   },

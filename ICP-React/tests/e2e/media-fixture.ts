@@ -133,3 +133,13 @@ export function withImmediateDraw(source: string) {
   const direct = substitute(original, 'setTimeout(() => {', '(() => {');
   return substitute(protectedSource, original, substitute(direct, '}, 0);', '})();'));
 }
+
+/** pkg 链必须由 SDK 自己完成释放。模拟器末尾的二次强制终止会掩盖未释放线程，还会打断 101 确认。 */
+export function withSdkStop(source: string) {
+  const shell = substitute(
+    source,
+    'if (st.shell) st.shell.terminate();',
+    'if (!st.ws && st.shell) st.shell.terminate();',
+  );
+  return substitute(shell, 'if (st.decode) st.decode.terminate();', 'if (!st.ws && st.decode) st.decode.terminate();');
+}

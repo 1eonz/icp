@@ -8,7 +8,7 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createServer } from 'vite';
 import { createPreview } from './preview.ts';
-import { project } from './runtime.ts';
+import { project, sha256 } from './runtime.ts';
 import { verifiedWorker, workerOption } from './wasm-pair.ts';
 
 const [kind, ...options] = process.argv.slice(2);
@@ -18,9 +18,9 @@ const capture = options.includes('--capture');
 // 内存分段测试可复用单播放器候选，避免把工作台、采集和多线程装配混入模块预热成本。
 const memoryPlayer = kind === 'memory' && options.includes('--player');
 // 组合站点只认整份候选清单。单项离线测试和稳态采样则仅替换对应的胶水与二进制。
-const bridge = kind === 'bridge' || kind === 'bridge-ui';
+const bridge = kind === 'bridge' || kind === 'bridge-ui' || kind === 'bridge-ladder';
 const wasm = workerOption(options, bridge || kind === 'wasm' || kind === 'stability');
-if (kind === 'wasm' && !wasm) throw new Error('请给出 --wasm=original、--wasm=512 或 --wasm=64');
+if (kind === 'wasm' && !wasm) throw new Error('请给出 --wasm=original、--wasm=512、--wasm=64 或 --wasm=rtp');
 const args = options.filter(
   (option) =>
     !option.startsWith('--wasm=') &&
@@ -29,7 +29,8 @@ const args = options.filter(
     !(memoryPlayer && option === '--player'),
 );
 const development = kind === 'dev';
-if ((transfer || capture) && !bridge) throw new Error('--transfer、--capture 仅用于 test:bridge 或 test:bridge-ui');
+if ((transfer || capture) && !bridge)
+  throw new Error('--transfer、--capture 仅用于 test:bridge、test:bridge-ui 或 test:bridge-ladder');
 const candidate = kind === 'candidate' || bridge || memoryPlayer;
 const base = development ? '/' : process.env.ICP_BASE || '/icp-demo/';
 const host = '127.0.0.1';
@@ -59,7 +60,9 @@ async function openServer() {
   const server = createPreview(base, candidates ?? (wasm ? verifiedWorker(wasm) : undefined));
   server.listen(Number(process.env.ICP_PORT || 0), host);
   await once(server, 'listening');
-  return { server, close: () => server[Symbol.asyncDispose]() };
+  // 将已通过整份清单校验的变更文件摘要交给报告，避免将原件摘要误标为实测版本。
+  const files = candidates ? Object.fromEntries(Array.from(candidates, ([path, data]) => [path, sha256(data)])) : {};
+  return { server, files, close: () => server[Symbol.asyncDispose]() };
 }
 
 const site = await openServer();
@@ -85,6 +88,7 @@ try {
     compare: '@media-compare',
     calls: '@media-calls',
     ladder: '@media-ladder',
+    'bridge-ladder': '@media-ladder',
   };
   const pattern = suite[kind ?? ''] ? ['--grep', suite[kind!]!] : ['--grep-invert', '@media'];
   const child = spawn(
@@ -100,6 +104,7 @@ try {
         ICP_BASE: base,
         ICP_DEV: development ? '1' : '0',
         ICP_TEST_CANDIDATE: candidate ? '1' : '0',
+        ICP_TEST_FILES: JSON.stringify('files' in site ? site.files : {}),
         ICP_TEST_BRIDGE: bridge ? '1' : '0',
         ICP_TEST_WASM: wasm ?? '',
         ICP_TEST_TRANSFER: transfer ? '1' : '0',

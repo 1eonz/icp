@@ -94,3 +94,13 @@ test('只有移除 WASM 的纯视频测试可以省下对应预算，可用物�
   expect(memoryBlock({ ...host, availableMiB: 6900 }, 24, true)).toContain('物理内存');
   expect(memoryBlock({ ...host, commitMiB: 3071 }, 0, true)).toContain('提交余量');
 });
+
+/** 16 路复编仍需为每路预留线性内存和额外开销，验证 1 MiB 边界与原件隔离。 */
+test('十六路完整复编按初始页数计费，运行保护与锁定原件相同', () => {
+  const host = { availableMiB: 5376, commitMiB: 10240 };
+  expect(memoryBlock(host, 16)).toContain('提交余量');
+  expect(memoryBlock(host, 16, false, 64)).toBe('');
+  expect(memoryBlock({ ...host, commitMiB: 10239 }, 16, false, 64)).toContain('提交余量');
+  expect(memoryBlock({ ...host, availableMiB: 5375 }, 16, false, 64)).toContain('物理内存');
+  expect(memoryBlock({ ...host, commitMiB: 3071 }, 0, false, 64)).toContain('提交余量');
+});
