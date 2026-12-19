@@ -6,6 +6,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { cpus, arch, platform, release } from 'node:os';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { installFrameProbe, type ProbeWindow } from './frame-probe';
+import { installPageDecoderProbe, type DecoderProbeWindow } from './page-decoder-probe';
 
 const seconds = Number(process.env.ICP_MEDIA_SECONDS || 6);
 if (!Number.isInteger(seconds) || seconds < 3 || seconds > 3600)
@@ -83,6 +84,7 @@ for (const { chain, mode, count } of plans) {
       ws.close();
     });
     await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0 });
+    await page.addInitScript(installPageDecoderProbe);
     await page.goto('sdk/multi/mock-monitor.html');
     const before = await memory(page);
     await page.locator('#selStreams').selectOption({ label: String(count) });
@@ -122,6 +124,8 @@ for (const { chain, mode, count } of plans) {
     await expect.poll(() => page.workers().length).toBe(0);
     const after = await memory(page);
     const frames = await page.evaluate(() => (window as unknown as ProbeWindow).icpMediaProbe);
+    // Worker 独立解码时页面只消费 112 或 115。将原生实例计数与实际出图一起记录，防止把未播放当优化。
+    const pageDecoders = await page.evaluate(() => (window as unknown as DecoderProbeWindow).pageDecoders);
     const summary = {
       label,
       finishedAt: new Date().toISOString(),
@@ -137,6 +141,7 @@ for (const { chain, mode, count } of plans) {
       during,
       after,
       frames,
+      pageDecoders,
       samples,
       issues,
       candidate,
@@ -151,9 +156,14 @@ for (const { chain, mode, count } of plans) {
         output: end.outputFps,
         gap: end.gapFrames,
         remaining: after.workers,
+        pageDecoders,
       }),
     );
     expect(issues).toEqual([]);
+    if (chain === 'pkg') expect(pageDecoders.decoded).toBe(0);
+    // 只要求启用 flow 的组合省掉闲置页端解码器。原件及单项对照保留原生分配供比较。
+    if (chain === 'pkg' && process.env.ICP_TEST_FLOW === '1')
+      expect(pageDecoders).toEqual({ created: 0, configured: 0, decoded: 0, closed: 0 });
     expect(frames.decoderWorkers).toBeGreaterThanOrEqual(count);
     expect(frames.frameReceived + frames.yuvReceived).toBeGreaterThan(0);
     if (frames.frameReceived > 0) expect(frames.frameDrawn).toBeGreaterThan(0);

@@ -24,6 +24,7 @@ import { beginDecodeSample, traceCodec, traceWorker } from './decode-probe';
 import { installSurfaceCheck, withWorkerSurface, type SurfaceCheck } from './worker-surface';
 import { commonGaps, type ContinuityWindow } from './continuity-probe';
 import { drawDelta, installDrawCost, parseDrawMode, withDrawCost } from './draw-cost';
+import { measureLogNodes } from './log-nodes';
 
 const count = Number(process.env.ICP_MEDIA_CYCLES || 20);
 // 控制组各只改一个变量，写入独立的报告，不能用它们的结果覆盖原链路。
@@ -1164,6 +1165,8 @@ test('@media-cycles ' + chainName + '重复启停同一页面', async ({ page, b
     // 只在最后请求一次脱离文档的节点摘要，避免持续打开 DOM 调试域本身改变保留关系。
     // 仅按标签名计数，不写出原元素属性或业务内容。
     let detached: Record<string, number> | undefined;
+    // 所有开停已结束。先在未开启 DOM 调试域前校准，不把校准后的数字写回历史行。
+    const logCalibration = cdp && rows.length === count ? await measureLogNodes(page, cdp) : undefined;
     try {
       if (cdp) {
         await cdp.send('DOM.enable');
@@ -1182,7 +1185,7 @@ test('@media-cycles ' + chainName + '重复启停同一页面', async ({ page, b
     const reportName = reportPrefix + (control === 'baseline' ? '' : '-' + control) + (cdp ? '' : '-' + browserName);
     writeFileSync(
       'dist/reports/' + reportName + '.json',
-      JSON.stringify({ ...environment(page), control, count, rows, detached }, null, 2) + '\n',
+      JSON.stringify({ ...environment(page), control, count, rows, detached, logCalibration }, null, 2) + '\n',
     );
   }
   expect(rows).toHaveLength(count);

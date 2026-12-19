@@ -238,7 +238,10 @@ for (const language of ['cn', 'en']) {
     expect(result.tailSamples).toBe(160);
     // 断档抵扣已计入数字静音。若剩余样本、超限淘汰或节点创建失败，不能将它们算成正常追赶。
     expect(result.stats).toMatchObject({ queuedFrames: 0, droppedFrames: 0, failedScheduleFrames: 0 });
-    const { skippedQuietFrames, gapQuietFrames, shortenedFrames } = result.stats!;
+    const { skippedQuietFrames, gapQuietFrames, shortenedFrames, longPeriodFrames } = result.stats!;
+    // 长周期计数已包含在总缩短量。只检查账目关系，匹配量随浏览器重采样和时钟变化。
+    expect(longPeriodFrames).toBeGreaterThanOrEqual(0);
+    expect(longPeriodFrames).toBeLessThanOrEqual(shortenedFrames);
     expect(result.sent * 160 - result.scheduled).toBe(skippedQuietFrames + shortenedFrames);
     expect(skippedQuietFrames % 160).toBe(0);
     expect(gapQuietFrames % 160).toBe(0);

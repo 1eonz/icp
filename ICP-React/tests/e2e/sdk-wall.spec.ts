@@ -6,6 +6,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { playerBaseline, playerPath } from '../../build/player-candidate';
+import { installPageDecoderProbe, type DecoderProbeWindow } from './page-decoder-probe';
 
 /** 原播放器和候选各自运行在空白文档，避免其它 JS、日志或混用模块影响中间画布计数。 */
 async function exerciseWall(url: string) {
@@ -156,9 +157,16 @@ test('@media-sdk 16 个播放器各自绘制 1080p 合成输入并停止', async
   await page.route('**/sdk/multi/wall.html', (route) =>
     route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }),
   );
+  await page.addInitScript(installPageDecoderProbe);
   await page.goto('sdk/multi/wall.html');
   const result = await page.evaluate(exerciseWall, new URL(playerPath, baseURL!).href);
-  const report = { browser: browser.version(), hash, ...result };
+  const pageDecoders = await page.evaluate(() => (window as unknown as DecoderProbeWindow).pageDecoders);
+  const report = { browser: browser.version(), hash, pageDecoders, ...result };
+  console.log('仅显示时页端解码器', JSON.stringify(pageDecoders));
+  expect(pageDecoders.decoded).toBe(0);
+  // 每个原播放器各配置一份闲置解码器，候选只对已由 Worker 解码的分支免去这一步。
+  const expected = original ? 16 : 0;
+  expect(pageDecoders).toEqual({ created: expected, configured: expected, decoded: 0, closed: expected });
   // 单独构建 SDK 后可直接运行，不依赖工作台或其它套件事先生成报告目录。
   mkdirSync('dist/reports', { recursive: true });
   writeFileSync('dist/reports/sdk-wall-' + browserName + '-' + label + '.json', JSON.stringify(report, null, 2) + '\n');
@@ -172,5 +180,6 @@ test('@media-sdk 16 个播放器各自绘制 1080p 合成输入并停止', async
   expect(new Set(result.levels).size).toBe(16);
   expect(result.surfaces).toBe(original || noSurface ? 16 : 1);
   expect(result.pixels).toBe(result.surfaces * 1920 * 1080);
-  if (!original && !noSurface) expect(result.explicitRelease).toBe(1);
+  // 即使回退为每路一张临时画布，也应在停止时归还全部 16 份像素。
+  expect(result.explicitRelease).toBe(original ? 0 : result.surfaces);
 });
