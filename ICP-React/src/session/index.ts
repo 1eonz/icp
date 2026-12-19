@@ -16,6 +16,8 @@ import {
 } from '@/contracts/runtime';
 import { appendLog, stringifyForDisplay, type LogEntry } from '@/diagnostics/safe-log';
 import { CallRouting } from './call-routing';
+import { dispatchKind } from '@/services/dispatch';
+import { advanceDispatch, beginDispatch, type DispatchProgress } from './dispatch-progress';
 import { idlePoll, VideoPolling, type PollState } from './video-polling';
 
 export interface Camera {
@@ -39,8 +41,11 @@ export interface Monitor {
   replied?: boolean;
   stopId?: string;
   stopRequested?: boolean;
+  /** 仅显示演练中本次会议通知的成员条目数，不将样例当成实际会议总人数。 */
+  memberRows?: number;
 }
 export interface Snapshot extends RuntimeState {
+  dispatch: DispatchProgress;
   poll: PollState;
   logs: LogEntry[];
   cameras: Camera[];
@@ -80,6 +85,7 @@ export class PageSession {
     );
     this.snapshot = {
       ...initialState(profile, source),
+      dispatch: {},
       poll: idlePoll,
       logs: [],
       cameras: [],
@@ -130,7 +136,15 @@ export class PageSession {
       this.update({
         ...message.state,
         ...(ended
-          ? { poll: idlePoll, cameras: [], total: 0, calls: [], authBusy: false, queryStatus: 'idle' as const }
+          ? {
+              poll: idlePoll,
+              cameras: [],
+              total: 0,
+              calls: [],
+              dispatch: {},
+              authBusy: false,
+              queryStatus: 'idle' as const,
+            }
           : {}),
       });
       return;
@@ -140,7 +154,8 @@ export class PageSession {
     const real = this.snapshot.source === 'original';
     const content = stringifyForDisplay(data, real && phase !== 'error');
     const logs = appendLog(this.snapshot.logs, { key: ++this.sequence, id, phase, title, content });
-    this.update({ logs });
+    const dispatch = real ? this.snapshot.dispatch : advanceDispatch(this.snapshot.dispatch, message);
+    this.update({ logs, dispatch });
     if (phase === 'callback' || phase === 'error') {
       // 过期请求仍可在时间线检查，不能覆盖最新的设备明细或把旧失败显示为当前错误。
       const cameraQuery = method === 'query.queryCameras';
@@ -214,6 +229,18 @@ export class PageSession {
     const cid = String(value.cid ?? '');
     const target = String(value.callee ?? value.to ?? '');
     const { id, eventName } = event;
+    // 会议资源通知独立于视频接通与第一帧。退会中、重入后和手工 JSON 的旧通知只留在日志中。
+    if (this.snapshot.source === 'mock' && eventName === 'resourceNotify' && event.method === 'conf.joinConf') {
+      const members = value.confMembersStatus;
+      // .090 把 statustype 放在通知顶层，成员列表和会议号仍留在 value。
+      if (fields(event.data).statustype === '39' && Array.isArray(members))
+        this.mapCalls((call) =>
+          call.id === id && call.preview === 'conference' && call.status === 'connected' && call.target === value.confId
+            ? { ...call, memberRows: members.length }
+            : call,
+        );
+      return;
+    }
     const ended = eventName === 'OnCallRelease' || eventName === 'OnDialOutFailure';
     if (!eventName || (!ended && !['OnCallConnect', 'OnDialOutProceeding', 'OnDialOutRinging'].includes(eventName)))
       return;
@@ -277,7 +304,8 @@ export class PageSession {
     )
       throw new Error('当前入口不支持该离线演练');
     const id = 'op-' + ++this.nextId;
-    this.update({ error: '' });
+    const kind = this.snapshot.source === 'mock' && dispatchKind(method);
+    this.update({ error: '', ...(kind ? { dispatch: beginDispatch(this.snapshot.dispatch, kind, id) } : {}) });
     if (method === 'auth.unifiedLogin' || method === 'auth.unifiedLogout') {
       if (this.snapshot.authBusy) return;
       this.authId = id;

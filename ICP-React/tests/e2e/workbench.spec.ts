@@ -708,8 +708,10 @@ test('免插件离线电话和会议提前挂断、原位重开、正常结束',
     await expect(wall).toContainText(/首绘 \d+ ms/, { timeout: 13000 });
     await expect(feed.getByText('OnCallConnect', { exact: true })).toHaveCount(1);
     await expect(page.getByTestId('window-0')).toContainText(business);
+    if (business === '视频会议') await expect(wall).toContainText('成员通知 1 条');
     await page.getByRole('button', { name: '释放窗口 1' }).click();
     await expect(wall).toContainText('已释放');
+    await expect(wall).not.toContainText('成员通知');
     await expect(page.locator('canvas')).toHaveCount(0);
     await page.getByText('清空', { exact: true }).click();
   }
@@ -890,6 +892,8 @@ test('语音、群组和短信快捷回放保留旧字段、独立草稿与通�
   await feed.locator('[data-phase="callback"]').filter({ hasText: 'sms.sendDispSMS' }).first().click();
   await expect(payload).toContainText('"-4"');
   await expect(feed).toContainText('msNotify');
+  // 上次成功的通知晚于第二次拒绝，时间线仍有通知，当前操作必须保持失败。
+  await expect(page.getByRole('region', { name: '接口参数' }).getByRole('status')).toContainText('回放失败');
   await expect(feed.locator('[data-phase="request"]').filter({ hasText: 'sms.sendDispSMS' })).toHaveCount(1);
   await page.getByRole('button', { name: '编辑 JSON' }).click();
   await expect(json).toHaveValue('{"custom":"03"}');
@@ -903,6 +907,44 @@ test('语音、群组和短信快捷回放保留旧字段、独立草稿与通�
   await page
     .getByRole('region', { name: '接口参数' })
     .screenshot({ path: 'dist/reports/' + prefix + 'dispatch-mobile.png' });
+});
+
+/** 离线状态按本次操作推进，表单切换和查询均不能代替一次显式调用。 */
+test('语音释放、退出群组、取消位置和音量查询区分受理与后续通知', async ({ page }) => {
+  await page.goto(sdk);
+  await page.getByRole('button', { name: 'Mock 登录' }).click();
+  const editor = page.getByRole('region', { name: '接口参数' });
+  const status = editor.getByRole('status');
+  const choose = (name: string) =>
+    page.getByRole('navigation', { name: '常用业务' }).getByRole('button', { name, exact: true }).click();
+  const click = (name: string) => editor.getByRole('button', { name, exact: true }).click();
+  await choose('语音');
+  await click('回放语音点呼');
+  await expect(status).toContainText('语音已接通');
+  await click('挂断参数');
+  await expect(status).toContainText('通话号 13');
+  await click('回放语音挂断');
+  await expect(status).toContainText('语音已释放');
+  await choose('群组');
+  await click('回放加入组呼');
+  await expect(status).toContainText('未提供通话号');
+  await click('退出参数');
+  await expect(page.getByLabel('组呼通话号')).toHaveValue('0');
+  await click('回放退出组呼');
+  await expect(status).toContainText('已收到退出通知');
+  await choose('位置');
+  await click('回放位置订阅');
+  await expect(status).toContainText('等待位置样例');
+  await click('取消订阅参数');
+  await click('回放取消位置订阅');
+  await expect(status).toContainText('已收到取消订阅结果');
+  await expect(page.getByTestId('event-feed').getByText('gisNotify', { exact: true })).toHaveCount(3);
+  await expect(status).toContainText('已收到取消订阅结果');
+  await choose('音量');
+  await click('回放音量查询');
+  await expect(status).toContainText('样例不返回音量值');
+  await page.getByRole('button', { name: '登出' }).click();
+  await expect(status).toContainText('尚未回放');
 });
 
 /**

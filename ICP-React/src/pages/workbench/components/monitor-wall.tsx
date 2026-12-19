@@ -297,6 +297,9 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
           <b>窗口 {selected + 1}</b>
         )}
         <span data-status={current?.status}>{current ? labels[current.status] : '待调用'}</span>
+        {current?.status === 'connected' && current.memberRows !== undefined && (
+          <span>成员通知 {current.memberRows} 条</span>
+        )}
         <span>
           接通 {current?.connected !== undefined ? Math.round(current.connected - current.started) + ' ms' : '—'}
         </span>

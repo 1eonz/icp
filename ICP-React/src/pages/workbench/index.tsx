@@ -19,6 +19,8 @@ import {
   ControlOutlined,
   AppstoreOutlined,
   FileTextOutlined,
+  SoundOutlined,
+  EnvironmentOutlined,
 } from '@ant-design/icons';
 import Brand from '@/components/brand';
 import type { Runtime } from '@/contracts/runtime';
@@ -27,7 +29,7 @@ import { useWorkbench } from '@/hooks/use-workbench';
 import { useDemo } from '@/hooks/use-demo';
 import { isActive, type PageSession } from '@/session';
 import { demoSlots, monitorHosts, methodOf } from '@/services/monitor';
-import type { DispatchDraft } from '@/services/dispatch';
+import { dispatchMethods, type DispatchDraft } from '@/services/dispatch';
 import Directory from './components/directory';
 import Connection from './components/connection';
 import MonitorWall from './components/monitor-wall';
@@ -51,6 +53,8 @@ const shortcuts = [
   ['voice.dial', '语音', AudioOutlined],
   ['group.joinTalkingGroup', '群组', UsergroupAddOutlined],
   ['sms.sendDispSMS', '短信', MessageOutlined],
+  ['device.getVolume', '音量', SoundOutlined],
+  ['gis.subscribeGIS', '位置', EnvironmentOutlined],
 ] as const;
 
 /** 窄屏跳转只移动焦点和滚动位置。避免改 URL 或换页，防止误触发旧 SDK 注销与主标签移交。 */
@@ -264,6 +268,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
           <div id="operation" tabIndex={-1} role="region" aria-label="业务参数">
             <nav className={styles.shortcuts} aria-label="常用业务">
               {shortcuts.map(([method, name, Icon]) => {
+                if (!mock && (method === 'device.getVolume' || method === 'gis.subscribeGIS')) return null;
                 if (method === 'video.videoPoll' && (state.profile !== 'sdk' || state.mode !== 'explore_more'))
                   return null;
                 const item = catalog.find((row) => methodOf(row) === method);
@@ -291,6 +296,11 @@ export default function Workbench({ session, runtime, demo }: Props) {
                 fmt={fmt}
                 draft={drafts[entry.id]}
                 dispatchValues={dispatchDrafts[entry.id]}
+                onRelated={(kind) => {
+                  // 仅切换表单。保留独立草稿，挂断、退出及取消订阅仍须用户明确执行。
+                  const next = catalog.find((item) => methodOf(item) === dispatchMethods[kind]);
+                  if (next) selectApi(next, false);
+                }}
                 onDispatchChange={(next) => setDispatchDrafts((previous) => ({ ...previous, [entry.id]: next }))}
                 onDraft={(text) => {
                   if (entry.domain !== 'auth' && mock) setDrafts((previous) => ({ ...previous, [entry.id]: text }));

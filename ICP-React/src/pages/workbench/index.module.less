@@ -210,7 +210,12 @@
 // 业务选择和参数共用一个连续面板，避免切换目录时画面位置跟着列表高度变化。
 .shortcuts {
   display: grid;
-  // SDK 免插件模式多一个轮巡入口，插件和 UMP 保持六个等宽业务项。
+  // 多窗口免插件增加轮巡，离线额外提供音量和位置。中等宽度先去图标，保留完整业务名。
+  @media (min-width: 761px) and (max-width: 1320px) {
+    &:has(button:nth-child(8)) button span {
+      display: none;
+    }
+  }
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
   gap: 2px;
@@ -714,6 +719,40 @@
   }
 }
 // 调度表单和编辑器共用字号。计数紧邻正文标签，窄屏允许折行，避免和号码抢占输入宽度。
+// 状态和关联表单使用同一行，窄屏可换行。结果只占用参数区，不挪动播放器挂载点。
+.followUp {
+  color: @quiet;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid @line;
+  > span {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    margin-right: auto;
+    line-height: 1.6;
+    &[data-phase='notified'] {
+      color: #087361;
+    }
+    &[data-phase='failed'] {
+      color: #a33b19;
+    }
+  }
+  code {
+    font-size: 12px;
+    color: @quiet;
+  }
+  button {
+    min-height: 32px;
+    padding-inline: 6px;
+  }
+}
 .dispatch {
   margin-top: 12px;
   display: grid;
@@ -1028,7 +1067,7 @@
     grid-auto-flow: row;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     // 七项用四列再三列，避免最后一项单独一行。三字以上按钮在小窗口只显示文字。
-    &:has(button:nth-child(7)) {
+    &:has(button:nth-child(7)):not(:has(button:nth-child(8))) {
       grid-template-columns: repeat(12, minmax(0, 1fr));
       button {
         grid-column: span 3;
@@ -1038,6 +1077,13 @@
       }
       button:nth-child(3) span,
       button:nth-child(4) span {
+        display: none;
+      }
+    }
+    // 离线九项为三行三列，八项为两行四列。不要让第九项单独占一行。
+    &:has(button:nth-child(8)):not(:has(button:nth-child(9))) {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      button span {
         display: none;
       }
     }

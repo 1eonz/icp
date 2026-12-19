@@ -8,7 +8,8 @@ import type { Action, Fields } from '@/contracts/runtime';
 import type { Snapshot } from '@/session';
 import type { Services } from '@/services';
 import { containers, methodOf, monitorInput, parseInput } from '@/services/monitor';
-import { dispatchDraft, dispatchInput, dispatchKind, type DispatchDraft } from '@/services/dispatch';
+import { dispatchDraft, dispatchInput, dispatchKind, type DispatchDraft, type DispatchKind } from '@/services/dispatch';
+import { latestDispatch } from '@/session/dispatch-progress';
 import DispatchFields, { dispatchLabels } from './dispatch-fields';
 import styles from '../index.module.less';
 
@@ -21,6 +22,7 @@ interface Props {
   fmt: string;
   draft?: string;
   dispatchValues?: DispatchDraft;
+  onRelated: (kind: DispatchKind) => void;
   onDispatchChange: (next: DispatchDraft) => void;
   onDraft: (value: string) => void;
   onTarget: (to: string) => void;
@@ -35,6 +37,21 @@ const scenarios = [
   { value: 'disconnect', label: '接通后断流' },
 ];
 
+/** 原菜单仍提供完整接口。这里只给离线演练提供可逆的表单导航，按钮不发送命令或复制敏感数据。 */
+const related: Record<DispatchKind, [DispatchKind, string][]> = {
+  voice: [
+    ['hangup', '挂断参数'],
+    ['volume', '查音量'],
+  ],
+  hangup: [['voice', '语音点呼']],
+  group: [['leave', '退出参数']],
+  leave: [['group', '加入组呼']],
+  sms: [],
+  volume: [['voice', '语音点呼']],
+  subscribe: [['unsubscribe', '取消订阅参数']],
+  unsubscribe: [['subscribe', '位置订阅']],
+};
+
 /** 文本区只在切换接口或主动重置时回填。真实认证由单独表单完成，避免口令进入通用编辑器。 */
 export default function Editor({
   state,
@@ -45,6 +62,7 @@ export default function Editor({
   fmt,
   draft,
   dispatchValues,
+  onRelated,
   onDispatchChange,
   onDraft,
   onTarget,
@@ -64,6 +82,7 @@ export default function Editor({
   const conference = rehearse && method === 'conf.joinConf';
   const [number, setNumber] = useState(() => String(entry.sample.input.to ?? entry.sample.input.confId ?? ''));
   const dispatch = mock ? dispatchKind(method) : undefined;
+  const progress = dispatch && latestDispatch(state.dispatch, dispatch);
   const values = dispatchValues ?? dispatchDraft(entry);
   const media = monitor || phone || conference;
   const quick = media || !!dispatch;
@@ -150,7 +169,27 @@ export default function Editor({
         <p className={styles.info}>当前按 JSON 回放。要同步刚修改的快捷字段，请选择「按快捷参数重填」。</p>
       )}
       {simple && dispatch ? (
-        <DispatchFields kind={dispatch} values={values} onChange={onDispatchChange} />
+        <>
+          <div className={styles.followUp}>
+            <span role="status" data-phase={progress?.phase}>
+              {progress ? (
+                <>
+                  <code>{progress.id}</code>
+                  {dispatchLabels[progress.kind][1].replace(/^回放/, '')} · {progress.message}
+                  {progress.cid && <b>通话号 {progress.cid}</b>}
+                </>
+              ) : (
+                '尚未回放'
+              )}
+            </span>
+            {related[dispatch].map(([kind, label]) => (
+              <Button key={kind} type="link" size="small" onClick={() => onRelated(kind)}>
+                {label}
+              </Button>
+            ))}
+          </div>
+          <DispatchFields kind={dispatch} values={values} onChange={onDispatchChange} />
+        </>
       ) : simple ? (
         <div className={styles.parameters}>
           <label>
