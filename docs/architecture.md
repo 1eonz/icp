@@ -1,6 +1,6 @@
 # ICP React 工程架构决策
 
-2026-12-19 · 免插件 SDK 和调试工具 · [独立工程使用说明](../ICP-React/README.md)
+2026-12-20 · 免插件 SDK 和调试工具 · [独立工程使用说明](../ICP-React/README.md)
 
 **React 工程位于 `ICP-React/`，与只读还原目录 `eSDK_JS/` 同级。** 单工程统一管理适配层、会话、业务、Demo、原运行文件和媒体实验。React 负责调试页面，原 SDK 继续负责业务和通信，原播放器负责真实媒体。上级应用继续按原路径引入原文件，无需安装 React、npm 或改调用方式。
 
@@ -14,7 +14,7 @@
 
 独立构建在写出文件前比对多窗口 .090 的 314 项 `dispatch` 静态签名，包括 262 个常规方法及 52 个 `noplugin` 内部方法。独立宿主再从旧全局对象发起 12 项调用，隔离端口只负责回送合成响应。SDK 无需知道 Demo 的回放状态，也不依赖 React 卸载来释放媒体。
 
-在播放端，[待绘的软件帧](../ICP-React/src/sdk/bridge/yuv-draw.ts)跟随连接实例，未绘制即停止时撤销页面定时器并向原解码线程确认。音频短尾则由[每路播放队列](../ICP-React/src/sdk/audio/adaptive-output.ts)按设备时间处理。前者不能按复用后的 `cid` 查线程，后者不能在会话退出后继续播放。两者仅装配到显式选择的候选中，见[实测与边界](validation.md#软件帧挂断与语音尾包)。
+在播放端，[软件帧 112](../ICP-React/src/sdk/bridge/yuv-draw.ts)和 [VideoFrame 115](../ICP-React/src/sdk/bridge/video-draw.ts)共用连接的待绘位置，取消和归还按类型分开。前者按原序号回复 130，后者关闭当前句柄，不增加 131。定时任务开始后由同步绘制代码接管资源，清理不再按可复用的 `cid` 查找。音频短尾与断档补包由[每路播放队列](../ICP-React/src/sdk/audio/adaptive-output.ts)按设备时钟处理，未改变媒体通知字节或服务器时钟。见[实测与边界](validation.md#待绘撤销与断档恢复)。
 
 ## 一、确定的边界
 

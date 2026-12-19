@@ -23,7 +23,7 @@ npm run test:sdk
 
 Firefox 在部分 16 路显示短测里使用逐路画布更快。需要单独对照时，给 `build:sdk`、`verify:sdk`、`test:sdk` 分别追加 `-- --no-surface`，保留语音与资源释放改动。该组合仍占用每路各自的中间画布。三种构建均无需改动上级业务参数。
 
-独立构建核对多窗口 .090 的 262 个常规方法和 52 个免插件内部方法签名。[空白宿主示例](tests/e2e/sdk-runtime.spec.ts)包含原脚本顺序、12 个业务调用的合成参数与回调。可分别运行 `npm run test:sdk -- --grep '第三方空白宿主|语音提示|十六路软件帧'` 和 `npm run test:sdk -- --original --grep '第三方空白宿主|语音提示'`。语音测试只用包内提示音，静音排程报告写入 `dist/reports/sdk-speech-*.json`。十六路待绘测试使用模拟线程，完整链仍需 `npm run test:wall16 -- --sdk`，详见[本轮验证](../docs/validation.md#软件帧挂断与语音尾包)。
+独立构建核对多窗口 .090 的 262 个常规方法和 52 个免插件内部方法签名。[空白宿主示例](tests/e2e/sdk-runtime.spec.ts)包含原脚本顺序、12 项业务的合成参数、逆序回执和重复失败。可分别运行 `npm run test:sdk -- --grep '第三方空白宿主|逆序回执|语音提示|十六路'` 和 `npm run test:sdk -- --original --grep '第三方空白宿主|逆序回执|语音提示'`。语音测试只用包内提示音，静音排程报告写入 `dist/reports/sdk-speech-*.json`。十六路待绘测试使用模拟线程。单独的 `--grep '16 个播放器'` 从已解码输入测量同步绘制和等待。完整链仍需 `npm run test:wall16 -- --sdk`，详见[本轮验证](../docs/validation.md#待绘撤销与断档恢复)。
 
 ## 第一次运行
 
@@ -107,6 +107,7 @@ npm run preview
 | `npm run test:compare` | 双路 WebCodecs 正常与禁绘、单路 WASM 复制与转移独占 I420 缓冲区，分别交错运行三轮 |
 | `npm run test:cycles` | 默认 20 轮开停，`ICP_CONTROL` 可设为 `clear-log` 或 `revoke-url` 分别复测 |
 | `npm run test:stability` | 默认连续播放 180 秒并观察 30 秒。`ICP_STABLE_ROUNDS` 控制同页开停次数，`ICP_STABLE_STOP` 选择 original、guard、confirmed。后两组可配 `ICP_STABLE_CLOCK=original` 或 `aligned` 核对 WebCodecs 逐路停顿，详见[验证记录](../docs/validation.md) |
+| `npm run test:bridge-cycles -- @options`、`npm run test:bridge-stability -- @options` | 使用[组合构建参数](../docs/build-contract.md#候选的重复开停与稳态测试)测试 SDK 自身的停止确认、反复开停和自然回落。默认原件命令不变，报告按组合和浏览器分开 |
 | `npm run preview -- --aligned` | [本机模拟器校时对照](http://127.0.0.1:4183/sdk/multi/mock-monitor.html)。只在内存中把合成源计时起点改为首次送帧，默认端口为对应预览端口加 10。去掉参数恢复原样，不改变真实设备流 |
 | `npm run build:media` 与 `npm run verify:media` | 常规站点构建后，在 `dist/experiments/` 生成和独立复核免插件候选，不改主站点 |
 | `npm run test:audio` 与 `npm run test:candidate` | 原播放器与单项实验对照、独立产物回归。`npm run preview:media` 在本机 4174 预览，详见[构建与回退](../docs/build-contract.md) |

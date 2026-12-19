@@ -1,6 +1,6 @@
 # ICP 构建与交付规范
 
-2026-12-19 · 配套[工程架构决策](architecture.md)和[验证记录](validation.md)
+2026-12-20 · 配套[工程架构决策](architecture.md)和[验证记录](validation.md)
 
 **默认构建只生成独立 React Demo。** 下文 npm 命令、资源输入和输出路径均以 [ICP-React/](../ICP-React/) 为根。旧源码路径相对同级的只读目录 [eSDK_JS/](../eSDK_JS/)。原 SDK、原 Demo 和业务接入文件按入口整套保留。源码恢复、样本复用、重新编译与正式交付分别记录结果。
 
@@ -24,11 +24,32 @@ npm run test:bridge-ui -- @options
 npm run preview:bridge -- @options
 ```
 
-独立候选清单的 `speech-tail` 随 `--speech` 启用，沿用播放器定时器处理短尾包。`yuv-draw-release` 随 `--flow` 启用，在原页面取消尚未绘制的 112。回退单项使用工作台组合重新构建，清单摘要会变化。常规 Demo、原 RTP 对照组和 `--original` 不装配这两项。
+独立候选清单的 `speech-tail`、`speech-quiet-bound` 和 `speech-gap-recovery` 随 `--speech` 启用，分别处理短尾、弱信号计算和设备断档后的数字静音。`yuv-draw-release` 与 `video-draw-release` 随 `--flow` 启用，在原页面取消尚未绘制的 112 和 115。回退单项使用工作台组合移除对应选项并重新构建，清单摘要会变化。常规 Demo、原 RTP 对照组和 `--original` 不装配这些改动。
 
-定向重放使用 `npm run test:sdk -- --grep '语音提示|十六路软件帧'` 或 `npm run test:bridge -- @options --grep '首张软件帧待绘'`。标题过滤与入口标签取交集，工作台仍排除媒体套件。对比原件转移时用 `npm run test:compare -- --grep 'WASM 独占'`，避免把已转移的候选误作原始输入。
+定向重放使用 `npm run test:sdk -- --grep '语音提示|十六路|逆序回执'` 或 `npm run test:bridge -- @options --grep '首张软件帧待绘'`。标题过滤与入口标签取交集，工作台仍排除媒体套件。对比原件转移时用 `npm run test:compare -- --grep 'WASM 独占'`，避免把已转移的候选误作原始输入。
 
 **单独退回逐路画布。** 若在目标浏览器观察到共享中间画布导致绘制变慢，可在 `build:sdk`、`verify:sdk`、`test:sdk` 后分别加 `-- --no-surface`。该组保留音频、限流与异常释放改动，缩放沿用原版每播放器一张中间画布的方式，额外像素和回收行为也随之恢复。不得同时选 `--original`。组合构建与校验从上面的参数中去掉 `--surface`，完整链使用 `npm run test:wall16 -- --sdk --no-surface`。独立对照报告使用 `per-player` 后缀，完整链仍逐个校验改件。
+
+`npm run test:audio -- --grep '排程分项'` 使用已校验的锁定站点，只为当前 Playwright 响应装配带弱引用的播放调度器，核对包内提示音的静音省略、周期重叠、排程失败与硬上限丢弃。结果写入 `dist/reports/audio-speech-probe-*.json`，不作为独立包的摘要或运行证据。完整独立构建原样回放使用 `npm run test:sdk -- --grep '语音提示'`。
+
+### 候选的重复开停与稳态测试
+
+在新 PowerShell 进程中进入 `ICP-React/`，准备上文的 Demo 和组合候选。建议分开跑计时测试，避免另一个浏览器同时占用 CPU、显存和提交余量。
+
+```powershell
+$options = @('--capture', '--transfer', '--wasm=rtp', '--surface', '--speech', '--flow')
+$env:ICP_BROWSER = 'chrome'  # Firefox 用 firefox
+$env:ICP_MEDIA_CYCLES = '20'
+npm run test:bridge-cycles -- @options
+$env:ICP_STABLE_SECONDS = '30'
+$env:ICP_COOL_SECONDS = '10'
+$env:ICP_STABLE_MODE = 'webcodecs'  # 软件对照用 wasm
+npm run test:bridge-stability -- @options
+```
+
+不传组合参数会选择基础四文件，须先构建对应版本。`ICP_STABLE_STREAMS` 支持 1、2、4 路，`ICP_STABLE_ROUNDS` 支持 1～12 轮。两个新命令只撤去模拟器在有 SDK 连接时的二次强制终止，由测试页另行回收模拟壳线程的 Blob URL。不开启改写 SDK 或 Worker 的单项实验，`ICP_CONTROL` 只允许 `baseline`，候选稳态保持 `ICP_STABLE_STOP=sdk`、`ICP_STABLE_CLOCK=off`、`ICP_STABLE_DRAW=off`、`ICP_WASM_DELIVERY=original` 这组默认值。最后一项表示不额外改写候选传输逻辑，实际改件以清单为准。
+
+`dist/reports/` 内按 `cycles-bridge-*.json`、`stability-*-sdk-*-bridge-*.json` 查找，Firefox 另有后缀。`files` 是锁定基线，`overrides` 是本次组合改件摘要，`variant` 标记组合。不同源码但相同选项会覆盖同名报告，保留证据时先另存。开停逐轮核对两只线程的 101 和私有端口确认，Chromium 另记录强制回收后的堆。稳态不主动回收，也不向候选线程注入读取线性内存的函数。Firefox 无 CDP 进程或堆读数，相应位置保留空值。原件仍用 `test:cycles` 和 `test:stability`。
 
 ## 一、先分清构建输入
 

@@ -322,6 +322,22 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 [中英文回放](../ICP-React/tests/e2e/sdk-speech.spec.ts)在每段末尾附加 160 点弱信号，逐包核对原始回调，另从实际提交的音频缓冲中辨识尾标。`tailSamples` 为 160 才能确定完整排程，未识别时 `tailDelayMs` 记为 `null`。`peakAheadMs` 的 130 ms 上限只管已经排入音频设备时间轴的部分。未排队列、网络和声卡输出仍会影响听到声音的时间。
 
+### 37. 关掉 VideoFrame 后为什么还要撤销绘制任务
+
+解码 Worker 用 115 把已解码的 `VideoFrame` 句柄交给主线程。页端的零毫秒定时器只表示尽快执行，后台标签可能很久都轮不到。此时只关帧，定时器仍会保留对旧连接和回调的引用。另一个边界是播放器在同步绘制时触发挂断，原 `onclose` 会把外层连接变量置空，返回后继续通过它写入绘制耗时就可能抛错。
+
+1. [queueVideoDraw](../ICP-React/src/sdk/bridge/video-draw.ts)把撤销函数记在当前连接。等定时器真正启动才读 `bitmap`，因为 [refreshPendingFrame](../ICP-React/src/sdk/bridge/frame-flow.ts) 可能已用同路更大序号的新帧替换它并关闭旧帧。只换已解码的输出，不改变压缩帧、参考帧或解码顺序。
+2. 绘制前断开，先撤销任务，再通过 [closePendingFrame](../ICP-React/src/runtime/media/frame-owner.ts) 清空位置、解除忙标记并关闭当前帧。排程失败或登记尺寸时抛错也要归还尚未交出的句柄。115 不新增 131，软件帧 112 仍按原序号回 130。
+3. 一旦任务启动，就解除撤销函数并以本次连接作为局部参数。取帧后先清空待绘位置，[renderFrame](../ICP-React/src/runtime/media/frame-owner.ts) 给多个同步消费者各自可关闭的克隆句柄，最后归还原帧。克隆共享图像数据。首个播放器挂断不会让下一位拿到已关闭的句柄，原统计仍能在本连接上结束。异步保存画面的场景不能直接套用这条规则。
+
+在 `ICP-React/` 构建独立候选后运行 `npm run test:sdk -- --grep '十六路 115'`。观察[独立宿主](../ICP-React/tests/e2e/sdk-pending.ts)的 16 条旧连接待绘是否清空、新连接两个消费者是否各读取一次、两代连接是否只发原停止消息。另用 `--grep '16 个播放器'` 观察 `sdk-wall-*.json`。`worst.workMs` 是最慢间隔内前一批同步工作，`waitMs` 是返回到下一批开始的时间，包含主动等待和调度延迟。两者之和等于 `gap`。它们不能证明解码器、GPU 或显示器哪一段最慢。
+
+### 38. 断档后如何区分数字静音和弱音
+
+播放端只能可靠读到本路的 `AudioContext.currentTime`。若一段已排入设备的声音早已结束，而迟到包仍从静音开始，按原长度重新播放所有静音会继续推迟后面的声音。[shouldSkipQuiet](../ICP-React/src/sdk/audio/adaptive-output.ts) 只对 8 kHz 单声道、每包 160 点的本地播放副本生效。先确认连续六包都在 ±8 以内且已保留，队列耗尽、上次排程结束至少 120 ms。恢复时保留两个完整包用于起播，只有在首个 20 ms 窗口内又连续补进相同数字静音，才额外省去最多六包。此后仍按原来 160 ms 水位判断。设备暂停、显式时标、非标准块或一个点超过 ±8 都会中断连续静音计数。原始 PCM 透传和录音不经过这一步。
+
+另一个门限仅用于节省计算。[belowEnergyFloor](../ICP-React/src/sdk/audio/period-overlap.ts) 利用方差不超过极差平方的四分之一。整包极差小于 512 时，任一 64 点窗口的交流有效值都小于原门限 256，可略过周期搜索，完整保留这段声音。极差刚好 512 时仍需原判定。用 `npm test -- tests/unit/adaptive-output.test.ts` 可核对偏置方波、极弱信号、单包迟到与设备暂停。`gapQuietFrames` 是 `skippedQuietFrames` 的子集，统计缩短量时不要重复相加。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。
