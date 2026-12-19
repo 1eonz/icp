@@ -12,6 +12,7 @@ import { project, sha256, within } from './runtime.ts';
 import { workerOption } from './wasm-pair.ts';
 
 const steps = [1, 2, 4, 9, 16, 16, 16];
+const soakSteps = [1, 2, 4, 9, 16];
 type Stage = {
   count: number;
   elapsedMs: number;
@@ -34,7 +35,7 @@ interface Report {
  * 核对整轮数据与本次六文件摘要。只判定预定采样和停流是否完成，不给未知显卡设定合格帧率。
  * 文件不匹配或结构缺失属于脚本错误。资源保护属于未测完，保留其停止原因供现场人员核对。
  */
-export function reviewWall(report: Report, expected: Record<string, string>, engine: string) {
+export function reviewWall(report: Report, expected: Record<string, string>, engine: string, soak = false) {
   if (
     report.engine !== engine ||
     Object.keys(expected).length !== 6 ||
@@ -44,14 +45,16 @@ export function reviewWall(report: Report, expected: Record<string, string>, eng
     throw new Error('报告不属于当前浏览器或六文件组合');
   const blocked = report.rows.find((row) => row.status !== 'complete' || row.reason);
   if (blocked) return blocked.count + ' 路 ' + (blocked.reason || blocked.status);
-  if (report.rows.length !== steps.length || report.summary.length !== steps.length)
-    return '未完成全部档位和三轮十六路';
-  for (const [index, count] of steps.entries()) {
+  const planned = soak ? soakSteps : steps;
+  if (report.rows.length !== planned.length || report.summary.length !== planned.length)
+    return soak ? '未完成八小时十六路' : '未完成全部档位和三轮十六路';
+  for (const [index, count] of planned.entries()) {
     const stage = report.summary[index]!;
+    const required = count < 16 ? 10000 : soak ? 28800000 : 60000;
     if (
       stage.count !== count ||
       report.rows[index]!.count !== count ||
-      !(stage.elapsedMs >= (count === 16 ? 60000 : 10000)) ||
+      !(stage.elapsedMs >= required) ||
       !(stage.inputFps > 0 && stage.slowestFps > 0 && stage.maxGapMs >= 0) ||
       stage.unclosed !== 0 ||
       stage.stopAcknowledged !== 2 * count ||
@@ -75,13 +78,48 @@ async function preflight() {
   }
 }
 
-/** 只接受 64 MiB 的基准或 RTP 组。复用独立预览的清单核验和浏览器启动器，不登录、不调用发布脚本。 */
-async function run() {
-  const args = process.argv.slice(2);
+/** 长稳必须指定唯一的浏览器和分辨率，避免一次误启动 32 小时。普通复测仍按旧四组计划运行。 */
+export function wallPlan(args: string[]) {
   const wasm = workerOption(args, true) ?? 'rtp';
-  if (args.length > 1 || (args.length && args[0] !== '--wasm=' + wasm) || !['64', 'rtp'].includes(wasm))
-    throw new Error('仅支持 --wasm=64 或 --wasm=rtp');
-  const combo = await mediaCandidate({ bridge: true, capture: true, transfer: true, wasm });
+  const sdk = args.includes('--sdk');
+  const noSurface = args.includes('--no-surface');
+  const long = args.find((arg) => arg.startsWith('--soak='));
+  const match = long?.match(/^--soak=(chromium|firefox)-(720|1080)$/);
+  const allowed = new Set(['--sdk', '--wasm=' + wasm, ...(sdk ? ['--no-surface'] : []), ...(match ? [long!] : [])]);
+  if (
+    args.some((arg) => !allowed.has(arg)) ||
+    new Set(args).size !== args.length ||
+    !['64', 'rtp'].includes(wasm) ||
+    (sdk && wasm !== 'rtp')
+  )
+    throw new Error('请选择 --wasm=64、--wasm=rtp 或 --sdk，可加 --soak=chromium-1080 等指定单组八小时长稳');
+  return {
+    wasm,
+    sdk,
+    noSurface,
+    soak: !!match,
+    engines: match ? [match[1]!] : ['chromium', 'firefox'],
+    heights: match ? [Number(match[2])] : [720, 1080],
+  };
+}
+
+/** 复用隔离站点和浏览器启动器，SDK 组的六个变更摘要必须与独立构建一致，不登录或发布。 */
+async function run() {
+  const { wasm, sdk, noSurface, soak, engines, heights } = wallPlan(process.argv.slice(2));
+  const combo = await mediaCandidate({
+    bridge: true,
+    capture: true,
+    transfer: true,
+    wasm,
+    surface: sdk && !noSurface,
+    speech: sdk,
+    flow: sdk,
+  });
+  if (sdk) {
+    const files = await (await import('./sdk-runtime.ts')).sdkRuntime(false, false, noSurface);
+    for (const [name, bytes] of combo)
+      if (!bytes.equals(files.get(name) ?? Buffer.alloc(0))) throw new Error('独立 SDK 与压测组合不一致 ' + name);
+  }
   const expected = Object.fromEntries(Array.from(combo, ([name, body]) => [name, sha256(body)]));
   const reports = within(project, 'dist/reports');
   mkdirSync(reports, { recursive: true });
@@ -98,6 +136,11 @@ async function run() {
         {
           status,
           wasm,
+          sdk,
+          noSurface,
+          soak,
+          engines,
+          heights,
           physicalMiB,
           memory,
           expected,
@@ -118,7 +161,7 @@ async function run() {
   // 忽略上一轮手工实验的参数。每轮保持相同喂流、窗口、观察时间和私有端口确认，禁止混入单项替换。
   const clean = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ICP_')));
   let incomplete = false;
-  for (const engine of ['chromium', 'firefox']) {
+  for (const engine of engines) {
     const result = spawnSync(
       process.execPath,
       [
@@ -127,6 +170,10 @@ async function run() {
         '--capture',
         '--transfer',
         '--wasm=' + wasm,
+        ...(sdk && !noSurface ? ['--surface'] : []),
+        ...(sdk ? ['--speech', '--flow'] : []),
+        // 长稳时关闭逐步录制，保留心跳与定期摘要，避免测试工具自身缓存八小时画面。
+        ...(soak ? ['--trace=off', '--grep', '分档播放与安全停止 ' + heights[0]] : []),
         '--output=dist/reports/' + batch + '/playwright-' + engine,
       ],
       {
@@ -139,9 +186,10 @@ async function run() {
           ICP_WALL_BATCH: batch,
           ICP_LADDER_MAX: '16',
           ICP_LADDER_SECONDS: '10',
-          ICP_LADDER_LAST_SECONDS: '60',
-          ICP_LADDER_ROUNDS: '3',
-          ICP_LADDER_COOL_SECONDS: '30',
+          ICP_WALL_SOAK: soak ? '1' : '0',
+          ICP_LADDER_LAST_SECONDS: soak ? '28800' : '60',
+          ICP_LADDER_ROUNDS: soak ? '1' : '3',
+          ICP_LADDER_COOL_SECONDS: soak ? '60' : '30',
         },
       },
     );
@@ -149,13 +197,13 @@ async function run() {
       save(engine + ' 测试失败');
       throw result.error ?? new Error(engine + ' 测试异常退出，请查看该批次的逐档记录');
     }
-    for (const height of [720, 1080]) {
+    for (const height of heights) {
       const files = readdirSync(folder).filter(
         (name) => name.startsWith('ladder-' + engine + '-' + height + '-') && name.endsWith('.json'),
       );
       if (files.length !== 1) throw new Error('本轮分档报告缺失或重复');
       const data: Report = JSON.parse(readFileSync(within(folder, files[0]!), 'utf8'));
-      const reason = reviewWall(data, expected, engine);
+      const reason = reviewWall(data, expected, engine, soak);
       if (reason) incomplete = true;
       results.push({ engine, version: data.browser, height, reason, file: files[0], summary: data.summary });
       console.log(engine, height, reason || '采样完成');
@@ -163,7 +211,7 @@ async function run() {
       save('尚未完成');
     }
   }
-  save(incomplete ? '未完成全部采样' : '四组采样完成，需复核实绘与停顿');
+  save(incomplete ? '未完成全部采样' : '计划采样完成，需复核实绘与停顿');
   return incomplete ? 2 : 0;
 }
 

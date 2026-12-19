@@ -12,7 +12,9 @@ import { withDecoderTransfer } from './decoder-output.ts';
 import { withDeviceSwitch } from './device-switch.ts';
 import { withVoiceSessions } from './voice-session.ts';
 import { verifiedWorker, workerOption, workerSignatures, type WorkerBuild } from './wasm-pair.ts';
+import { withVideoSurfaces } from './video-surface.ts';
 import { withSoftwareFrames } from './software-frame.ts';
+import { withCopyLimit, withLatestFrame, withLinkRetirement, withPlayerStop } from './frame-flow.ts';
 
 /** 只认可已读过的 .090 多窗口输入。即使运行锁后续升级，也需人工核对装配位置后再调整本清单。 */
 export const bridgeFiles = {
@@ -44,16 +46,18 @@ function assemble(path: string, input: string, transform: (source: string) => st
 }
 
 /** 三份脚本属于同一组。拒绝只更新页面而遗漏任一确认端，避免所有通话都落入超时强制终止。 */
-function buildBridge(transfer: boolean, capture: boolean) {
+function buildBridge(transfer: boolean, capture: boolean, flow: boolean) {
   const { page, transport, decoder } = bridgeFiles;
   const script = assemble(page.path, page.input, (source) => {
     const guarded = withMediaBridge(source, capture);
-    return capture ? withDeviceSwitch(withVoiceSessions(guarded)) : guarded;
+    const voice = capture ? withDeviceSwitch(withVoiceSessions(guarded)) : guarded;
+    return flow ? withLinkRetirement(withLatestFrame(voice)) : voice;
   });
   const rtp = assemble(transport.path, transport.input, (source) => withWorkerShutdown(source, false));
   const video = assemble(decoder.path, decoder.input, (source) => {
     const guarded = withSoftwareFrames(withWorkerShutdown(source, true));
-    return transfer ? withDecoderTransfer(guarded) : guarded;
+    const output = transfer ? withDecoderTransfer(guarded) : guarded;
+    return flow ? withCopyLimit(output) : output;
   });
   checkMediaRoutes('sdk', {
     page: inspectMediaMessages('sdk', 'page', script.data.toString()),
@@ -78,28 +82,42 @@ interface CandidateOptions {
   bridge?: boolean;
   transfer?: boolean;
   capture?: boolean;
+  /** 缩放表面复用与音频追赶可独立关闭，历史组合摘要必须保持相同。 */
+  surface?: boolean;
+  speech?: boolean;
+  /** 每路独立的软件帧复制和页面待绘上限。 */
+  flow?: boolean;
   wasm?: WorkerBuild;
 }
 
-/** 内容地址与清单一起复核，校验依据由当前源码重算，不能用待测目录自行生成期望摘要。 */
-export async function mediaCandidate({
-  create = false,
+/** 直接从已锁定的 SDK 输入组装内存副本。独立 SDK 和调试站点共用这一入口，无须读取 React 页面。 */
+export async function compileMedia({
   bridge = false,
   transfer = false,
   capture = false,
+  surface = false,
+  speech = false,
+  flow = false,
   wasm = 'original',
 }: CandidateOptions = {}) {
+  if ((surface || speech || flow) && (!bridge || !capture || !transfer || wasm !== 'rtp'))
+    throw new Error('播放器专项仅用于带采集、转移和 RTP 的完整组合');
   if ((transfer || capture || wasm !== 'original') && !bridge)
     throw new Error('只能在完整多窗口组合候选内启用附加选项');
-  const dist = within(project, 'dist');
-  if (!existsSync(dist) || lstatSync(dist).isSymbolicLink()) throw new Error('请先构建独立的本地 Demo');
-  verifyDemoReceipt(output);
-  verifyOutput();
-  const transform = await preparePlayerCandidate({ bounded: true, inlineFix: true, capture });
-  const files = [assemble(playerPath, playerBaseline, transform)];
+  const transform = await preparePlayerCandidate({ bounded: true, inlineFix: true, capture, adaptive: speech });
+  const files = [
+    assemble(playerPath, playerBaseline, (source) => {
+      const base = transform(source);
+      const player = flow ? withPlayerStop(base) : base;
+      return surface ? withVideoSurfaces(player) : player;
+    }),
+  ];
   const changes = ['pcm-output', 'wasm-inline-buffer'];
+  if (surface) changes.push('video-surface');
+  if (speech) changes.push('speech-catchup');
   if (bridge) {
-    files.push(...buildBridge(transfer, capture));
+    files.push(...buildBridge(transfer, capture, flow));
+    if (flow) changes.push('software-copy-limit', 'latest-pending-frame', 'link-retirement');
     changes.push('opening-release', 'frame-owner', 'worker-stop', 'software-frame');
     // 单独内容地址。启用转移后仍只改变原四个候选文件，随时可回退到不带转移的同一组合。
     if (transfer) changes.push('decoder-transfer');
@@ -116,6 +134,17 @@ export async function mediaCandidate({
     }
     changes.push('worker-wasm-' + wasm);
   }
+  return { files, changes };
+}
+
+/** 只有预览站点需要额外核对 Demo 回执。原有内容地址、清单及相对请求路径保持不变。 */
+export async function mediaCandidate(options: CandidateOptions = {}) {
+  const { create, bridge, transfer, capture, surface, speech, flow, wasm = 'original' } = options;
+  const dist = within(project, 'dist');
+  if (!existsSync(dist) || lstatSync(dist).isSymbolicLink()) throw new Error('请先构建独立的本地 Demo');
+  verifyDemoReceipt(output);
+  verifyOutput();
+  const { files, changes } = await compileMedia(options);
   const folders = new Set<string>();
   for (const { path } of files) {
     const parts = path.split('/');
@@ -142,7 +171,14 @@ export async function mediaCandidate({
   if (!existsSync(root)) {
     if (!create) {
       const command = bridge ? 'build:bridge' : 'build:media';
-      const extra = [transfer && '--transfer', capture && '--capture', wasm !== 'original' && '--wasm=' + wasm]
+      const extra = [
+        transfer && '--transfer',
+        capture && '--capture',
+        surface && '--surface',
+        speech && '--speech',
+        flow && '--flow',
+        wasm !== 'original' && '--wasm=' + wasm,
+      ]
         .filter(Boolean)
         .join(' ');
       throw new Error('缺少与当前源码一致的候选，请先运行 npm run ' + command + (extra ? ' -- ' + extra : ''));
@@ -167,6 +203,9 @@ export async function mediaCandidate({
 if (import.meta.main)
   await mediaCandidate({
     create: !process.argv.includes('--verify'),
+    surface: process.argv.includes('--surface'),
+    speech: process.argv.includes('--speech'),
+    flow: process.argv.includes('--flow'),
     bridge: process.argv.includes('--bridge'),
     transfer: process.argv.includes('--transfer'),
     capture: process.argv.includes('--capture'),

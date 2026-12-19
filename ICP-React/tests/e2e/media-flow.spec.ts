@@ -73,6 +73,84 @@ const builtBridge = process.env.ICP_TEST_BRIDGE === '1';
 const builtTransfer = process.env.ICP_TEST_TRANSFER === '1';
 const bridgeLabel = process.env.ICP_TEST_VARIANT || 'bridge';
 const callSuite = builtBridge ? '@media-bridge' : '@media-calls';
+
+if (process.env.ICP_TEST_FLOW === '1') {
+  /** 不重写 Worker 或 SDK 响应。两张真实 115 同时到页，定时绘制前旧帧应已关闭，新帧可用。 */
+  test('@media-bridge 同一路两帧同时待绘时保留较新帧', async ({ page }) => {
+    test.setTimeout(90000);
+    await page.addInitScript(installFrameProbe, {
+      ackAfterClose: false,
+      delayMs: 0,
+      pairFirst: true,
+      revokeOnStop: true,
+    });
+    await open(page);
+    await start(page);
+    const widths = await page.evaluate(() => (window as unknown as { pairedFrames: number[] }).pairedFrames);
+    expect(widths).toEqual([0, 1920]);
+    const { frames } = await stop(page);
+    expect(frames.frameReceived).toBeGreaterThanOrEqual(2);
+    expect(frames.frameDrawn).toBeGreaterThan(0);
+    expect(frames.frameClosed).toBe(frames.frameReceived);
+    expect(frames.frameAck).toBe(0);
+  });
+
+  /** 使用真实播放器与采集器。先让第三方 onStop 同步抛错，再以同一 cid 和容器正常入会、退出。 */
+  test('@media-bridge 视频电话停止回调抛错后仍归还资源并原位入会', async ({ page }) => {
+    test.setTimeout(100000);
+    await page.addInitScript(trackMediaResources);
+    await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
+    await open(page);
+    await start(page);
+    await finishWarmup(page);
+    await page.evaluate(observeBusiness);
+    await page.evaluate(() => {
+      const host = window as unknown as MediaWindow & { MspPlayer: new (...args: unknown[]) => { onStop: () => void } };
+      host.chooseCall('video', false, 3003);
+      const original = host.MspPlayer;
+      // 只改下一位实例的回调，第二次入会使用原构造器和回调。
+      host.MspPlayer = new Proxy(original, {
+        construct(target, args) {
+          host.MspPlayer = original;
+          const player = new target(...args);
+          const previous = player.onStop;
+          player.onStop = () => {
+            previous.call(player);
+            throw new Error('本机停止回调异常');
+          };
+          return player;
+        },
+      });
+    });
+    await start(page);
+    const failure = await page.evaluate(() => {
+      try {
+        (window as unknown as MediaWindow).closeCall();
+      } catch (error) {
+        return (error as Error).message;
+      }
+      return '';
+    });
+    expect(failure).toBe('本机停止回调异常');
+    // 在模拟器额外清理前验证，不能让它代替 SDK 回收线程。
+    const read = () => page.evaluate(() => (window as unknown as MediaWindow).callStats);
+    await expect.poll(() => page.workers().length).toBe(0);
+    const after = await read();
+    expect(after.capturesStopped).toBe(1);
+    expect(after.audioClosed).toBe(after.audioCreated);
+    expect(after.workersClosed).toBe(after.workersCreated);
+    await stop(page);
+    await page.evaluate(() => (window as unknown as MediaWindow).chooseCall('conference', false, 3006));
+    await start(page);
+    await page.evaluate(() => (window as unknown as MediaWindow).closeCall());
+    await expect.poll(() => page.workers().length).toBe(0);
+    const done = await read();
+    expect(done.capturesStopped).toBe(2);
+    expect(done.audioClosed).toBe(done.audioCreated);
+    const { frames } = await stop(page);
+    expect(frames.frameClosed).toBe(frames.frameReceived);
+  });
+}
 // 固定在第一次 115 入队和绘制之间挂断，复现线程归零但帧没关闭的窗口，不以最终内存猜测所有权。
 for (const guard of builtBridge ? [true] : [false, true]) {
   test(callSuite + ' 待绘帧释放 ' + (guard ? '保护' : '原版'), async ({ page, baseURL, browserName }) => {
@@ -155,7 +233,8 @@ test('@media-compare 离屏转换同帧像素、时标与归还', async ({ page,
 for (const height of [720, 1080]) {
   test('@media-ladder 分档播放与安全停止 ' + height, async ({ page, baseURL }) => {
     // 最高档最多再重复九轮，逐档无响应与内存保护仍然独立生效。
-    test.setTimeout((builtBridge ? 16 : 7) * 430000);
+    // 八小时模式仅执行一轮最高档。长时间播放不改变单次页面无响应与系统内存的保护门限。
+    test.setTimeout(process.env.ICP_WALL_SOAK === '1' ? 9 * 3600000 : (builtBridge ? 16 : 7) * 430000);
     const incomplete = await runLadder(page, baseURL!, height, environment(page));
     if (builtBridge && incomplete) test.skip(true, incomplete);
   });

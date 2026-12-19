@@ -38,6 +38,7 @@ type Options = {
   pause?: 'delivery' | 'main';
   sustained: boolean;
   recovery: boolean;
+  noisy: boolean;
   pauseMs: number;
 };
 
@@ -53,6 +54,7 @@ export async function localAudioLoop({
   pause,
   sustained,
   recovery,
+  noisy,
   pauseMs,
 }: Options) {
   const module = (await import(path)) as Module;
@@ -67,7 +69,21 @@ export async function localAudioLoop({
   const tone = source.createOscillator();
   const volume = source.createGain();
   const stream = source.createMediaStreamDestination();
-  tone.frequency.value = 440;
+  tone.frequency.value = noisy ? 200 : 440;
+  // 固定种子的低电平底噪，峰值约满幅 0.35%，实测数字静音判断无法命中。
+  const background = source.createBufferSource();
+  if (noisy) {
+    const buffer = source.createBuffer(1, source.sampleRate, source.sampleRate);
+    const samples = buffer.getChannelData(0);
+    let seed = 523;
+    for (let i = 0; i < samples.length; i++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      samples[i] = (seed / 2 ** 32 - 0.5) * 0.007;
+    }
+    background.buffer = buffer;
+    background.loop = true;
+    background.connect(stream);
+  }
   volume.gain.value = 0;
   tone.connect(volume).connect(stream);
   const devices = navigator.mediaDevices;
@@ -123,11 +139,19 @@ export async function localAudioLoop({
     let offset = 0;
     let signal = false;
     let activeMs = 0;
+    let cycles = 0;
+    let below = false;
     return {
       push(data: Int16Array | Float32Array) {
         const threshold = data instanceof Int16Array ? 328 : 0.01;
         for (const sample of data) {
           if (Math.abs(sample) > threshold) signal = true;
+          // 仅统计先越过负门限再越过正门限的周期，低幅底噪不会被当成高频音调。
+          if (sample < -threshold) below = true;
+          if (below && sample > threshold) {
+            cycles++;
+            below = false;
+          }
           if (++offset === rate / 100) {
             if (signal) activeMs += 10;
             signal = false;
@@ -136,6 +160,7 @@ export async function localAudioLoop({
         }
       },
       read: () => activeMs,
+      frequency: () => (activeMs ? (1000 * cycles) / activeMs : 0),
     };
   }
   const decodedActivity = activity();
@@ -209,6 +234,7 @@ export async function localAudioLoop({
   try {
     await source.resume();
     tone.start();
+    if (noisy) background.start();
     const opening = performance.now();
     player = new module.MspPlayer({
       rtpConfig: { cid },
@@ -293,13 +319,15 @@ export async function localAudioLoop({
     const contextRate = recorder.audioContext.sampleRate;
     const startSec = source.currentTime + 0.5;
     const starts: number[] = [];
+    // 额外延长 8 秒持续输入，使 12.5% 追赶有足够时间消化约一秒积压，第三个起音仍留出完整间隔。
+    const extra = noisy ? 8 : 0;
     for (let i = 0; i < pulses; i++) {
-      // 静音组第二次起音持续 150 ms。长音组从 0.6 s 持续至 2.35 s，覆盖整段阻塞，
-      // 再留 450 ms 安静时间供第三次起音配对。原版和候选使用相同波形。
-      const tick = startSec + 0.6 * i + (pause && i >= 2 ? 1.6 : 0);
+      // 静音组第二次起音持续 150 ms。长音从 0.6 s 开始，普通组到 2.35 s，带底噪组到 10.35 s。
+      // 再留 450 ms 低电平间隔供第三次起音配对。原版和候选使用相同波形。
+      const tick = startSec + 0.6 * i + (pause && i >= 2 ? 1.6 + extra : 0);
       starts.push(tick * 1000);
       volume.gain.setValueAtTime(0.2, tick);
-      volume.gain.setValueAtTime(0, tick + (sustained && i === 1 ? 1.75 : 0.15));
+      volume.gain.setValueAtTime(0, tick + (sustained && i === 1 ? 1.75 + extra : 0.15));
     }
     if (pause) {
       await until(() => source.currentTime >= startSec + 1, '等待两次基线起音');
@@ -327,7 +355,7 @@ export async function localAudioLoop({
     await until(
       () => scheduled.length >= pulses && source.currentTime * 1000 > starts.at(-1)! + 250,
       '回环起音计数',
-      pulses * 800 + 12000,
+      pulses * 800 + 12000 + extra * 1000,
     );
     await active.stop();
     capture = undefined;
@@ -337,7 +365,9 @@ export async function localAudioLoop({
     // 额外等待原排程收尾，未送入节点的部分含最后不足一块的尾部。不能把此差额全部解释为丢失语音。
     await new Promise((done) => setTimeout(done, pause ? 1600 : 200));
     // 只有保音实验页注入了弱引用。停流前读取队尾，以免 destroy 清空不足一块的尾音而误判损失。
-    type Probe = { stats: { skippedQuietFrames: number; droppedFrames: number; queuedFrames: number } };
+    type Probe = {
+      stats: { skippedQuietFrames: number; shortenedFrames?: number; droppedFrames: number; queuedFrames: number };
+    };
     const diagnostic = window as Window & { __pcmProbes?: WeakMap<object, Probe> };
     const playback = recovery ? diagnostic.__pcmProbes?.get(pcm)?.stats : undefined;
     player.stop();
@@ -373,11 +403,14 @@ export async function localAudioLoop({
       pauseMs: pause ? pauseMs : 0,
       voiced: sustained
         ? {
+            decodedHz: noisy ? decodedActivity.frequency() : undefined,
+            scheduledHz: noisy ? scheduledActivity.frequency() : undefined,
             decodedMs: decodedActivity.read(),
             scheduledMs: scheduledActivity.read(),
             missingMs: decodedActivity.read() - scheduledActivity.read(),
           }
         : undefined,
+      noisy,
       recovery: playback,
       peakAheadMs,
       scheduledSamples,
@@ -403,6 +436,10 @@ export async function localAudioLoop({
     window.AudioContext = Native;
     host.MSP_GLOBAL_WASM_INSTANCE = previous;
     tone.stop();
+    if (noisy) {
+      background.stop();
+      background.disconnect();
+    }
     tone.disconnect();
     volume.disconnect();
     for (const track of stream.stream.getTracks()) track.stop();

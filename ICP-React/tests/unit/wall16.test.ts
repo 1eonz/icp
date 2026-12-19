@@ -2,9 +2,38 @@
  * 只验证现场报告的完成判断。以下全部是构造计数，用于防止跳过、部分执行或跨组合摘要被当成实测通过。
  */
 import { expect, test } from 'vitest';
-import { reviewWall } from '../../build/wall16';
+import { reviewWall, wallPlan } from '../../build/wall16';
 
 const expected = { page: '1', player: '2', rtp: '3', decoder: '4', glue: '5', wasm: '6' };
+
+/** 长稳只选择一个明确的浏览器和分辨率。原有短测不能冒充八小时，停流仍要逐路核对。 */
+test('长稳单独验收时间、清理和选项，旧测试的四组参数保持不变', () => {
+  expect(wallPlan([])).toMatchObject({
+    engines: ['chromium', 'firefox'],
+    heights: [720, 1080],
+    soak: false,
+    sdk: false,
+  });
+  expect(wallPlan(['--sdk', '--soak=firefox-1080'])).toMatchObject({
+    engines: ['firefox'],
+    heights: [1080],
+    soak: true,
+    sdk: true,
+    noSurface: false,
+  });
+  // 同一六文件候选允许单独换回每路画布。普通组禁止携带本参数，避免误读原对照路径。
+  expect(wallPlan(['--sdk', '--no-surface'])).toMatchObject({ sdk: true, noSurface: true });
+  expect(() => wallPlan(['--no-surface'])).toThrow();
+  for (const args of [['--sdk', '--wasm=64'], ['--sdk', '--sdk'], ['--soak=firefox'], ['--soak=chrome-1080']])
+    expect(() => wallPlan(args)).toThrow();
+  const data = report();
+  data.rows.length = data.summary.length = 5;
+  expect(reviewWall(data, expected, 'chromium', true)).toContain('第 5 档');
+  data.summary[4]!.elapsedMs = 28800000;
+  expect(reviewWall(data, expected, 'chromium', true)).toBe('');
+  data.summary[4]!.remaining = 1;
+  expect(reviewWall(data, expected, 'chromium', true)).toContain('第 5 档');
+});
 
 /** 预期四档预热加三次十六路。每路应有 RTP 和解码线程各一次确认，帧和线程均须归零。 */
 function report() {

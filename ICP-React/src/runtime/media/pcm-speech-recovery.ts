@@ -1,5 +1,6 @@
 /**
- * 仅用于 8 kHz PCMA 本机回环的保音对照。原 350 ms 策略在长阻塞时会直接舍弃最旧语音。
+ * 8 kHz 单声道的静音追赶，供本机保音对照及独立 SDK 自适应播放候选复用。
+ * 原 350 ms 策略在长阻塞时会直接舍弃最旧语音。
  * 此处给连续音临时保留 1.5 秒，在后续数字静音中追赶。超出硬上限仍由原环形队列淘汰最旧样本。
  * 只影响播放副本，解码、录音、透传、Web Audio 排程上限与销毁职责继续由外层和基类管理。
  */
@@ -18,7 +19,7 @@ function digitalSilence(samples: PcmSamples) {
   return true;
 }
 
-/** 只由测试装配器显式替换本地播放调度类。每个播放器拥有自己的静音计数，不在同号重开时沿用。 */
+/** 每个播放器单独记录静音包。同号重开时重新创建，常规站点仍使用锁定播放器。 */
 export class PcmAudioScheduler extends BoundedScheduler {
   private quietFrames = 0;
   private skippedQuietFrames = 0;

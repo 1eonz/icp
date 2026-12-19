@@ -19,6 +19,8 @@ export interface PlayerOptions {
   diagnostics?: boolean;
   /** 只在合成 PCMA 回环观察有效音损失。须同时开启诊断，禁止作为默认组合发布。 */
   speechRecovery?: boolean;
+  /** 独立的音频追赶候选，仅在明确选择的采集组合中使用。 */
+  adaptive?: boolean;
   /** 仅供显式开启的组合候选使用，单项播放对照保持原采集路径。 */
   capture?: boolean;
 }
@@ -26,22 +28,26 @@ export interface PlayerOptions {
 export { replaceOnce } from './replace-once.ts';
 
 /** Vite 只打包新的 TypeScript 播放实现。独立闭包放在原模块内，播放器无需额外请求或 React 依赖。 */
-async function buildAudioAdapter(speechRecovery: boolean) {
+async function buildAudioAdapter(speechRecovery: boolean, adaptive: boolean) {
   const result = await build({
     configFile: false,
     logLevel: 'error',
     publicDir: false,
-    // 仅这个测试产物在 PCMPlayer 的适配入口切换调度类。子类仍引用同一环形队列和排程器。
-    resolve: speechRecovery
-      ? {
-          alias: [
-            {
-              find: /^\.\.\/\.\.\/runtime\/media\/pcm-audio-scheduler$/,
-              replacement: within(project, 'src/runtime/media/pcm-speech-recovery.ts'),
-            },
-          ],
-        }
-      : undefined,
+    // 仅在选定产物的 PCMPlayer 适配入口切换调度类。子类仍引用同一环形队列和排程器。
+    resolve:
+      speechRecovery || adaptive
+        ? {
+            alias: [
+              {
+                find: /^\.\.\/\.\.\/runtime\/media\/pcm-audio-scheduler$/,
+                replacement: within(
+                  project,
+                  adaptive ? 'src/sdk/audio/adaptive-output.ts' : 'src/runtime/media/pcm-speech-recovery.ts',
+                ),
+              },
+            ],
+          }
+        : undefined,
     build: {
       target: 'es2022',
       lib: { entry: within(project, 'src/sdk/audio/pcm-output.ts'), formats: ['iife'], name: 'icpAudioCandidate' },
@@ -61,10 +67,12 @@ export async function preparePlayerCandidate({
   inlineFix,
   diagnostics = false,
   speechRecovery = false,
+  adaptive = false,
   capture = false,
 }: PlayerOptions) {
   if (speechRecovery && (!bounded || !diagnostics)) throw new Error('保音对照仅供本机诊断');
-  const adapter = bounded ? await buildAudioAdapter(speechRecovery) : '';
+  if (adaptive && (!bounded || !capture || speechRecovery)) throw new Error('语音追赶仅支持独立的采集组合');
+  const adapter = bounded ? await buildAudioAdapter(speechRecovery, adaptive) : '';
   return (source: string) => {
     if (sha256(Buffer.from(source)) !== playerBaseline) throw new Error('播放器候选仅支持已核对的多窗口 .090 快照');
     let result = source;

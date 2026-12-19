@@ -78,7 +78,10 @@ if (run && !/^[1-9]\d?$/.test(run)) throw new Error('实验编号可选 1 至 99
 const seconds = Number(process.env.ICP_LADDER_SECONDS || 10);
 // 先通过低档的保护检查，只有上限档延长稳态时间。长测可关闭逐帧计时以控制观测成本。
 const lastSeconds = Number(process.env.ICP_LADDER_LAST_SECONDS || seconds);
-if (!Number.isInteger(lastSeconds) || lastSeconds < seconds || lastSeconds > 300)
+const soak = process.env.ICP_WALL_SOAK === '1';
+if (soak && (!bridge || maximum !== 16 || lastSeconds !== 28800 || !process.env.ICP_WALL_BATCH))
+  throw new Error('长稳模式只允许整组入口进行 16 路八小时验证');
+if (!Number.isInteger(lastSeconds) || lastSeconds < seconds || (!soak && lastSeconds > 300))
   throw new Error('末档采样不能短于前档或超过 300 秒');
 if (timeline && lastSeconds > 60) throw new Error('逐帧计时适用于 60 秒以内的稳态观察，请关闭该选项后进行长测');
 if (!levels.includes(maximum) || !Number.isInteger(seconds) || seconds < 5 || seconds > 300)
@@ -86,6 +89,7 @@ if (!levels.includes(maximum) || !Number.isInteger(seconds) || seconds < 5 || se
 
 // 同一页面依次完成低档保护检查后重复最高档，核对同号重开、停流回落和长尾占用。
 const repeats = Number(process.env.ICP_LADDER_ROUNDS || 1);
+if (soak && repeats !== 1) throw new Error('八小时长稳仅允许单轮');
 if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10 || (repeats !== 1 && !bridge))
   throw new Error('仅组合分档可重复最高档，轮数为 1 至 10');
 if (bridge && (guard || trace || scale !== 'off' || process.env.ICP_LADDER_CLOCK === 'original' || maximum > 16))
@@ -316,13 +320,16 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
         }, 350);
       });
 
+      // 长稳仍每秒读各路状态，内存保护独立运行。每分钟记一次完整计数和进程内存，
+      // 同时滚动保留最后一次心跳，避免累计 28800 份页面记录并在每一秒反复重写。
+      let lastCheckpoint = -Infinity;
       /** 报告只存计数，防止崩溃时丢失最后一次成功的心跳。 */
       async function read(phase: string) {
         const result = await page.evaluate(samplePage);
         heartbeat = performance.now();
         if (result.failed) throw new Error('模拟源或媒体建链启动失败');
         const { probe, now, input } = result;
-        row.samples.push({
+        const snapshot = {
           phase,
           now,
           input,
@@ -340,7 +347,14 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
           assemblers: probe.assemblers,
           wasmRequests: probe.wasmRequests,
           firstNal: probe.firstNal,
-        });
+        };
+        if (soak && count === maximum && phase === 'playing') {
+          Object.assign(row, { lastHeartbeat: snapshot });
+          if (now - lastCheckpoint < 60000) return result;
+          lastCheckpoint = now;
+          Object.assign(snapshot, { processes: await processes(), streams: probe.streams.slice(-count) });
+        }
+        row.samples.push(snapshot);
         save();
         if (videoOnly && probe.wasmRequests) throw new Error('纯视频实验请求 WASM，终止本档');
         return result;

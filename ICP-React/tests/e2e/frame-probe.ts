@@ -55,6 +55,8 @@ export function installFrameProbe(options: {
   /** 组合分档只在画进模拟器的最终 DOM 画布后计数，中间离屏缩放不算一次出图。 */
   wallTarget?: boolean;
   stopAtFrame?: number;
+  /** 将同一只解码线程最先两张真实 115 放进同一任务，检查已有待绘任务如何处理第二张。 */
+  pairFirst?: boolean;
   timingLimit?: number;
 }) {
   const counters: FrameCounters = {
@@ -195,6 +197,7 @@ export function installFrameProbe(options: {
       if (options.timingLimit) timings.push(times);
       // 每一路各自持有正在等待的帧。普通测量不添加任何额外等待。
       const delayed = new Map<number, VideoFrame>();
+      let first: MessageEvent | undefined;
       this.postMessage = new Proxy(this.postMessage, {
         apply(original, target, args) {
           const result = Reflect.apply(original, target, args);
@@ -240,6 +243,20 @@ export function installFrameProbe(options: {
           stream.height = frame.displayHeight;
         }
         counters.frameReceived++;
+        if (options.pairFirst && this.onmessage && counters.frameReceived <= 2) {
+          event.stopImmediatePropagation();
+          if (!first) {
+            first = event;
+            return;
+          }
+          // 两次原 onmessage 之间不让定时任务执行。只记录句柄在本次调用结束时是否已关闭。
+          const earlier = first.data.frameDecData as VideoFrame;
+          this.onmessage.call(this, first);
+          first = undefined;
+          this.onmessage.call(this, event);
+          Object.assign(window, { pairedFrames: [earlier.displayWidth, frame.displayWidth] });
+          return;
+        }
         // 先让原 onmessage 把帧存入 bitmap，再在下一次定时绘制前同步按停止。
         // 显式转发同一个事件并阻止再次派发，避免各浏览器对微任务检查点处理不同。
         if (counters.frameReceived === options.stopAtFrame && this.onmessage) {

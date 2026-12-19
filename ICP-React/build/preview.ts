@@ -9,7 +9,7 @@ import { workerInitialMiB, workerOption } from './wasm-pair.ts';
 import { mime, output, resolveStatic } from './runtime.ts';
 
 /** 命令行和浏览器测试共用同一静态服务。测试在自身进程中持有 server，结束时可以精确关闭。 */
-export function createPreview(base: string, candidates?: ReadonlyMap<string, Buffer>) {
+export function createPreview(base: string, candidates?: ReadonlyMap<string, Buffer>, runtimeOnly = false) {
   if (!/^\/(?:[\w-]+\/)*$/.test(base)) throw new Error('部署前缀应类似 /icp-demo/');
   return createServer((req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -25,6 +25,8 @@ export function createPreview(base: string, candidates?: ReadonlyMap<string, Buf
         res.end(req.method === 'HEAD' ? undefined : candidate);
         return;
       }
+      // 独立 SDK 冒烟只能看到清单中的运行文件，禁止 Demo 的资源意外补齐遗漏文件。
+      if (runtimeOnly) throw new Error('未登记的 SDK 路径');
       const file = resolveStatic(output, relative);
       const info = statSync(file);
       if (!info.isFile()) throw new Error();
@@ -50,23 +52,34 @@ if (import.meta.main) {
   const aligned = process.argv.includes('--aligned');
   const transfer = process.argv.includes('--transfer');
   const capture = process.argv.includes('--capture');
-  if ((transfer || capture) && !bridge) throw new Error('--transfer、--capture 仅用于 preview:bridge');
+  const surface = process.argv.includes('--surface');
+  const speech = process.argv.includes('--speech');
+  const flow = process.argv.includes('--flow');
+  if ((transfer || capture || surface || speech || flow) && !bridge)
+    throw new Error('--transfer、--capture、--surface、--speech、--flow 仅用于 preview:bridge');
   // 使用独立来源分开共享线程与缓存。转移、采集保护及两者并用的默认端口依次为 4176、4177、4178。
   const wasm = workerOption(process.argv.slice(2), bridge);
   // 每组分配不同的同源范围。新 RTP 组与单改内存的 64 组也必须分开，避免共享旧缓存或线程。
   const offset = { original: 0, '512': 20, '64': 40, rtp: 60 }[wasm ?? 'original'];
-  const mediaPort = bridge ? 4175 + Number(transfer) + 2 * Number(capture) + offset : 4174;
+  // 三个可选分支各自隔离源与缓存，组合时另用一组端口，校时仍保留十位偏移。
+  const playerOffset = 20 * Number(surface) + 40 * Number(speech) + 80 * Number(flow);
+  const mediaPort = bridge ? 4175 + Number(transfer) + 2 * Number(capture) + offset + playerOffset : 4174;
   // 校时预览在对应默认端口上增加 10，便于同时打开两个完全隔离的页面对照。
   const port = Number(process.env.ICP_PORT || (previewMedia ? mediaPort : 4173) + (aligned ? 10 : 0));
   const base = process.env.ICP_BASE || '/';
   const candidates = previewMedia
-    ? await (await import('./media-candidate.ts')).mediaCandidate({ bridge, transfer, capture, wasm })
+    ? await (
+        await import('./media-candidate.ts')
+      ).mediaCandidate({ bridge, transfer, capture, wasm, surface, speech, flow })
     : undefined;
   const overrides = aligned ? (await import('./monitor-clock.ts')).alignedMonitor(candidates) : candidates;
   const name =
     (previewMedia ? 'ICP 免插件隔离候选' : 'ICP 联调台') +
     (transfer ? '（解码输出转移）' : '') +
     (capture ? '（采集保护）' : '') +
+    (surface ? '（缩放复用）' : '') +
+    (speech ? '（语音追赶）' : '') +
+    (flow ? '（待绘更新与软件帧限流）' : '') +
     (wasm === 'rtp' ? '（RTP 组帧缓存）' : '') +
     (wasm && wasm !== 'original' ? '（解码 Worker 初始 ' + workerInitialMiB(wasm) + ' MiB）' : '') +
     (aligned ? '（合成源校时）' : '');

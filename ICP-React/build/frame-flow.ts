@@ -1,0 +1,93 @@
+/**
+ * .090 的输出限流只在显式选择的六文件组合中生效。保留 .090 的 112、115 数据形状和停止入口，
+ * 不改变压缩帧入队、RTP 重排、131 开关或 130 序号。锚点变更时由 replaceOnce 拒绝装配。
+ */
+import { limitSoftwareCopies, refreshPendingFrame } from '../src/sdk/bridge/frame-flow.ts';
+import { replaceOnce } from './replace-once.ts';
+import { finishPlayerStop, retireMediaLink } from '../src/sdk/bridge/retire-link.ts';
+
+/** 只替换标准播放路径的停止尾段。保留原无模块分支、调试导出开关、回调次数和返回值。 */
+export function withPlayerStop(source: string) {
+  const steps = [
+    'this==null||this.onStop()',
+    '(i=this.pcmPlayer)==null||i.destroy()',
+    '(o=this.webVideoCodecsDecoder)==null||o.close()',
+    '!this.useWebcodecs&&this.wasmInstance&&this.wasmInstance._StopRTPParse(this.rtpCID)',
+    'FA(this,$,Ig).call(this)',
+    'this.playerDebug.isSavedReceivedPCM&&this.saveYUVData()',
+    'FA(this,$,aI).call(this)',
+  ];
+  const run = '(' + finishPlayerStop.toString() + ')([' + steps.map((step) => '()=>(' + step + ')').join(',') + '])';
+  return replaceOnce(source, steps.join(','), run);
+}
+
+/** onclose 的原清理段只能出现一次。WeakSet 随本次建链闭包销毁，不按号码永久记录已退会的用户。 */
+export function withLinkRetirement(source: string) {
+  const handler = '_mediaSDKServerWs.onclose = function (event) {';
+  const start = source.indexOf('if (_mediaWssMap.has(event["cid"])) {', source.indexOf(handler));
+  const end = source.indexOf('var curTime = cloudICP.util.getCurrentDate();', start);
+  const body = source.slice(start, end);
+  if (
+    start < 0 ||
+    end < start ||
+    !body.includes('mediaItem["player"].stop();') ||
+    !body.includes('releaseMediaSdkServerWs(this);')
+  )
+    throw new Error('无法核对 .090 断链清理顺序');
+  // error 之后的 close 还要进入原重连判断。两处防重入分开，未登记的 error 仍等 close 收尾。
+  const wrapped = replaceOnce(
+    source,
+    handler,
+    retireMediaLink.toString() + '\nconst icpRetiring = new WeakSet(), icpFailed = new WeakSet();\n' + handler,
+  );
+  const call =
+    'retireMediaLink(_mediaWssMap, event["cid"], this, icpRetiring, releaseMediaSdkServerWs, () => { MspPlayer = null; })';
+  const closed = replaceOnce(wrapped, body, 'if (!' + call + ') return;\n');
+  const error = closed.indexOf('_mediaSDKServerWs.onerror = function (event) {');
+  const from = closed.indexOf('if (_mediaWssMap.has(event["cid"])) {', error);
+  const until = closed.indexOf('// 清除画面', from);
+  const action = closed.slice(from, until);
+  if (error < 0 || from < error || until < from || !action.includes('_mediaWssMap.delete(event["cid"]);'))
+    throw new Error('无法核对 .090 异常清理分支');
+  return replaceOnce(
+    closed,
+    action,
+    'if (_mediaWssMap.has(event["cid"]) && !' + call.replace('icpRetiring', 'icpFailed') + ') return;\n',
+  );
+}
+
+/** 旧任务读的是连接的 bitmap，而非其原事件。沿用原丢帧统计，每次替换仍只丢一张。 */
+export function withLatestFrame(source: string) {
+  const start = 'ICPSDK_Dispatch_NoPlugin.prototype.buildWebsocketCon = function (param, type, hanndleData) {';
+  const close = 'resultVal.frameDecData.close();';
+  const script = replaceOnce(source, start, start + '\n' + refreshPendingFrame.toString() + '\n');
+  return replaceOnce(script, close, 'if (refreshPendingFrame(_mediaSDKServerWs, resultVal)) return;\n' + close);
+}
+
+/**
+ * 在已有软件格式修正与独占转移之后装配。copyTo 目的数组是独立新建的可转移缓冲，
+ * 复用原 WASM 输出的发送保护，成功后不回读。即使软件档还没有 WASM 实例，也不能把其堆交给主线程。
+ */
+export function withCopyLimit(source: string) {
+  const start = 'const icpSoftwareFrame = createSoftwareFrameCopy(';
+  const finish = '}, () => { g_yuvDropCount++; void triggerDegrade("decode-error"); });';
+  const packet =
+    '{ type: ACTION_MSG_TYPE.DATA_TYPE.YUV_DATA, seq: g_yuvInFlightSeq, data: data, size: data.byteLength, pts: pts, width: w, height: h }';
+  if (!source.includes('function postDecoderOutput(')) throw new Error('软件档复制保护需先装配独占转移');
+  let worker = replaceOnce(
+    source,
+    start,
+    limitSoftwareCopies.toString() + '\nconst icpCopier = createSoftwareFrameCopy(',
+  );
+  worker = replaceOnce(
+    worker,
+    finish,
+    finish +
+      '\nconst icpSoftwareFrame = limitSoftwareCopies(icpCopier, YUV_INFLIGHT_TIMEOUT_MS, () => { g_yuvDropCount++; }, () => { void triggerDegrade("decode-error"); });',
+  );
+  return replaceOnce(
+    worker,
+    'self.postMessage(' + packet + ');',
+    'postDecoderOutput(' + packet + ', wasmInstance?.HEAP8?.buffer, self);',
+  );
+}

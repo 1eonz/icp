@@ -12,9 +12,17 @@ import { project, sha256 } from './runtime.ts';
 import { verifiedWorker, workerOption } from './wasm-pair.ts';
 
 const [kind, ...options] = process.argv.slice(2);
+// 独立 SDK 不依赖调试台。原件组和候选组各自从已校验的独立目录生成响应表。
+const standalone = kind === 'sdk';
+const original = standalone && options.includes('--original');
+// 单独验证使用逐路画布的 SDK。不得与组合站点开关混用，防止同一份报告标错绘制路径。
+const noSurface = standalone && options.includes('--no-surface');
 // 显式选择另一份组合清单。专用参数由入口消费，其余参数仍交给 Playwright。
 const transfer = options.includes('--transfer');
 const capture = options.includes('--capture');
+const surface = options.includes('--surface');
+const speech = options.includes('--speech');
+const flow = options.includes('--flow');
 // 内存分段测试可复用单播放器候选，避免把工作台、采集和多线程装配混入模块预热成本。
 const memoryPlayer = kind === 'memory' && options.includes('--player');
 // 组合站点只认整份候选清单。单项离线测试和稳态采样则仅替换对应的胶水与二进制。
@@ -24,13 +32,20 @@ if (kind === 'wasm' && !wasm) throw new Error('请给出 --wasm=original、--was
 const args = options.filter(
   (option) =>
     !option.startsWith('--wasm=') &&
+    !(standalone && option === '--original') &&
+    !(standalone && option === '--no-surface') &&
+    option !== '--surface' &&
+    option !== '--speech' &&
+    option !== '--flow' &&
     option !== '--transfer' &&
     option !== '--capture' &&
     !(memoryPlayer && option === '--player'),
 );
 const development = kind === 'dev';
-if ((transfer || capture) && !bridge)
-  throw new Error('--transfer、--capture 仅用于 test:bridge、test:bridge-ui 或 test:bridge-ladder');
+if ((transfer || capture || surface || speech || flow) && !bridge)
+  throw new Error(
+    '--transfer、--capture、--surface、--speech、--flow 仅用于 test:bridge、test:bridge-ui 或 test:bridge-ladder',
+  );
 const candidate = kind === 'candidate' || bridge || memoryPlayer;
 const base = development ? '/' : process.env.ICP_BASE || '/icp-demo/';
 const host = '127.0.0.1';
@@ -53,11 +68,15 @@ async function openServer() {
     return { server: vite.httpServer, close: () => vite.close() };
   }
   // 候选测试只使用重算摘要后通过的独立产物，其它套件仍直接读取锁定 Demo。
-  const candidates = candidate
-    ? await (await import('./media-candidate.ts')).mediaCandidate({ bridge, transfer, capture, wasm })
-    : undefined;
+  const candidates = standalone
+    ? await (await import('./sdk-runtime.ts')).sdkRuntime(false, original, noSurface)
+    : candidate
+      ? await (
+          await import('./media-candidate.ts')
+        ).mediaCandidate({ bridge, transfer, capture, wasm, surface, speech, flow })
+      : undefined;
   // 使用组合时不能再用两文件覆盖表取代整份清单，否则工作台会悄悄回到未加保护的原播放器。
-  const server = createPreview(base, candidates ?? (wasm ? verifiedWorker(wasm) : undefined));
+  const server = createPreview(base, candidates ?? (wasm ? verifiedWorker(wasm) : undefined), standalone);
   server.listen(Number(process.env.ICP_PORT || 0), host);
   await once(server, 'listening');
   // 将已通过整份清单校验的变更文件摘要交给报告，避免将原件摘要误标为实测版本。
@@ -75,6 +94,7 @@ try {
     // 原播放器与替换 PCM 输出的本地隔离对照，分别测突发、暂停、恢复和多路释放。
     audio: '@media-audio',
     candidate: '@media-candidate',
+    sdk: '@media-sdk',
     // 组合候选覆盖原播放器回归和独立建链测试。bridge-ui 走下方非媒体套件，复核工作台及插件模式。
     bridge: '@media-(candidate|bridge)',
     // 使用隔离文档观察 101 分支，不能与运行时是否已经退出混为一个指标。
@@ -109,12 +129,19 @@ try {
         ICP_TEST_WASM: wasm ?? '',
         ICP_TEST_TRANSFER: transfer ? '1' : '0',
         ICP_TEST_CAPTURE: capture ? '1' : '0',
+        ICP_TEST_SURFACE: surface ? '1' : '0',
+        ICP_SDK_NO_SURFACE: noSurface ? '1' : '0',
+        ICP_TEST_SPEECH: speech ? '1' : '0',
+        ICP_TEST_FLOW: flow ? '1' : '0',
         // 每个统计文件独立标明构建条件。普通、转移、采集与两者并用的结果不能互相覆盖。
         ICP_TEST_VARIANT:
           'bridge' +
           (transfer ? '-transfer' : '') +
           (capture ? '-capture' : '') +
-          (wasm && wasm !== 'original' ? '-worker-' + wasm : ''),
+          (wasm && wasm !== 'original' ? '-worker-' + wasm : '') +
+          (surface ? '-surface' : '') +
+          (speech ? '-speech' : '') +
+          (flow ? '-flow' : ''),
       },
     },
   );

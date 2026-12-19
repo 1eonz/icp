@@ -21,14 +21,20 @@ const pause = selectPause(process.env.ICP_LOOP_PAUSE);
 if (!['0', '1'].includes(process.env.ICP_LOOP_RECOVERY || '0') || (recovery && (guarded || !pause)))
   throw new Error('保音对照仅支持 test:audio 的 PCMA 中断回环');
 // 短抖动看音调是否完整，长阻塞同时算出旧副本舍弃量。独立后缀防止覆盖原静音对照。
-const sustained = process.env.ICP_LOOP_SIGNAL === 'tone';
+// 有底噪的持续音使用低于起音阈值、高于 A 律数字静音的信号，专门测没有安静包时的追赶。
+const noisy = process.env.ICP_LOOP_SIGNAL === 'noisy';
+const sustained = noisy || process.env.ICP_LOOP_SIGNAL === 'tone';
+const adaptive = process.env.ICP_TEST_SPEECH === '1';
+const diagnostic = process.env.ICP_LOOP_ADAPTIVE === '1';
+if (diagnostic && (guarded || recovery || !noisy || !pause))
+  throw new Error('周期追赶诊断仅支持带中断的 noisy 本地音频测试');
 const pauseMs = Number(process.env.ICP_LOOP_PAUSE_MS || 1200);
 if (
-  !['silence', 'tone'].includes(process.env.ICP_LOOP_SIGNAL || 'silence') ||
+  !['silence', 'tone', 'noisy'].includes(process.env.ICP_LOOP_SIGNAL || 'silence') ||
   ![120, 1200].includes(pauseMs) ||
   ((sustained || pauseMs !== 1200) && !pause)
 )
-  throw new Error('回环信号可选 silence、tone，有阻塞条件时可选 120 或 1200 毫秒');
+  throw new Error('回环信号可选 silence、tone、noisy，有阻塞条件时可选 120 或 1200 毫秒');
 
 for (const [payload, fallback] of [
   [0, false],
@@ -39,7 +45,11 @@ for (const [payload, fallback] of [
   if (pause && (fallback || payload !== 8)) continue;
   const mode = fallback ? 'fallback' : 'worklet';
   const condition = pause
-    ? label + '-' + pause + (sustained ? '-tone' : '') + (pauseMs === 120 ? '-120ms' : '')
+    ? (diagnostic ? 'overlap-probe' : label) +
+      '-' +
+      pause +
+      (noisy ? '-noisy' : sustained ? '-tone' : '') +
+      (pauseMs === 120 ? '-120ms' : '')
     : label;
   test(
     group + ' 纯音频回环 ' + payload + ' ' + mode + ' ' + condition,
@@ -60,14 +70,15 @@ for (const [payload, fallback] of [
         errors.push('外部连接');
         ws.close();
       });
-      if (recovery) {
+      if (recovery || diagnostic) {
         // 只替换锁定播放器内的播放调度，采集策略与六文件组保持一致。利用弱引用单独核对静音和超限。
         const adapt = await preparePlayerCandidate({
           bounded: true,
           inlineFix: true,
           diagnostics: true,
           capture: true,
-          speechRecovery: true,
+          speechRecovery: recovery,
+          adaptive: diagnostic,
         });
         await fixtureScript(page, baseURL!, 'js/msp-plugin.js', adapt);
         await page.addInitScript(() => Object.defineProperty(window, '__pcmProbes', { value: new WeakMap() }));
@@ -81,7 +92,8 @@ for (const [payload, fallback] of [
         pulses,
         pause,
         sustained,
-        recovery,
+        recovery: recovery || diagnostic,
+        noisy,
         pauseMs,
       });
       const filename = ['audio-loop', browserName, condition, payload, mode, pulses].join('-');
@@ -114,17 +126,34 @@ for (const [payload, fallback] of [
           // 用全链路解码结果确认 1.75 秒长音确实送达。短抖动和旧版长阻塞都应保留全部有效音窗，
           // 只允许块边界量化产生的小差异。长阻塞受控组报告真实损失，不将 130 ms 排程当作完整保音。
           expect(voiced.decodedMs).toBeGreaterThanOrEqual(1700 + (pulses - 1) * 140);
-          if (!guarded || pauseMs === 120) expect(Math.abs(voiced.missingMs)).toBeLessThanOrEqual(pulses * 10);
+          if (noisy) {
+            expect(voiced.decodedMs).toBeGreaterThan(9600);
+            // 追赶会缩短正弦时长。比较正向过零次数/有效时间，不能把少播的长度一概解释为丢包。
+            if (adaptive || diagnostic) {
+              expect(Math.abs(voiced.scheduledHz! - voiced.decodedHz!)).toBeLessThan(4);
+              if (pauseMs === 1200) expect(voiced.missingMs).toBeGreaterThan(300);
+            }
+          }
+          if ((!guarded && !diagnostic) || pauseMs === 120)
+            expect(Math.abs(voiced.missingMs)).toBeLessThanOrEqual(pulses * 10);
         }
-        if (guarded || recovery) expect(result.peakAheadMs).toBeLessThanOrEqual(130.001);
-        if (recovery) {
-          // 通过计数核对省去的只能是整包静音。最后不足 40 ms 的余量与真正超限分开计算。
+        if (guarded || recovery || diagnostic) expect(result.peakAheadMs).toBeLessThanOrEqual(130.001);
+        if (recovery || diagnostic) {
+          // 静音必须整包省略。将周期重叠缩短的点数、末尾不足 40 ms 的余量及硬上限丢弃分别核对。
           expect(result.recovery?.droppedFrames).toBe(0);
           expect(result.recovery?.skippedQuietFrames).toBeGreaterThanOrEqual(0);
           expect(result.recovery!.skippedQuietFrames % 160).toBe(0);
-          expect(result.unscheduledSamples).toBe(result.recovery!.skippedQuietFrames + result.recovery!.queuedFrames);
+          const shortened = result.recovery!.shortenedFrames ?? 0;
+          expect(result.unscheduledSamples).toBe(
+            result.recovery!.skippedQuietFrames + result.recovery!.queuedFrames + shortened,
+          );
+          if (diagnostic && pauseMs === 1200) {
+            expect(shortened).toBeGreaterThan(2400);
+            expect(shortened).toBeLessThanOrEqual(result.samples / 8);
+          }
           expect(result.recovery!.queuedFrames).toBeLessThan(320);
-          if (pauseMs === 1200) expect(result.recovery!.skippedQuietFrames).toBeGreaterThan(0);
+          if (noisy) expect(result.recovery!.skippedQuietFrames).toBe(0);
+          else if (pauseMs === 1200) expect(result.recovery!.skippedQuietFrames).toBeGreaterThan(0);
         }
       }
       expect(result.late).toBe(0);
