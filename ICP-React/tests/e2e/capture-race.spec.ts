@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { exerciseCapture } from './capture-race';
 import { exerciseCaptureInput } from './capture-input';
+import { exerciseMicResume } from './mic-resume';
 
 const guarded = process.env.ICP_TEST_CAPTURE === '1';
 const group = guarded ? '@media-bridge' : '@media-audio';
@@ -108,3 +109,21 @@ for (const fallback of [false, true]) {
     if (guarded) expect(data.handler).toBe(false);
   });
 }
+
+/** 不把上次已停麦的尾部当作下一次开麦的前缀。原件组明确记录已观察到的差异。 */
+test(group + ' 停麦后再次开启不混入旧尾包 ' + label, async ({ page, baseURL, browserName, browser }) => {
+  const path = new URL('sdk/multi/js/msp-plugin.js', baseURL!).href;
+  const result = await page.evaluate(exerciseMicResume, path);
+  writeFileSync(
+    'dist/reports/mic-resume-' + browserName + '-' + label + '.json',
+    JSON.stringify({ browser: browser.version(), label, ...result }, null, 2) + '\n',
+  );
+  expect(result.ended).toBe(true);
+  expect(result.separate).toBe(true);
+  expect(result.closes).toBe(2);
+  expect(result.released).toBe(result.allocations);
+  expect(result.firstCount).toBe(1);
+  expect(result.packets).toBe(1);
+  expect(result.oldSamples).toBe(guarded ? 0 : 159);
+  expect(result.newSamples).toBe(guarded ? 160 : 1);
+});

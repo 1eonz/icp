@@ -107,9 +107,13 @@ export function withPageShutdown(source: string, diagnose = false) {
 }
 
 /** 仅在已核对的多窗口免插件模式启用建链状态管理。适配器和状态表只在闭包内，旧命名空间不增加成员。 */
-export function withMediaBridge(source: string) {
+export function withMediaBridge(source: string, voice = false) {
   const script = withPageShutdown(withFrameOwner(withOpeningChecks(source)));
   const enabled = '() => typeof cloudICP !== "undefined" && cloudICP?.config?.mode === "explore_more"';
+  // 语音组呼只有本端讲话时可以没有播放器。按原 map 键和连接、采集实例的身份判断，不以非空代替。
+  const registration = voice
+    ? ', (cid,link,capture)=>{const item=_mediaWssMap.get(cid);return !!capture && item?.capture===capture && item.connect===link && link.readyState===1 && !link.closedByRelease;}'
+    : '';
   return (
     script +
     '\n;(' +
@@ -118,6 +122,7 @@ export function withMediaBridge(source: string) {
     installOpeningRelease.toString() +
     '), releaseMediaSdkServerWs, ' +
     enabled +
+    registration +
     ');\n'
   );
 }

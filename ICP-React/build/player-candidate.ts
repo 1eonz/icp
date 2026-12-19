@@ -5,6 +5,7 @@
  */
 import { build } from 'vite';
 import { withCaptureLifecycle } from './capture-lifecycle.ts';
+import { withCapturePcm } from './capture-pcm.ts';
 import { replaceOnce } from './replace-once.ts';
 import { project, sha256, within } from './runtime.ts';
 
@@ -70,6 +71,6 @@ export async function preparePlayerCandidate({
         adapter + '\nclass jA{constructor(B){' + call + '}init(B){',
       );
     }
-    return capture ? withCaptureLifecycle(result) : result;
+    return capture ? withCapturePcm(withCaptureLifecycle(result)) : result;
   };
 }

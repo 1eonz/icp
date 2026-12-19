@@ -10,7 +10,7 @@ type Build = Runtime['buildWebsocketCon'];
 type Link = NonNullable<ReturnType<Build>>;
 
 /** 按连接对象记录释放次数。数字和字符串通话号必须和 .090 的 Map 一致。 */
-function harness() {
+function harness(registeredVoice?: Parameters<typeof installOpeningRelease>[3]) {
   const release = vi.fn((link: Link) => {
     link.closedByRelease = true;
   });
@@ -24,16 +24,16 @@ function harness() {
     return link;
   };
   const runtime: Runtime = { buildWebsocketCon: build, closeMspPlayerAndDom: close };
-  const uninstall = installOpeningRelease(runtime);
+  const uninstall = installOpeningRelease(runtime, undefined, undefined, registeredVoice);
   /** 返回独立的完成开关。测试可先完成后一次重开，再让上一次回调到达。 */
-  function open(cid: number | string = 7, rsp = 3003) {
+  function open(cid: number | string = 7, rsp: number | string = 3003, type = 'audioAndVideo') {
     let resolve!: (value: unknown) => void;
     let reject!: (reason: Error) => void;
     const promise = new Promise<unknown>((ok, fail) => {
       resolve = ok;
       reject = fail;
     });
-    const link = runtime.buildWebsocketCon({ cid, rsp }, 'audioAndVideo', () => promise)!;
+    const link = runtime.buildWebsocketCon({ cid, rsp }, type, () => promise)!;
     return { promise, resolve, reject, link };
   }
   return { runtime, uninstall, host, release, close, open, build, pending };
@@ -228,4 +228,82 @@ test('初始化期间取消后迟到的资源与处理器返回 null 时的半�
   expect(other.stop).toHaveBeenCalledTimes(1);
   expect(release.mock.calls).toEqual([[old.link], [current.link]]);
   expect(close).not.toHaveBeenCalled();
+});
+
+/** 1006 的 null 需要结合是否已将同一采集器交给本次连接判断。2003/2007 始终要求下行播放器。 */
+test('本端组呼只有上行时合法接通，同号的旧登记、缺失播放器的点呼和错误的空值均要收回', async () => {
+  const registered = vi.fn<NonNullable<Parameters<typeof installOpeningRelease>[3]>>();
+  const { open, runtime, close, release } = harness(registered);
+  const capture = { stop: vi.fn() };
+  const group = open('7', '1006', 'audio');
+  registered.mockImplementation((cid, link, current) => cid === '7' && link === group.link && current === capture);
+  expect(group.link.checkOpening?.(capture)).toBe(true);
+  group.resolve(null);
+  await vi.runAllTimersAsync();
+  expect(registered).toHaveBeenCalledExactlyOnceWith('7', group.link, capture);
+  expect(group.link.checkOpening).toBeUndefined();
+  expect(capture.stop).not.toHaveBeenCalled();
+  expect(release).not.toHaveBeenCalled();
+  runtime.closeMspPlayerAndDom('7');
+  expect(close).toHaveBeenCalledExactlyOnceWith('7');
+  // 同号再次打开。旧登记不属于新连接，即便旧采集器仍可见也不能视为已接通。
+  const stale = open('7', 1006, 'audio');
+  const other = { stop: vi.fn() };
+  expect(stale.link.checkOpening?.(other)).toBe(true);
+  stale.resolve(null);
+  await vi.runAllTimersAsync();
+  expect(other.stop).toHaveBeenCalledOnce();
+  expect(capture.stop).not.toHaveBeenCalled();
+  const calling = open(8, 2003, 'audio');
+  const answered = open(9, '2007', 'audio');
+  const absent = open(10, 1006, 'audio');
+  calling.resolve(null);
+  answered.resolve(null);
+  absent.resolve(undefined);
+  await vi.runAllTimersAsync();
+  expect(registered).toHaveBeenCalledTimes(2);
+  expect(release.mock.calls).toEqual([[stale.link], [calling.link], [answered.link], [absent.link]]);
+});
+
+/** 按实际的先后顺序覆盖连接已创建、尚未拿到设备以及等待权限两处取消。无需等 60 秒的兜底。 */
+test('纯语音提前挂断在交出采集器时立即撤销，晚到的结果不会二次停止或污染新路', async () => {
+  const { open, runtime, close, release } = harness(() => true);
+  for (const early of [true, false]) {
+    const capture = { stop: vi.fn() };
+    const group = open(7, 1006, 'audio');
+    if (early) runtime.closeMspPlayerAndDom(7);
+    expect(group.link.checkOpening?.(capture)).toBe(!early);
+    if (!early) runtime.closeMspPlayerAndDom(7);
+    expect(group.link.skipDecoderStart).toBe(true);
+    expect(group.link.closedByRelease).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    const next = open(7, 2007, 'audio');
+    expect(group.link.checkOpening?.()).toBe(false);
+    group.resolve(null);
+    next.resolve({});
+    await vi.runAllTimersAsync();
+    expect(capture.stop).toHaveBeenCalledOnce();
+    expect(next.link.closedByRelease).toBeUndefined();
+    expect(next.link.skipDecoderStart).toBeUndefined();
+  }
+  expect(release).toHaveBeenCalledTimes(2);
+  expect(close).not.toHaveBeenCalled();
+});
+
+/** 未选择采集组合时，纯音频与未知编号使用原处理器。异步返回 null 不能触发视频的失败回收。 */
+test('语音登记只在指定组合和对应消息启用，不拦截其他原入口', async () => {
+  for (const option of [undefined, () => true]) {
+    const { open, release, close, runtime, uninstall } = harness(option);
+    const group = open(7, option ? 1011 : 1006, 'audio');
+    const mixed = open(9, 1006, 'audioAndVideo');
+    for (const item of [group, mixed]) {
+      expect(item.link.checkOpening).toBeUndefined();
+      item.resolve(null);
+    }
+    runtime.closeMspPlayerAndDom(7);
+    await vi.runAllTimersAsync();
+    uninstall();
+    expect(close).toHaveBeenCalledExactlyOnceWith(7);
+    expect(release).not.toHaveBeenCalled();
+  }
 });

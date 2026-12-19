@@ -10,6 +10,7 @@ import { withMediaBridge, withWorkerShutdown } from './bridge-source.ts';
 import { checkMediaRoutes, inspectMediaMessages } from './media-protocol.ts';
 import { withDecoderTransfer } from './decoder-output.ts';
 import { withDeviceSwitch } from './device-switch.ts';
+import { withVoiceSessions } from './voice-session.ts';
 
 /** 只认可已读过的 .090 多窗口输入。即使运行锁后续升级，也需人工核对装配位置后再调整本清单。 */
 export const bridgeFiles = {
@@ -44,8 +45,8 @@ function assemble(path: string, input: string, transform: (source: string) => st
 function buildBridge(transfer: boolean, capture: boolean) {
   const { page, transport, decoder } = bridgeFiles;
   const script = assemble(page.path, page.input, (source) => {
-    const guarded = withMediaBridge(source);
-    return capture ? withDeviceSwitch(guarded) : guarded;
+    const guarded = withMediaBridge(source, capture);
+    return capture ? withDeviceSwitch(withVoiceSessions(guarded)) : guarded;
   });
   const rtp = assemble(transport.path, transport.input, (source) => withWorkerShutdown(source, false));
   const video = assemble(decoder.path, decoder.input, (source) => {
@@ -97,7 +98,7 @@ export async function mediaCandidate({
     changes.push('opening-release', 'frame-owner', 'worker-stop');
     // 单独内容地址。启用转移后仍只改变原四个候选文件，随时可回退到不带转移的同一组合。
     if (transfer) changes.push('decoder-transfer');
-    if (capture) changes.push('capture-lifecycle', 'device-switch');
+    if (capture) changes.push('capture-lifecycle', 'device-switch', 'voice-ownership', 'capture-pcm');
   }
   const folders = new Set<string>();
   for (const { path } of files) {

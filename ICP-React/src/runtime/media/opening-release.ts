@@ -33,7 +33,12 @@ interface Opening {
   registered?: boolean;
   expiry?: number;
   deferred?: number;
+  /** 仅用于显式接入的语音连接。先挂断时可以取消尚未登记的上行，不改变视频等待策略。 */
+  voice?: boolean;
 }
+
+/** 只有 .090 多窗口采集组合提供此判断。1006 本端只建采集，即使返回 null 也属合法接通。 */
+export type VoiceRegistration = (cid: Cid, link: Link, capture: Capture | undefined) => boolean;
 
 /**
  * 只对当前页面私有的 noplugin 实例安装。独立候选显式传入适配对象、原释放函数及撤销回调，
@@ -44,6 +49,7 @@ export function installOpeningRelease(
   instance?: LocalMedia,
   releaseConnection?: (link: Link) => void,
   onDispose?: () => void,
+  registeredVoice?: VoiceRegistration,
 ) {
   const host = window as unknown as {
     cloudICP?: { dispatch?: { noplugin?: LocalMedia } };
@@ -97,22 +103,25 @@ export function installOpeningRelease(
     if (!pending) return close.call(this, cid);
     if (pending.requested) return;
     pending.requested = true;
+    // 1006 本端等待录音权限时还未入表，但已经收到连接打开事件。直接回收该代可避免设备迟到后开麦。
+    // 2003/2007 则先入表、后异步开麦，保留原外层登记和挂断顺序。
+    if (pending.voice && pending.capture && !pending.registered) {
+      cancel(cid, pending);
+      return;
+    }
     // 60 秒从用户明确要求本地关闭开始计算。等待权限本身没有新增的超时，重复点击也不续期。
     pending.expiry = window.setTimeout(() => cancel(cid, pending), 60000);
   };
 
   const connect: LocalMedia['buildWebsocketCon'] = function (this: LocalMedia, params, type, create) {
     const cid = params?.cid;
-    if (
-      type !== 'audioAndVideo' ||
-      !['3003', '3006'].includes(String(params?.rsp)) ||
-      cid == null ||
-      typeof create !== 'function'
-    )
+    const voice = !!registeredVoice && type === 'audio' && ['1006', '2003', '2007'].includes(String(params?.rsp));
+    const video = type === 'audioAndVideo' && ['3003', '3006'].includes(String(params?.rsp));
+    if ((!video && !voice) || cid == null || typeof create !== 'function')
       return build.call(this, params, type, create);
     const old = opening.get(cid);
     if (old) cancel(cid, old);
-    const entry: Opening = { requested: false };
+    const entry: Opening = { requested: false, voice };
     opening.set(cid, entry);
     const observe: CreatePlayer = function (this: unknown, connection, data, config) {
       // 原 SDK 重建媒体时可能复用上次保存的处理器。上一代包装只透传，不能接管重建后的资源。
@@ -127,6 +136,10 @@ export function installOpeningRelease(
           return false;
         }
         if (capture) entry.capture = capture;
+        if (voice && entry.requested && capture) {
+          cancel(cid, entry);
+          return false;
+        }
         if (!entry.retired && connection.readyState === 1 && !connection.closedByRelease) return true;
         // 原 onclose 可在等待采集或解码探测时先执行。迟到的初始化不能再向 map 写入死连接。
         cancel(cid, entry);
@@ -146,7 +159,13 @@ export function installOpeningRelease(
         (player) => {
           delete connection.checkOpening;
           if (opening.get(cid) !== entry) return;
-          if (!player) {
+          // 只有本次连接、同一采集器已登记的 1006 能保留空播放器。点呼仍必须返回下行实例。
+          const captureOnly =
+            voice &&
+            String(params.rsp) === '1006' &&
+            player === null &&
+            registeredVoice?.(cid, connection, entry.capture);
+          if (!player && !captureOnly) {
             // 3003/3006 返回 null 表示建链失败。原外层只清 Worker，尚未登记的采集器也必须交还。
             cancel(cid, entry);
             return;

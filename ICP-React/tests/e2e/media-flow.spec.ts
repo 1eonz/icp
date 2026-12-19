@@ -11,6 +11,7 @@ import { sampleProcesses } from './process-memory';
 import { observeTransfer, readTransfer, transferDelta } from './transfer-probe';
 import { playbackSample, playbackDelta } from './playback-sample';
 import { trackMediaResources, observeBusiness, type MediaBusiness, type MediaWindow } from './call-probe';
+import { exerciseVoice } from './voice-probe';
 import { installOpeningRelease } from '../../src/runtime/media/opening-release';
 import { fixtureScript, withFrameOwner, withOpeningChecks } from './media-fixture';
 import { runLadder } from './stream-ladder';
@@ -252,6 +253,41 @@ async function finishWarmup(page: Page) {
     await expect.poll(() => page.workers().length).toBe(0);
   }
   await stop(page);
+}
+
+// 仅测试已包含纯音频保护的组合。真实 RTP 壳和原编码器均在本地，不调用登录或服务端发起呼叫。
+if (builtBridge && process.env.ICP_TEST_CAPTURE === '1') {
+  test('@media-bridge 纯语音组呼换权、点呼同号重开和重新开麦', async ({ page, browserName, browser }) => {
+    test.setTimeout(100000);
+    await page.addInitScript(trackMediaResources);
+    await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
+    await open(page);
+    await start(page);
+    await finishWarmup(page);
+    const data = await page.evaluate(exerciseVoice);
+    writeFileSync(
+      'dist/reports/voice-' + browserName + '-' + bridgeLabel + '.json',
+      JSON.stringify({ browser: browser.version(), ...data }, null, 2) + '\n',
+    );
+    const { initial, final } = data;
+    expect(data.speakerAlive).toBe(true);
+    expect(data.roleKept).toBe(true);
+    expect(data.answerAlive).toBe(true);
+    expect(data.wrongLink).toBe(0);
+    expect(data.closed).toBe(4);
+    expect(data.players).toEqual([true, true, true, true]);
+    expect(data.captures.map((capture) => capture.starts)).toEqual([1, 0, 0, 0, 2]);
+    // 最后一路点呼中途显式停麦又重开，最终挂断共两次。其余实例只归还一次。
+    expect(data.captures.map((capture) => capture.stops)).toEqual([1, 1, 1, 1, 2]);
+    expect(final.requestedDevices).toBe(0);
+    expect(final.workersCreated - initial.workersCreated).toBe(4);
+    expect(final.workersClosed).toBe(final.workersCreated);
+    expect(final.stopAcknowledged - initial.stopAcknowledged).toBe(4);
+    expect(final.invalidStops).toBe(0);
+    expect(final.intervals).toBe(0);
+    expect(final.audioCreated).toBe(final.audioClosed);
+    await expect.poll(() => page.workers().length).toBe(0);
+  });
 }
 
 // 两组共用原码流、待绘帧保护和原子观测点。只比较 SDK 主动释放时是否等待本次停止的私有确认。
