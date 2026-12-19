@@ -10,6 +10,7 @@ import { createServer } from 'vite';
 import { createPreview } from './preview.ts';
 import { project, sha256 } from './runtime.ts';
 import { verifiedWorker, workerOption } from './wasm-pair.ts';
+import { suiteFilter } from './suite-filter.ts';
 
 const [kind, ...options] = process.argv.slice(2);
 // 独立 SDK 不依赖调试台。原件组和候选组各自从已校验的独立目录生成响应表。
@@ -96,7 +97,7 @@ try {
     candidate: '@media-candidate',
     sdk: '@media-sdk',
     // 组合候选覆盖原播放器回归和独立建链测试。bridge-ui 走下方非媒体套件，复核工作台及插件模式。
-    bridge: '@media-(candidate|bridge)',
+    bridge: '@media-(?:candidate|bridge)',
     // 使用隔离文档观察 101 分支，不能与运行时是否已经退出混为一个指标。
     stop: '@media-stop',
     retire: '@media-retire',
@@ -110,10 +111,10 @@ try {
     ladder: '@media-ladder',
     'bridge-ladder': '@media-ladder',
   };
-  const pattern = suite[kind ?? ''] ? ['--grep', suite[kind!]!] : ['--grep-invert', '@media'];
+  const pattern = suiteFilter(suite[kind ?? ''], args);
   const child = spawn(
     process.execPath,
-    [resolve(project, 'node_modules/@playwright/test/cli.js'), 'test', ...pattern, ...args],
+    [resolve(project, 'node_modules/@playwright/test/cli.js'), 'test', ...pattern],
     {
       cwd: project,
       stdio: 'inherit',

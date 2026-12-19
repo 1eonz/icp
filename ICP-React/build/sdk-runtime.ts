@@ -6,7 +6,8 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { compareTree } from './inventory.ts';
-import { compileMedia } from './media-candidate.ts';
+import { bridgeFiles, compileMedia } from './media-candidate.ts';
+import { verifyDispatchContract } from './api-coverage.ts';
 import { project, sha256, targets, verifyResource, within } from './runtime.ts';
 
 /** 只使用多窗口的锁定材料。yuv-render/demo.js 是旧入口用到的 CREATE_PLAYER_DEMO，必须原样保留。 */
@@ -63,6 +64,13 @@ export async function sdkRuntime(create = false, original = false, noSurface = f
   });
   // 锁定组合包含 18 个脚本、模块与配套文件，以及 19 段中英文提示音。
   if (overrides.size || entries.length !== 37) throw new Error('多窗口 SDK 文件数或来源不符，请重新核对运行锁');
+  // 在创建目录前先核对全部旧入口签名。只读同一份被锁定的 SDK 页端，不借用其它 UMP 或单窗口来源。
+  const page = entries.find((entry) => entry.path === bridgeFiles.page.path);
+  const baseline = targets.get(bridgeFiles.page.path);
+  if (!page || !baseline || baseline.sha256 !== bridgeFiles.page.input) throw new Error('缺少多窗口 .090 页端基线');
+  const source = readFileSync(baseline.source);
+  if (sha256(source) !== baseline.sha256) throw new Error('独立 SDK 基线读取时发生变化');
+  verifyDispatchContract(source.toString('utf8'), page.data.toString('utf8'));
   const metadata = {
     name: 'icp-local-sdk',
     version: '026.100.090',

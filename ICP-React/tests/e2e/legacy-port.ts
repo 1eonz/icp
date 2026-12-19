@@ -17,7 +17,7 @@ export interface TestWindow extends Window {
 }
 
 /** 必须在 page.addInitScript 调用。浏览器运行此函数时没有测试进程的 import 环境。 */
-export function installPort() {
+export function installPort(operations?: number[]) {
   const host = window as unknown as TestWindow;
   const tab = 'local-test-tab';
   const log: WireRecord[] = [];
@@ -52,6 +52,13 @@ export function installPort() {
         const { type, operateId: op, tabPageId, value } = JSON.parse(body);
         const { funcId, ...input } = value;
         const packet: WireRecord = { type, op, tab: tabPageId, funcId };
+        // 独立 SDK 宿主显式指定的合成业务才回送测试回执。旧页面继续使用下方各自的握手和事件脚本。
+        // 在创建端口前已限定操作号，禁止将初始化、登录、媒体或其它未知调用的参数持久化。
+        if (operations?.includes(op) && [201, 204, 302, 305, 413, 417, 502, 508, 601, 701, 702, 902].includes(op)) {
+          log.push({ ...packet, args: input });
+          reply({ rsp: '0', funcId });
+          return;
+        }
         if (op === 2) {
           // 原构造器会根据架构补默认值。只保留断言所需的枚举，不能把 SDK 初始化原配置挂在窗口上。
           packet.args = { mode: input.mode, systemType: input.systemType, decodeType: input.decodeType };

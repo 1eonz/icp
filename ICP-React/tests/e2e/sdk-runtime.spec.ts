@@ -2,9 +2,46 @@
  * 无 React、无 Demo 的本地上级页面。验证经典脚本、ESM、资源及原页端握手。
  * SharedWorker 使用本地端口对端，不包含登录凭据、不申请设备、不启动远端连接。
  */
-import { expect, test } from '@playwright/test';
-import { sha256 } from '../../build/runtime';
+import { expect, test, type Page } from '@playwright/test';
+import { sha256, targets } from '../../build/runtime';
 import { installPort, type TestWindow } from './legacy-port';
+import { exercisePendingWall } from './sdk-pending';
+
+/** 仅将合成参数交给页端原方法。固定编号来自锁定版 ReqEnum，重复号码、前导零与省略字段不得重写。 */
+const operations = [
+  { domain: 'voice', method: 'dial', op: 201, input: { to: '00071', 'Answer-Mode': '0' } },
+  { domain: 'voice', method: 'release', op: 204, input: { cid: '71' } },
+  {
+    domain: 'video',
+    method: 'dialVideo',
+    op: 302,
+    input: { to: '00072', playerContainerID: 'playerDiv1', dialVideoParam: { fmt: '720P' } },
+  },
+  { domain: 'video', method: 'release', op: 305, input: { cid: '72' } },
+  { domain: 'group', method: 'joinTalkingGroup', op: 413, input: { grpid: '003' } },
+  { domain: 'group', method: 'leaveTalkingGroup', op: 417, input: { cid: '73' } },
+  {
+    domain: 'conf',
+    method: 'joinConf',
+    op: 502,
+    input: { confId: '004', isVideo: '1', playerContainerID: 'playerDiv1' },
+  },
+  { domain: 'conf', method: 'exitVideoConf', op: 508, input: { cid: '74' } },
+  {
+    domain: 'sms',
+    method: 'sendDispSMS',
+    op: 601,
+    input: { dest: '00075', content: ' 本地样例 ', locationshare: '0' },
+  },
+  { domain: 'gis', method: 'subscribeGIS', op: 701, input: { uelist: [{ isdn: '00076' }, { isdn: '00076' }] } },
+  { domain: 'gis', method: 'unsubscribeGIS', op: 702, input: { uelist: [{ isdn: '00076' }] } },
+  { domain: 'device', method: 'getVolume', op: 902, input: { cid: '77' } },
+];
+
+interface Host extends TestWindow {
+  localDispatch: Record<string, Record<string, (input: object) => unknown>>;
+  receipts: { op: number; rsp: string }[];
+}
 
 /** 原目录结构和 MIME 保持可用。每一份 GET 结果都与服务启动前重算的摘要比对，拒绝预览回填。 */
 test('@media-sdk 独立清单可加载，调试工具与其它组合均不可访问', async ({ request }) => {
@@ -30,8 +67,8 @@ test('@media-sdk 独立清单可加载，调试工具与其它组合均不可访
 });
 
 /** 保留原上级引入顺序、相对脚本和构造器。只有测试宿主 HTML 来自路由，JS 与 WASM 均来自独立产物。 */
-test('@media-sdk 第三方空白宿主按原相对路径握手并加载免插件播放器', async ({ page, baseURL }) => {
-  const origin = new URL(baseURL!).origin;
+async function openHost(page: Page, baseURL: string) {
+  const origin = new URL(baseURL).origin;
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.context().route('**/*', (route) => {
@@ -43,7 +80,10 @@ test('@media-sdk 第三方空白宿主按原相对路径握手并加载免插件
     errors.push('非预期连接');
     ws.close();
   });
-  await page.addInitScript(installPort);
+  await page.addInitScript(
+    installPort,
+    operations.map((item) => item.op),
+  );
   await page.route('**/sdk/multi/host.html', (route) =>
     route.fulfill({
       contentType: 'text/html',
@@ -91,6 +131,8 @@ test('@media-sdk 第三方空白宿主按原相对路径握手并加载免插件
         host.ready = String(data.status);
       },
     });
+    // 测试页面自行持有实例的 dispatch，不增加 SDK 导出或改变真实页面的对象关系。
+    Object.assign(host, { localDispatch: sdk.dispatch, receipts: [] });
     return [
       typeof sdk.dispatch.video.monitorVideo,
       typeof sdk.dispatch.video.release,
@@ -102,8 +144,53 @@ test('@media-sdk 第三方空白宿主按原相对路径握手并加载免插件
   });
   expect(result).toEqual(['function', 'function', 'function', 'function', true, false]);
   await expect.poll(() => page.evaluate(() => (window as unknown as { ready?: string }).ready)).toBe('0');
+  return errors;
+}
+
+/** 共享端口回送本地异步回执。核对旧脚本的同步返回、参数和回调关联，不使用调试台的参数转换。 */
+test('@media-sdk 第三方空白宿主按原相对路径握手并加载免插件播放器', async ({ page, baseURL }) => {
+  const errors = await openHost(page, baseURL!);
+  // 同一任务内发起多个调用。回调由 MessageChannel 异步送回，不能依靠全局最后一个回调或 Promise 包装。
+  const contract = await page.evaluate((items) => {
+    const host = window as unknown as Host;
+    const results = items.map(({ domain, method, input, op }) => {
+      const param = { ...input, callback: ({ rsp }: { rsp: string }) => host.receipts.push({ op, rsp }) };
+      const returned = host.localDispatch[domain]![method]!(param);
+      return { empty: returned === undefined, funcId: (param as { funcId?: number }).funcId };
+    });
+    return { results, immediate: host.receipts.length };
+  }, operations);
+  expect(contract.immediate).toBe(0);
+  const ids = contract.results.map(({ funcId }) => funcId);
+  expect(ids.every(Number.isInteger)).toBe(true);
+  expect(new Set(ids).size).toBe(operations.length);
+  expect(contract.results.every(({ empty }) => empty)).toBe(true);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as Host).receipts))
+    .toEqual(operations.map(({ op }) => ({ op, rsp: '0' })));
+  const requests = await page.evaluate(() => (window as unknown as Host).wireRecords.filter((row) => row.op > 2));
+  expect(requests).toEqual(
+    operations.map(({ op, input }, i) => ({
+      type: 'request',
+      op,
+      tab: 'local-test-tab',
+      funcId: ids[i],
+      args: input,
+    })),
+  );
   const ops = await page.evaluate(() => (window as unknown as TestWindow).wireRecords.map((row) => row.op));
   expect(ops.slice(0, 2)).toEqual([1, 2]);
   expect(ops).not.toContain(101);
   expect(errors).toEqual([]);
 });
+
+// 仅候选有取消待绘和迟到帧归还逻辑。这里只测页端的连接隔离，不启动真实的 32 只媒体线程。
+const pagePath = 'sdk/multi/js/huaweiSDK/ICPSDK_ALL.js';
+const hashes = JSON.parse(process.env.ICP_TEST_FILES ?? '{}') as Record<string, string>;
+if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256)
+  test('@media-sdk 十六路软件帧同时待绘时断链，迟到确认只回旧连接', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const result = await page.evaluate(exercisePendingWall);
+    expect(result).toEqual({ pendingBytes: 49766400, released: 16, redrawn: 16, retired: 64 });
+    expect(errors).toEqual([]);
+  });
