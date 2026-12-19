@@ -1,10 +1,16 @@
 # ICP React 工程架构决策
 
-2026-12-17 · 联调台和隔离媒体实验 · [独立工程使用说明](../ICP-React/README.md)
+2026-12-19 · 免插件 SDK 和调试工具 · [独立工程使用说明](../ICP-React/README.md)
 
 **React 工程位于 `ICP-React/`，与只读还原目录 `eSDK_JS/` 同级。** 单工程统一管理适配层、会话、业务、Demo、原运行文件和媒体实验。React 负责调试页面，原 SDK 继续负责业务和通信，原播放器负责真实媒体。上级应用继续按原路径引入原文件，无需安装 React、npm 或改调用方式。
 
 首版已打通多窗口的离线登录、摄像头查询、监控、事件、释放和重开。原 SDK 与独立 UMP 有各自的联调入口，已分层验证页端、共享线程与原媒体样本，仍需真实接口和设备验收。具体文件和命令见[构建与交付规范](build-contract.md)，测试边界见[验证记录](validation.md)。
+
+### SDK 与调试台的职责
+
+1. 媒体优化沿着 `src/sdk/` 和 `src/runtime/media/` 进入页端、播放器、RTP 与解码 Worker。共享来源是 [compileMedia](../ICP-React/build/media-candidate.ts)。独立 SDK 从运行锁取全量文件，工作台组合只覆盖改件，两者均以同一组源码生成。原件继续提供业务入口、信令、旧回调与未拆出的编解码实现。当前仅适配已核验的多窗口 .090。
+2. [独立构建](../ICP-React/build/sdk-runtime.ts)不读取 React 页面或 Demo 回执。空白宿主测试覆盖相对路径、握手、ES 模块、WASM 和渲染。业务验证可使用 Demo，媒体实现不得依赖 Demo 注册、登录回放、React 生命周期或隐藏的脚本补齐。`msp-plugin.js` 是此免插件链路的播放器文件名，外部安装的 MSP 插件仍走旧链。
+3. Demo 提供可复制的调用参数、回执与事件。仅离线回放在 [dispatch-progress](../ICP-React/src/session/dispatch-progress.ts) 中按操作号保留五类最近进展，退出清空。会议成员数只取本次已接通的入会调用、同会议号且顶层 `statustype === '39'` 的列表行数。消息通知不代表送达，组呼 `ObjId` 不能替代 `cid`。真实入口保留原回调，不从离线规则推断状态。
 
 ## 一、确定的边界
 

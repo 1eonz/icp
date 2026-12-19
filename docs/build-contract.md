@@ -1,8 +1,29 @@
 # ICP 构建与交付规范
 
-2026-12-16 · 配套[工程架构决策](architecture.md)和[验证记录](validation.md)
+2026-12-19 · 配套[工程架构决策](architecture.md)和[验证记录](validation.md)
 
 **默认构建只生成独立 React Demo。** 下文 npm 命令、资源输入和输出路径均以 [ICP-React/](../ICP-React/) 为根。旧源码路径相对同级的只读目录 [eSDK_JS/](../eSDK_JS/)。原 SDK、原 Demo 和业务接入文件按入口整套保留。源码恢复、样本复用、重新编译与正式交付分别记录结果。
+
+## 独立 SDK 与工作台组合
+
+独立构建直接读取本工程运行锁。`npm run build:sdk -- --original` 仅装配锁定多窗口 .090。候选先按下文[单线程复编](#rtp-组帧候选)准备依赖并运行 `npm run verify:wasm -- --rtp`，再执行 `npm run build:sdk`。对应的 `verify:sdk` 和 `test:sdk` 接受同一个 `-- --original` 参数，默认选择候选。可用 `$env:ICP_BROWSER = 'firefox'` 切换浏览器，结束后清除该变量。两组都无需先构建调试页面。
+
+- `dist/sdk/{original,candidate}-摘要/runtime/` 含 `sdk/multi/js/` 下的 18 个脚本、模块和配套文件，以及 `assets/audio/` 下的 19 段提示音。保留 `yuv-render/demo.js` 中的 `CREATE_PLAYER_DEMO`。不含站点 HTML、React、业务配置、模拟接口、压力脚本或发布工具。`sdk.json` 在运行树外。摘要来自重新装配的文件清单，已有同名目录只核验，不覆盖。
+- 六处文件变化分别位于 `huaweiSDK/ICPSDK_ALL.js`、`msp-plugin.js`、`worker/rtp.handle.worker.js`、`worker/video.play.worker.js` 和单线程 `sdk.js`、`sdk.wasm`。保持模块、经典脚本、Worker 类型和相对引用。独立测试只服务重算摘要通过的 37 项，找不到的路径返回 404。原上级应用若要试用应先在隔离宿主中核对实际部署树和加载清单。
+- [最小宿主](../ICP-React/tests/e2e/sdk-runtime.spec.ts)演示引入顺序。宿主 HTML、模拟共享端口和软件帧探针仅在本地测试过程中使用。没有真实登录、MSP 或网络对端。退回时先释放媒体并关闭候选页，切换至整份原件目录，不能跨组拆配 Worker 和胶水。
+
+调试台组合另需 `npm run build`。候选测试按以下 PowerShell 命令使用相同的六个改件，默认预览 4378。`--surface` 复用中间画布，`--speech` 启用周期重叠和静音追赶，`--flow` 限制软件复制、更新待绘帧并保护断链清理。每项都要求 `--capture --transfer --wasm=rtp`，可单项移除后重新构建、验证和启动。端口从 4238 分别增加 20、40、80，`--aligned` 再加 10。去掉三项回到原 RTP 组，`npm run preview` 回到 4173 锁定版。
+
+```powershell
+$options = @('--capture', '--transfer', '--wasm=rtp', '--surface', '--speech', '--flow')
+npm run build:bridge -- @options
+npm run verify:bridge -- @options
+npm run test:bridge -- @options
+npm run test:bridge-ui -- @options
+npm run preview:bridge -- @options
+```
+
+**单独退回逐路画布。** 若在目标浏览器观察到共享中间画布导致绘制变慢，可在 `build:sdk`、`verify:sdk`、`test:sdk` 后分别加 `-- --no-surface`。该组保留音频、限流与异常释放改动，缩放沿用原版每播放器一张中间画布的方式，额外像素和回收行为也随之恢复。不得同时选 `--original`。组合构建与校验从上面的参数中去掉 `--surface`，完整链使用 `npm run test:wall16 -- --sdk --no-surface`。独立对照报告使用 `per-player` 后缀，完整链仍逐个校验改件。
 
 ## 一、先分清构建输入
 
@@ -114,6 +135,10 @@ npm run preview:bridge -- --capture
 新组初始 64 MiB，上限 2 GiB。只在 `.cache/wasm-rtp-23bf8c10/rtp` 读取通过 [workerSignatures](../ICP-React/build/wasm-pair.ts) 校验的 `sdk.js` 和 `sdk.wasm`。旧 64 与新 RTP 组的 WASM 导入导出表相同，但胶水中 FFmpeg 静态表地址已变化，必须成对使用。用 `npm run test:wasm -- --wasm=rtp` 做同编译器的对照。然后将下方六文件命令中的 `--wasm=64` 换成 `--wasm=rtp`，同时带采集与转移的预览端口为 4238，校时为 4248。退回 `--wasm=64` 可单独撤销组帧变更。
 
 #### 十六路组合压测
+
+**独立 SDK 的完整链测量**先构建并验证上文的独立候选与六文件工作台组合，再执行 `npm run test:wall16 -- --sdk`。启动器逐个比较六份文件内容。空白宿主中的 `test:sdk` 只测 16 路显示，此处则使用模拟器逐档启动独立的 RTP 与解码线程。目标机标称 32 GB，启动前仍需至少 10240 MiB 系统提交余量，同时检查物理可用量。严禁用提前退出或短测报告记为通过。
+
+**单组长稳**使用 `npm run test:wall16 -- --sdk --soak=chromium-1080`。可选 `chromium-720`、`firefox-720` 或 `firefox-1080`。低档预热后只对所选浏览器和分辨率的 16 路运行一次 28800 秒，停后观察 60 秒，测试期限 9 小时。关闭 Playwright 轨迹，每秒读取状态，末档播放时内存中滚动保留最后心跳，约每分钟保存一次截面，异常时尽力落盘。报告审核同时检查时长、采样、每路绘制、帧归还和线程退出。断电可能丢失最后一次写盘后的记录。
 
 目标工作站标称 32 GB。以下为 Windows 本地合成测试，不连接正式设备。先按上节准备完整组合。两浏览器与分辨率串行，保证不叠加压力。测试只改变模拟器的分辨率、送包时钟和二次终止兜底，不向候选媒体文件注入替换代码。
 

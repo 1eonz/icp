@@ -1,8 +1,27 @@
-# ICP React 联调台
+# ICP 免插件 SDK 与 React 联调台
 
 这是与 `eSDK_JS/` 同级的独立工程。一个 npm 项目管理 React 多页面、会话、SDK 与 UMP 适配、原版 Worker、播放器、WASM 和测试。原有上级应用继续使用已交付的脚本和目录。新调试站点可单独部署或撤下。
 
 继续开发请先读[交接文档和下一阶段计划](../docs/handoff.md)，复查结论时再看[实测记录](../docs/validation.md)。
+
+## 单独验证免插件 SDK
+
+多窗口 `026.100.090` 可在没有 React 页面、模拟服务和真实账号的宿主中单独加载。音频追赶、软件帧复制限制、缩放复用、停止和重开保护均在 SDK、播放器或 Worker 内。Demo 负责演示调用、编辑参数、查看结果和释放资源。旧应用继续使用原有入口。
+
+以下命令在本目录使用 Node.js 26、npm 11 和已安装的工程依赖。原件组不需要复编。候选需要[已核验的单线程 RTP 复编缓存](../docs/build-contract.md#rtp-组帧候选)，两组均可独立于 `npm run build` 运行。
+
+```powershell
+npm run build:sdk -- --original
+npm run verify:sdk -- --original
+npm run test:sdk -- --original
+npm run build:sdk
+npm run verify:sdk
+npm run test:sdk
+```
+
+输出在 `dist/sdk/original-摘要/` 和 `dist/sdk/candidate-摘要/`。`runtime/` 保留脚本与提示音的相对路径，旁边的 `sdk.json` 记录输入和输出摘要。这是本地接入对照，未替换正式交付包。测试用空白宿主和合成帧，16 路显示与完整 16 路解码的区别见[验证记录](../docs/validation.md#独立-sdk-与免插件媒体回归)。需要在工作台观察同一组文件时按[组合命令](../docs/build-contract.md#独立-sdk-与工作台组合)启动。
+
+Firefox 在部分 16 路显示短测里使用逐路画布更快。需要单独对照时，给 `build:sdk`、`verify:sdk`、`test:sdk` 分别追加 `-- --no-surface`，保留语音与资源释放改动。该组合仍占用每路各自的中间画布。三种构建均无需改动上级业务参数。
 
 ## 第一次运行
 
