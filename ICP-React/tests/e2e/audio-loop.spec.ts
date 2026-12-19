@@ -1,11 +1,15 @@
 /** 在本机打包播放器上回环真实编码包，覆盖 G.711 两种映射、AMR-NB 和降级录音。 */
 import { writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
+import { preparePlayerCandidate } from '../../build/player-candidate';
+import { fixtureScript } from './media-fixture';
 import { localAudioLoop } from './audio-loop';
 
 const guarded = process.env.ICP_TEST_CAPTURE === '1';
 const group = guarded ? '@media-bridge' : '@media-audio';
-const label = guarded ? process.env.ICP_TEST_VARIANT! : 'original';
+// 保音组由 test:audio 在校验过的原响应内单独装配。完整组合与原件对照不能受这个参数影响。
+const recovery = process.env.ICP_LOOP_RECOVERY === '1';
+const label = recovery ? 'speech-recovery' : guarded ? process.env.ICP_TEST_VARIANT! : 'original';
 const pulses = Number(process.env.ICP_LOOP_PULSES ?? 6);
 // 只在指定的回环中制造一次受控中断。默认保留三种编码和原录音降级的普通回归。
 function selectPause(value: string | undefined): 'main' | 'delivery' | undefined {
@@ -14,6 +18,17 @@ function selectPause(value: string | undefined): 'main' | 'delivery' | undefined
   throw new Error('ICP_LOOP_PAUSE 仅支持 main 或 delivery');
 }
 const pause = selectPause(process.env.ICP_LOOP_PAUSE);
+if (!['0', '1'].includes(process.env.ICP_LOOP_RECOVERY || '0') || (recovery && (guarded || !pause)))
+  throw new Error('保音对照仅支持 test:audio 的 PCMA 中断回环');
+// 短抖动看音调是否完整，长阻塞同时算出旧副本舍弃量。独立后缀防止覆盖原静音对照。
+const sustained = process.env.ICP_LOOP_SIGNAL === 'tone';
+const pauseMs = Number(process.env.ICP_LOOP_PAUSE_MS || 1200);
+if (
+  !['silence', 'tone'].includes(process.env.ICP_LOOP_SIGNAL || 'silence') ||
+  ![120, 1200].includes(pauseMs) ||
+  ((sustained || pauseMs !== 1200) && !pause)
+)
+  throw new Error('回环信号可选 silence、tone，有阻塞条件时可选 120 或 1200 毫秒');
 
 for (const [payload, fallback] of [
   [0, false],
@@ -23,7 +38,9 @@ for (const [payload, fallback] of [
 ] as const) {
   if (pause && (fallback || payload !== 8)) continue;
   const mode = fallback ? 'fallback' : 'worklet';
-  const condition = pause ? label + '-' + pause : label;
+  const condition = pause
+    ? label + '-' + pause + (sustained ? '-tone' : '') + (pauseMs === 120 ? '-120ms' : '')
+    : label;
   test(
     group + ' 纯音频回环 ' + payload + ' ' + mode + ' ' + condition,
     async ({ browser, browserName, baseURL, page }) => {
@@ -43,9 +60,30 @@ for (const [payload, fallback] of [
         errors.push('外部连接');
         ws.close();
       });
+      if (recovery) {
+        // 只替换锁定播放器内的播放调度，采集策略与六文件组保持一致。利用弱引用单独核对静音和超限。
+        const adapt = await preparePlayerCandidate({
+          bounded: true,
+          inlineFix: true,
+          diagnostics: true,
+          capture: true,
+          speechRecovery: true,
+        });
+        await fixtureScript(page, baseURL!, 'js/msp-plugin.js', adapt);
+        await page.addInitScript(() => Object.defineProperty(window, '__pcmProbes', { value: new WeakMap() }));
+      }
       await page.goto(baseURL!);
       const path = new URL('sdk/multi/js/msp-plugin.js', baseURL!).href;
-      const result = await page.evaluate(localAudioLoop, { path, payload, fallback, pulses, pause });
+      const result = await page.evaluate(localAudioLoop, {
+        path,
+        payload,
+        fallback,
+        pulses,
+        pause,
+        sustained,
+        recovery,
+        pauseMs,
+      });
       const filename = ['audio-loop', browserName, condition, payload, mode, pulses].join('-');
       writeFileSync(
         'dist/reports/' + filename + '.json',
@@ -64,14 +102,30 @@ for (const [payload, fallback] of [
       if (pause) {
         const { interruption } = result;
         expect(interruption.mode).toBe(pause);
-        expect(interruption.wallMs).toBeGreaterThanOrEqual(1150);
+        expect(interruption.wallMs).toBeGreaterThanOrEqual(pauseMs === 1200 ? 1150 : 110);
         expect(interruption.after - interruption.before).toBe(interruption.held);
-        if (pause === 'delivery') expect(interruption.held).toBeGreaterThan(40);
+        if (pause === 'delivery') expect(interruption.held).toBeGreaterThan(pauseMs === 1200 ? 40 : 0);
         else expect(interruption.held).toBe(0);
         // 编码、端口、解码和所有计划起音必须保留。候选只限制本地播放提前量。
         expect(result.aligned).toBe(true);
         expect(result.unscheduledSamples).toBeGreaterThanOrEqual(0);
-        if (guarded) expect(result.peakAheadMs).toBeLessThanOrEqual(130.001);
+        if (sustained) {
+          const voiced = result.voiced!;
+          // 用全链路解码结果确认 1.75 秒长音确实送达。短抖动和旧版长阻塞都应保留全部有效音窗，
+          // 只允许块边界量化产生的小差异。长阻塞受控组报告真实损失，不将 130 ms 排程当作完整保音。
+          expect(voiced.decodedMs).toBeGreaterThanOrEqual(1700 + (pulses - 1) * 140);
+          if (!guarded || pauseMs === 120) expect(Math.abs(voiced.missingMs)).toBeLessThanOrEqual(pulses * 10);
+        }
+        if (guarded || recovery) expect(result.peakAheadMs).toBeLessThanOrEqual(130.001);
+        if (recovery) {
+          // 通过计数核对省去的只能是整包静音。最后不足 40 ms 的余量与真正超限分开计算。
+          expect(result.recovery?.droppedFrames).toBe(0);
+          expect(result.recovery?.skippedQuietFrames).toBeGreaterThanOrEqual(0);
+          expect(result.recovery!.skippedQuietFrames % 160).toBe(0);
+          expect(result.unscheduledSamples).toBe(result.recovery!.skippedQuietFrames + result.recovery!.queuedFrames);
+          expect(result.recovery!.queuedFrames).toBeLessThan(320);
+          if (pauseMs === 1200) expect(result.recovery!.skippedQuietFrames).toBeGreaterThan(0);
+        }
       }
       expect(result.late).toBe(0);
       expect(result.closed).toBe(result.contexts);
