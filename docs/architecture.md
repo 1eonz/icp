@@ -12,6 +12,10 @@
 2. [独立构建](../ICP-React/build/sdk-runtime.ts)不读取 React 页面或 Demo 回执。空白宿主测试覆盖相对路径、握手、ES 模块、WASM 和渲染。业务验证可使用 Demo，媒体实现不得依赖 Demo 注册、登录回放、React 生命周期或隐藏的脚本补齐。`msp-plugin.js` 是此免插件链路的播放器文件名，外部安装的 MSP 插件仍走旧链。
 3. Demo 提供可复制的调用参数、回执与事件。仅离线回放在 [dispatch-progress](../ICP-React/src/session/dispatch-progress.ts) 中按操作号保留五类最近进展，退出清空。会议成员数只取本次已接通的入会调用、同会议号且顶层 `statustype === '39'` 的列表行数。消息通知不代表送达，组呼 `ObjId` 不能替代 `cid`。真实入口保留原回调，不从离线规则推断状态。
 
+独立构建在写出文件前比对多窗口 .090 的 314 项 `dispatch` 静态签名，包括 262 个常规方法及 52 个 `noplugin` 内部方法。独立宿主再从旧全局对象发起 12 项调用，隔离端口只负责回送合成响应。SDK 无需知道 Demo 的回放状态，也不依赖 React 卸载来释放媒体。
+
+在播放端，[待绘的软件帧](../ICP-React/src/sdk/bridge/yuv-draw.ts)跟随连接实例，未绘制即停止时撤销页面定时器并向原解码线程确认。音频短尾则由[每路播放队列](../ICP-React/src/sdk/audio/adaptive-output.ts)按设备时间处理。前者不能按复用后的 `cid` 查线程，后者不能在会话退出后继续播放。两者仅装配到显式选择的候选中，见[实测与边界](validation.md#软件帧挂断与语音尾包)。
+
 ## 一、确定的边界
 
 | 决策 | 这样做的原因 | 后续什么时候重新评估 |

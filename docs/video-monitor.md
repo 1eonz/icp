@@ -306,6 +306,22 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 只改送进环形队列的播放副本。用 `skippedQuietFrames`、`shortenedFrames`、`droppedFrames` 分别观察静音省略、周期缩短与硬上限丢弃。没有可靠周期时仍可能积压，超过 1500 ms 仍可能丢音。合成纯音的过零频率与起音数无法代替真人可懂度和声卡输出延迟，见[回环数据](validation.md#独立-sdk-与免插件媒体回归)。
 
+### 35. 挂断时还有一张软件帧没画，谁去确认
+
+解码 Worker 发送的 `112` 携带紧凑 I420 字节。I420 把亮度和两个色度平面依次放在一起，色度宽高各减半，1920 × 1080 一张占 3,110,400 字节。候选把独占输出缓冲转移到页面，页面主线程把消息挂在连接的 `bitmap` 上，置忙，再用零延迟定时器安排绘制。此时若挂断，旧逻辑只能关掉 `115` 携带的 `VideoFrame` 句柄，软件帧仍要等到定时器运行，后台标签页可能推迟这一步。
+
+[queueYuvDraw](../ICP-React/src/sdk/bridge/yuv-draw.ts) 把定时器和待绘帧归到这条连接。尚未启动时，挂断会撤销定时器，清掉这张图及忙标记，在投递停止命令 `101` 之前向原线程回一次带原序号的 `130`。已开始绘制时，即使绘制函数中同步挂断或抛错，也要等本次读取结束，由 `finally` 收尾。晚到的包由旧线程的停止处理器确认。确认用于放行软件输出，不能用它推断浏览器已把内存退还给系统。
+
+按[组合命令](build-contract.md#独立-sdk-与工作台组合)构建后执行 `npm run test:bridge -- @options --grep '首张软件帧待绘'`。观察 [frame-probe](../ICP-React/tests/e2e/frame-probe.ts) 中的 `yuvAtStop.acknowledged`。单路 WASM 首张 112 到页的同一任务内关闭，旧组合返回时为 0，新组合为 1。还要核对没有画出这张旧图、原位重开能出图、总接收和总确认一致。
+
+### 36. 语音最后半块为什么会留到下一句
+
+8 kHz 单声道每 20 ms 收到 160 个采样，播放器正常凑够 320 点才提交给 Web Audio。若最后只剩 160 点，或追赶时重叠了一部分周期，尾部可能再也凑不齐 40 ms。上级已收到完整 PCM（脉冲编码调制采样），本地扬声器仍可能缺最后一个音节。
+
+候选的 [scheduleNext](../ICP-React/src/sdk/audio/adaptive-output.ts) 沿用主线程原有的 20 ms 定时器，按 `AudioContext.currentTime` 检查最后一次非空输入。设备正在运行、至少 60 ms 没有新包且队列不足一块时，按剩余点数排程一次，不补静音。仍受原排程预算约束，失败也会恢复正常块长。设备暂停期间音频时钟不走，挂断时直接销毁，不能靠滞留节点补播。
+
+[中英文回放](../ICP-React/tests/e2e/sdk-speech.spec.ts)在每段末尾附加 160 点弱信号，逐包核对原始回调，另从实际提交的音频缓冲中辨识尾标。`tailSamples` 为 160 才能确定完整排程，未识别时 `tailDelayMs` 记为 `null`。`peakAheadMs` 的 130 ms 上限只管已经排入音频设备时间轴的部分。未排队列、网络和声卡输出仍会影响听到声音的时间。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。

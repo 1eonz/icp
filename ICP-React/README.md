@@ -23,6 +23,8 @@ npm run test:sdk
 
 Firefox 在部分 16 路显示短测里使用逐路画布更快。需要单独对照时，给 `build:sdk`、`verify:sdk`、`test:sdk` 分别追加 `-- --no-surface`，保留语音与资源释放改动。该组合仍占用每路各自的中间画布。三种构建均无需改动上级业务参数。
 
+独立构建核对多窗口 .090 的 262 个常规方法和 52 个免插件内部方法签名。[空白宿主示例](tests/e2e/sdk-runtime.spec.ts)包含原脚本顺序、12 个业务调用的合成参数与回调。可分别运行 `npm run test:sdk -- --grep '第三方空白宿主|语音提示|十六路软件帧'` 和 `npm run test:sdk -- --original --grep '第三方空白宿主|语音提示'`。语音测试只用包内提示音，静音排程报告写入 `dist/reports/sdk-speech-*.json`。十六路待绘测试使用模拟线程，完整链仍需 `npm run test:wall16 -- --sdk`，详见[本轮验证](../docs/validation.md#软件帧挂断与语音尾包)。
+
 ## 第一次运行
 
 使用 Node.js 26 和 npm 11。本机验证版本为 Node.js 26.8.1 和 npm 11.19.0。进入本目录执行以下命令。依赖已经装好时可直接运行 `npm run dev`。

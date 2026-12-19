@@ -11,6 +11,7 @@
 - `dist/sdk/{original,candidate}-摘要/runtime/` 含 `sdk/multi/js/` 下的 18 个脚本、模块和配套文件，以及 `assets/audio/` 下的 19 段提示音。保留 `yuv-render/demo.js` 中的 `CREATE_PLAYER_DEMO`。不含站点 HTML、React、业务配置、模拟接口、压力脚本或发布工具。`sdk.json` 在运行树外。摘要来自重新装配的文件清单，已有同名目录只核验，不覆盖。
 - 六处文件变化分别位于 `huaweiSDK/ICPSDK_ALL.js`、`msp-plugin.js`、`worker/rtp.handle.worker.js`、`worker/video.play.worker.js` 和单线程 `sdk.js`、`sdk.wasm`。保持模块、经典脚本、Worker 类型和相对引用。独立测试只服务重算摘要通过的 37 项，找不到的路径返回 404。原上级应用若要试用应先在隔离宿主中核对实际部署树和加载清单。
 - [最小宿主](../ICP-React/tests/e2e/sdk-runtime.spec.ts)演示引入顺序。宿主 HTML、模拟共享端口和软件帧探针仅在本地测试过程中使用。没有真实登录、MSP 或网络对端。退回时先释放媒体并关闭候选页，切换至整份原件目录，不能跨组拆配 Worker 和胶水。
+- 创建或验证独立目录时，[verifyDispatchContract](../ICP-React/build/api-coverage.ts) 从锁定 .090 和装配后的页端解析 262 个 `ICP_Dispatch_*` 方法与 52 个 `ICPSDK_Dispatch_NoPlugin` 方法。逐项比较域、方法名、形参文本与顺序、函数类型及重复声明。行号允许变化，异步标记、默认值或重复次数变化会中止。静态检查之外，空白宿主对 12 项调用核对消息与异步回执。完整业务语义仍按目标上级、MSP 与服务器分别验证。
 
 调试台组合另需 `npm run build`。候选测试按以下 PowerShell 命令使用相同的六个改件，默认预览 4378。`--surface` 复用中间画布，`--speech` 启用周期重叠和静音追赶，`--flow` 限制软件复制、更新待绘帧并保护断链清理。每项都要求 `--capture --transfer --wasm=rtp`，可单项移除后重新构建、验证和启动。端口从 4238 分别增加 20、40、80，`--aligned` 再加 10。去掉三项回到原 RTP 组，`npm run preview` 回到 4173 锁定版。
 
@@ -22,6 +23,10 @@ npm run test:bridge -- @options
 npm run test:bridge-ui -- @options
 npm run preview:bridge -- @options
 ```
+
+独立候选清单的 `speech-tail` 随 `--speech` 启用，沿用播放器定时器处理短尾包。`yuv-draw-release` 随 `--flow` 启用，在原页面取消尚未绘制的 112。回退单项使用工作台组合重新构建，清单摘要会变化。常规 Demo、原 RTP 对照组和 `--original` 不装配这两项。
+
+定向重放使用 `npm run test:sdk -- --grep '语音提示|十六路软件帧'` 或 `npm run test:bridge -- @options --grep '首张软件帧待绘'`。标题过滤与入口标签取交集，工作台仍排除媒体套件。对比原件转移时用 `npm run test:compare -- --grep 'WASM 独占'`，避免把已转移的候选误作原始输入。
 
 **单独退回逐路画布。** 若在目标浏览器观察到共享中间画布导致绘制变慢，可在 `build:sdk`、`verify:sdk`、`test:sdk` 后分别加 `-- --no-surface`。该组保留音频、限流与异常释放改动，缩放沿用原版每播放器一张中间画布的方式，额外像素和回收行为也随之恢复。不得同时选 `--original`。组合构建与校验从上面的参数中去掉 `--surface`，完整链使用 `npm run test:wall16 -- --sdk --no-surface`。独立对照报告使用 `per-player` 后缀，完整链仍逐个校验改件。
 
