@@ -5,7 +5,7 @@ import { fields } from '@/contracts/runtime';
 import { dispatch, subscribeEvents, lifecycleEvents, endsSession } from '@/runtime/sdk/dispatch';
 import { filterCatalog, findDuplicates, indexCatalog } from '@/runtime/mock/catalog';
 import { prepare, rejection, notice, expand } from '@/runtime/mock/response';
-import { monitorInput, parseInput } from '@/services/monitor';
+import { monitorInput, monitorHosts, parseInput } from '@/services/monitor';
 import { command, entries, files } from './fixture';
 
 /** 同名断开事件含不同模块。逐项对照 worker.js 的 delModuleNotify、sendHeartbeat 与 dealMSPEvent。 */
@@ -121,7 +121,12 @@ test('快捷参数按路隔离，模板不会把 0、false、空字符串还原�
   });
   expect(second.monitorParam).not.toBe(first.monitorParam);
   expect(entry.sample.input.monitorParam).toHaveProperty('mode', 'wssflow');
-  expect(() => monitorInput(entry, 'b', 4, 'explore_more')).toThrow();
+  // 多窗口免插件扩充至 16 个独立挂载点。其它入口仍只允许四个常规窗口。
+  expect(monitorInput(entry, 'b', 15, 'explore_more')).toMatchObject({ playerContainerID: 'playerDiv16' });
+  expect(() => monitorInput(entry, 'b', 16, 'explore_more')).toThrow();
+  for (const mode of ['window', 'wssflow', 'explore_one'] as const)
+    expect(() => monitorInput(entry, 'b', 4, mode)).toThrow();
+  expect(monitorHosts({ profile: 'ump', mode: 'explore_more' })).toHaveLength(4);
   const values = { isdn: '1', cid: '2', tabPageId: 'a', input: { off: false, num: 0, empty: '' } };
   expect(expand(['{input.off}', '{input.num}', '{input.empty}', '/{cid}'], values)).toEqual([false, 0, '', '/2']);
 });

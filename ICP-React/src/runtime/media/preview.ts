@@ -3,6 +3,8 @@
  * 以 VideoEncoder 生成 Annex B H.264，再由 VideoDecoder 交出 VideoFrame。这里只测试编解码和绘制，
  * RTP、WASM 与生产播放器另在原 mock-monitor.html 验证。不会自动把原视频降分辨率。
  */
+import { codec, height, maxQueue, subscribePreview, width } from './preview-source';
+
 export interface SampleStats {
   path: 'H.264' | 'Canvas';
   /** 首次出图时还没有完整统计周期，显示采样中，不能把它当成 0 fps 的黑屏。 */
@@ -11,64 +13,8 @@ export interface SampleStats {
   peak: number;
   drawn: number;
 }
-const width = 640;
-const height = 360;
-const fps = 15;
-// 以下阈值只控制浏览器生成的 15 fps 测试源。3 个排队任务约对应 200 ms 输入，
-// 不包含浏览器内部缓冲，不能当作真实媒体链路的端到端延迟。
-const maxQueue = 3;
-const keyIntervalMs = 2000;
-const stallTimeoutMs = 3500;
 
-/** 静态网格只生成一次。标准色块和移动标记让肉眼也能识别卡帧、缩放或色彩转换异常。 */
-function calibration(slot: number) {
-  const plate = document.createElement('canvas');
-  plate.width = width;
-  plate.height = height;
-  const ctx = plate.getContext('2d')!;
-  ctx.fillStyle = '#12233c';
-  ctx.fillRect(0, 0, width, height);
-  ctx.strokeStyle = '#304761';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let x = 0; x <= width; x += 32) {
-    ctx.moveTo(x, 0);
-    ctx.lineTo(x, height);
-  }
-  for (let y = 4; y <= height; y += 32) {
-    ctx.moveTo(0, y);
-    ctx.lineTo(width, y);
-  }
-  ctx.stroke();
-  ctx.strokeStyle = '#849b9f';
-  ctx.strokeRect(32, 36, width - 64, height - 72);
-  ctx.beginPath();
-  ctx.arc(320, 180, 143, 0, Math.PI * 2);
-  ctx.stroke();
-  // 校准屏两侧的线对与首页示意图对应，便于肉眼比较不同画幅的缩放结果。
-  ctx.fillStyle = '#8da4bf';
-  for (const x of [56, 530]) {
-    for (let i = 0; i < 10; i++) ctx.fillRect(x + i * 6, 144, 3, 72);
-  }
-  const colors = ['#d2deda', '#f2ce6c', '#5ed7de', '#5bc09e', '#b684bd', '#d6756e', '#5379b5'];
-  colors.forEach((color, i) => {
-    ctx.fillStyle = color;
-    ctx.fillRect(124 + i * 56, 106, 56, 60);
-  });
-  for (let i = 0; i < 14; i++) {
-    const l = Math.round((i * 255) / 13);
-    ctx.fillStyle = 'rgb(' + l + ',' + l + ',' + l + ')';
-    ctx.fillRect(124 + i * 28, 166, 28, 15);
-  }
-  ctx.fillStyle = '#f1f5f1';
-  ctx.font = 'bold 26px monospace';
-  ctx.textAlign = 'center';
-  ctx.fillText('ICP  /  CH 0' + (slot + 1), 320, 223);
-  ctx.fillStyle = '#92aaa9';
-  ctx.font = '15px monospace';
-  ctx.fillText('LOCAL TEST   640 × 360   15 FPS', 320, 248);
-  return plate;
-}
+const stallTimeoutMs = 3500;
 
 /**
  * 获得播放句柄。只保留最新一帧与一个绘制任务。输出帧丢弃、绘制失败和停止时都关闭。
@@ -117,19 +63,14 @@ function runVisiblePreview(
   onStats: (stats: SampleStats) => void,
 ) {
   const target = canvas.getContext('2d', { alpha: false })!;
-  const plate = calibration(slot);
-  const source = document.createElement('canvas');
-  source.width = canvas.width = width;
-  source.height = canvas.height = height;
-  const paint = source.getContext('2d', { alpha: false })!;
+  canvas.width = width;
+  canvas.height = height;
   const start = performance.now();
-  let encoder: VideoEncoder | undefined;
   let decoder: VideoDecoder | undefined;
   let pending: VideoFrame | undefined;
   let raf = 0;
   let stopped = false;
   let waitingKey = true;
-  let lastKey = -Infinity;
   let previousSample = start;
   let intervalCount = 0;
   let drawn = 0;
@@ -138,13 +79,10 @@ function runVisiblePreview(
   let lastDraw = start;
   let lastPath: SampleStats['path'] | undefined;
 
-  /** 编码器和解码器按流独立持有。只有已经送出的帧由浏览器接管，待绘帧仍须页面 close。 */
+  /** 本窗口只管理自己的解码器。释放单路不能影响同一校准源的其他订阅者。 */
   function releaseCodecs() {
-    const oldEncoder = encoder;
     const oldDecoder = decoder;
-    encoder = undefined;
     decoder = undefined;
-    if (oldEncoder && oldEncoder.state !== 'closed') oldEncoder.close();
     if (oldDecoder && oldDecoder.state !== 'closed') oldDecoder.close();
     if (raf) cancelAnimationFrame(raf);
     raf = 0;
@@ -154,6 +92,13 @@ function runVisiblePreview(
   /** 计数点在实际 drawImage 之后，统计间隔使用 performance.now 的单调毫秒时钟。 */
   function sample() {
     const now = performance.now();
+    // 所有本地窗口收到相同测试图，编号在各自的最终画布上叠加。真实 SDK 帧不经过这里。
+    target.save();
+    target.fillStyle = '#f1f5f1';
+    target.font = 'bold 26px monospace';
+    target.textAlign = 'center';
+    target.fillText('ICP  /  CH ' + String(slot + 1).padStart(2, '0'), 320, 223);
+    target.restore();
     lastDraw = now;
     drawn++;
     intervalCount++;
@@ -204,99 +149,54 @@ function runVisiblePreview(
     });
   }
 
-  /** 以微秒给 WebCodecs 打时间戳，独立于真实 RTP 90 kHz 时钟，避免把两种单位直接相减。 */
-  function feed() {
-    if (stopped || document.hidden) return;
-    const now = performance.now();
-    const elapsed = now - start;
-    if (encoder && decoder) {
-      // 即使浏览器没有报告错误，长时间无输出也不能继续无界等待。此回退仅适用于自有测试源。
-      if (now - lastDraw > stallTimeoutMs) releaseCodecs();
-      else {
-        const depth = encoder.encodeQueueSize + decoder.decodeQueueSize;
-        peak = Math.max(peak, depth);
-        // 在生成画布之前跳过尚未编码的输入，减少过载时无效的绘制和像素复制。
-        if (depth >= maxQueue) {
-          dropped++;
-          return;
-        }
-      }
-    }
-    paint.drawImage(plate, 0, 0);
-    paint.fillStyle = '#63e3c4';
-    paint.fillRect(52 + Math.floor(((elapsed % 4000) / 4000) * 520), 286, 14, 10);
-    paint.fillStyle = '#e2faf4';
-    paint.font = '14px monospace';
-    paint.fillText((elapsed / 1000).toFixed(2) + ' s', 47, 60);
-    if (!encoder || !decoder) {
-      target.drawImage(source, 0, 0);
-      sample();
-      return;
-    }
-    const keyFrame = waitingKey || elapsed - lastKey >= keyIntervalMs;
-    if (keyFrame) lastKey = elapsed;
-    let input: VideoFrame | undefined;
+  // 解码器按可见周期创建。单路不支持、迟迟未出图或超载时，其他路仍可正常处理同一压缩样片。
+  if (typeof VideoDecoder !== 'undefined') {
     try {
-      input = new VideoFrame(source, { timestamp: Math.round(elapsed * 1000) });
-      encoder.encode(input, { keyFrame });
+      decoder = new VideoDecoder({ output: enqueue, error: releaseCodecs });
+      decoder.configure({ codec, optimizeForLatency: true });
     } catch {
       releaseCodecs();
-    } finally {
-      input?.close();
     }
   }
 
-  if (typeof VideoEncoder !== 'undefined' && typeof VideoDecoder !== 'undefined' && typeof VideoFrame !== 'undefined') {
-    try {
-      const codec = 'avc1.42001e';
-      decoder = new VideoDecoder({ output: enqueue, error: releaseCodecs });
-      decoder.configure({ codec, optimizeForLatency: true });
-      encoder = new VideoEncoder({
-        error: releaseCodecs,
-        output(chunk) {
-          if (!decoder || stopped) return;
-          // 解码过慢时从下一关键帧恢复。旧输出仍归 enqueue 释放，积压不能转移到 JS 数组。
-          if (decoder.decodeQueueSize >= maxQueue) {
-            waitingKey = true;
-            dropped++;
-            return;
-          }
-          if (waitingKey && chunk.type !== 'key') {
-            dropped++;
-            return;
-          }
-          waitingKey = false;
-          try {
-            decoder.decode(chunk);
-          } catch {
-            releaseCodecs();
-          }
-        },
-      });
-      encoder.configure({
-        codec,
-        width,
-        height,
-        framerate: fps,
-        bitrate: 750000,
-        latencyMode: 'realtime',
-        avc: { format: 'annexb' },
-      });
-    } catch {
-      releaseCodecs();
-    }
-  }
-  // 先送一张再建立周期任务。隐藏或卸载共用相同的清理顺序，停止生产再关闭编解码器及待绘帧。
-  feed();
-  const timer = window.setInterval(feed, 1000 / fps);
+  const unsubscribe = subscribePreview({
+    /** 每次送图前检查本路健康状态，回退时直接绘制，角标会更新为 Canvas。 */
+    prepare(source, depth, available) {
+      if (stopped || document.hidden) return false;
+      if (!available || performance.now() - lastDraw > stallTimeoutMs) releaseCodecs();
+      if (!decoder) {
+        target.drawImage(source, 0, 0);
+        sample();
+        return false;
+      }
+      peak = Math.max(peak, depth + decoder.decodeQueueSize);
+      if (depth >= maxQueue) dropped++;
+      return true;
+    },
+    /** 只在本路缺失压缩帧时等待下一关键帧。跳过已解码帧不破坏参考链。 */
+    decode(chunk) {
+      if (stopped || !decoder || document.hidden) return;
+      if (decoder.decodeQueueSize >= maxQueue) waitingKey = true;
+      if (decoder.decodeQueueSize >= maxQueue || (waitingKey && chunk.type !== 'key')) {
+        dropped++;
+        return;
+      }
+      waitingKey = false;
+      try {
+        decoder.decode(chunk);
+      } catch {
+        releaseCodecs();
+      }
+    },
+    needsKey: () => !!decoder && waitingKey && decoder.decodeQueueSize < maxQueue,
+  });
   return () => {
     if (stopped) return;
     stopped = true;
-    window.clearInterval(timer);
+    unsubscribe();
     releaseCodecs();
     target.clearRect(0, 0, width, height);
     // React 在单画面中仍保留其它 canvas。清空位图尺寸让浏览器能够释放背后的绘图缓冲。
     canvas.width = 0;
-    plate.width = source.width = 0;
   };
 }

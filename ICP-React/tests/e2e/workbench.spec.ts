@@ -1,5 +1,7 @@
 /** 在真实浏览器验证本地会话、画面和原运行文件。所有用例只访问本次 localhost 站点。 */
 import { test, expect, type Page } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
+import { measurePreviewWall } from './preview-wall';
 import { installPort, type TestWindow } from './legacy-port';
 
 const sdk = 'sdk/multi/index.html';
@@ -468,6 +470,158 @@ test('监控失败、接通无画面、断流、原位重开', async ({ page }) 
   await expect(stage).toContainText(/首绘 \d+ ms/);
 });
 
+/** 通过构造器和 close 计数核对各档可见解码器数量，模拟标签隐藏仅供本地校准页测试。 */
+async function observePreview(page: Page) {
+  await page.addInitScript(() => {
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
+    const stats = { encoders: 0, decoders: 0, starts: 0 };
+    Object.assign(window, {
+      previewResources: stats,
+      changePreviewVisibility: (next: boolean) => {
+        hidden = next;
+        document.dispatchEvent(new Event('visibilitychange'));
+      },
+    });
+    // 部分浏览器没有 WebCodecs，直接绘图仍须验证画布和重复切换。
+    for (const [key, count] of [
+      ['VideoEncoder', 'encoders'],
+      ['VideoDecoder', 'decoders'],
+    ] as const) {
+      const Native = window[key];
+      if (!Native) continue;
+      const wrapper = new Proxy(Native, {
+        construct(original, args) {
+          // 在构造前注入错误观察，原生实例若自动进入 closed 也要扣除一次。
+          let active = true;
+          const init = args[0];
+          const failed = init.error;
+          const instance: VideoEncoder | VideoDecoder = Reflect.construct(original, [
+            {
+              ...init,
+              error: (event: DOMException) => {
+                if (active && instance.state === 'closed') {
+                  stats[count]--;
+                  active = false;
+                }
+                failed(event);
+              },
+            },
+          ]);
+          stats[count]++;
+          stats.starts++;
+          const close = instance.close.bind(instance);
+          instance.close = () => {
+            close();
+            if (active) stats[count]--;
+            active = false;
+          };
+          return instance;
+        },
+      });
+      Object.defineProperty(window, key, { configurable: true, value: wrapper });
+    }
+  });
+  type Host = Window & {
+    previewResources: { encoders: number; decoders: number; starts: number };
+    changePreviewVisibility: (hidden: boolean) => void;
+  };
+  const read = () => page.evaluate(() => (window as unknown as Host).previewResources);
+  const change = (hidden: boolean) =>
+    page.evaluate((value) => (window as unknown as Host).changePreviewVisibility(value), hidden);
+  return { read, change };
+}
+
+/** 16 路走同一组离线监控请求。布局变化不替换宿主，隐藏时交还绘图缓冲，释放后只补空位。 */
+test('十六路同屏、分组、放大、单路补位与整组早停', async ({ page }) => {
+  // 日常回归也要检查实际连续绘制。长测只增加放大后的观察时间，前后仍用同一页核对资源释放。
+  const seconds = Number(process.env.ICP_PREVIEW_SECONDS || 3);
+  if (!Number.isInteger(seconds) || seconds < 3 || seconds > 300) throw new Error('校准墙采样范围为 3 至 300 秒');
+  test.setTimeout(90000 + seconds * 1000);
+  const { read, change } = await observePreview(page);
+  await start(page);
+  const wall = page.locator('#monitor-wall');
+  const select = (name: string) => wall.getByRole('button', { name, exact: true });
+  const fill = select('补满 16 路演示');
+  const canvases = wall.locator('canvas[width="640"]');
+  const first = await wall.locator('canvas').elementHandle();
+  await select('十六画面').click();
+  await fill.click();
+  await expect(canvases).toHaveCount(16);
+  await expect(wall.getByTestId('draw-stats')).toHaveText(Array(16).fill(/fps/));
+  await expect(wall.getByRole('heading')).toContainText('16 / 16');
+  const initial = await read();
+  console.log('16 路校准图资源', initial);
+  // 存在 H.264 标识时必须有且仅有一只本地编码器，每个实际解码的窗口各持有一只解码器。
+  const decoded = await wall.getByTestId('draw-stats').filter({ hasText: 'H.264' }).count();
+  if (decoded) expect(initial).toMatchObject({ encoders: 1, decoders: decoded });
+  await change(true);
+  await expect(wall.locator('canvas[width="0"]')).toHaveCount(16);
+  expect(await read()).toMatchObject({ encoders: 0, decoders: 0 });
+  await change(false);
+  await expect(canvases).toHaveCount(16);
+  await expect(wall.getByTestId('draw-stats')).toHaveText(Array(16).fill(/fps/));
+  const last = await page.locator('#playerDiv16').elementHandle();
+  await select('放大监控墙').click();
+  const measured = await page.evaluate(measurePreviewWall, seconds);
+  writeFileSync(
+    'dist/reports/' + prefix + 'preview-wall-' + seconds + '.json',
+    JSON.stringify({ browser: page.context().browser()!.version(), initial, ...measured }, null, 2) + '\n',
+  );
+  expect(measured.streams).toHaveLength(16);
+  expect(measured.streams.every((lane) => lane.visible && lane.frames > 0)).toBe(true);
+  for (const [width, height] of [
+    [1440, 920],
+    [375, 812],
+    [844, 390],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    const geometry = await canvases.evaluateAll((items) =>
+      items.map((node) => {
+        const { x, y, width, height, right, bottom } = node.getBoundingClientRect();
+        return {
+          x,
+          y,
+          visible: width > 0 && height > 0 && x >= 0 && y >= 0 && right <= innerWidth && bottom <= innerHeight,
+        };
+      }),
+    );
+    expect(geometry.every((item) => item.visible)).toBe(true);
+    expect(new Set(geometry.map((item) => item.x)).size).toBe(width === 375 ? 2 : 4);
+    expect(new Set(geometry.map((item) => item.y)).size).toBe(width === 375 ? 8 : 4);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await page.screenshot({ path: 'dist/reports/' + prefix + 'wall16-' + width + '.png' });
+  }
+  await select('切换至窗口 16').dblclick();
+  await expect(canvases).toHaveCount(1);
+  await expect(wall.locator('canvas[width="0"]')).toHaveCount(15);
+  await expect(select('查看窗口 16')).toHaveAttribute('aria-pressed', 'true');
+  await select('切换至窗口 16').dblclick();
+  await expect(canvases).toHaveCount(16);
+  await select('四画面').click();
+  await expect(canvases).toHaveCount(4);
+  await expect(page.getByTestId('window-15')).toBeVisible();
+  await wall.getByLabel('监控窗口组').selectOption('0');
+  await expect(page.getByTestId('window-0')).toBeVisible();
+  await select('十六画面').click();
+  await select('释放窗口 16').click();
+  await expect(page.getByTestId('window-15')).toContainText('已释放');
+  await fill.click();
+  await expect(canvases).toHaveCount(16);
+  expect(await last!.evaluate((node) => node === document.getElementById('playerDiv16'))).toBe(true);
+  expect(await first!.evaluate((node) => node.isConnected)).toBe(true);
+  await select('全部释放').click();
+  await expect(wall.locator('canvas')).toHaveCount(0);
+  await expect(wall.getByRole('heading')).toContainText('0 / 16');
+  expect(await read()).toMatchObject({ encoders: 0, decoders: 0 });
+  // 整组在未收到 cid 时就停止，迟到的接通不能重新创建画布。
+  await fill.click();
+  await select('全部释放').click();
+  await expect(wall.getByRole('heading')).toContainText('0 / 16');
+  await expect(wall.locator('canvas')).toHaveCount(0);
+  expect(await read()).toMatchObject({ encoders: 0, decoders: 0 });
+});
+
 /** 同时开启四路，单画面暂停隐藏的测试源并保留挂载点。主标签登出后所有本地画布都必须释放。 */
 test('四路监控各自首绘，切换视图后主标签登出会释放全部画布', async ({ page }) => {
   await start(page);
@@ -756,63 +910,7 @@ test('语音、群组和短信快捷回放保留旧字段、独立草稿与通�
  * 不持有已结束流。隐藏时同时检查真实 close、画布宽度与恢复后的彩条，防止旧角标掩盖黑屏。
  */
 test('后台四路释放编解码器和缓冲，前台恢复后不重新呼叫', async ({ page }) => {
-  await page.addInitScript(() => {
-    let hidden = false;
-    Object.defineProperty(document, 'hidden', { configurable: true, get: () => hidden });
-    const stats = { encoders: 0, decoders: 0, starts: 0 };
-    Object.assign(window, {
-      previewResources: stats,
-      changePreviewVisibility: (next: boolean) => {
-        hidden = next;
-        document.dispatchEvent(new Event('visibilitychange'));
-      },
-    });
-    // 部分浏览器没有 WebCodecs，直接绘图仍须验证画布和重复切换。
-    for (const [key, count] of [
-      ['VideoEncoder', 'encoders'],
-      ['VideoDecoder', 'decoders'],
-    ] as const) {
-      const Native = window[key];
-      if (!Native) continue;
-      const wrapper = new Proxy(Native, {
-        construct(original, args) {
-          // 在构造前注入错误观察，原生实例若自动进入 closed 也要扣除一次。
-          let active = true;
-          const init = args[0];
-          const failed = init.error;
-          const instance: VideoEncoder | VideoDecoder = Reflect.construct(original, [
-            {
-              ...init,
-              error: (event: DOMException) => {
-                if (active && instance.state === 'closed') {
-                  stats[count]--;
-                  active = false;
-                }
-                failed(event);
-              },
-            },
-          ]);
-          stats[count]++;
-          stats.starts++;
-          const close = instance.close.bind(instance);
-          instance.close = () => {
-            close();
-            if (active) stats[count]--;
-            active = false;
-          };
-          return instance;
-        },
-      });
-      Object.defineProperty(window, key, { configurable: true, value: wrapper });
-    }
-  });
-  type Host = Window & {
-    previewResources: { encoders: number; decoders: number; starts: number };
-    changePreviewVisibility: (hidden: boolean) => void;
-  };
-  const read = () => page.evaluate(() => (window as unknown as Host).previewResources);
-  const change = (hidden: boolean) =>
-    page.evaluate((value) => (window as unknown as Host).changePreviewVisibility(value), hidden);
+  const { read, change } = await observePreview(page);
   await start(page);
   for (const name of ['园区大道', '西侧通道', '访客大厅']) {
     await page.getByText(name).click();
@@ -860,4 +958,45 @@ test('后台四路释放编解码器和缓冲，前台恢复后不重新呼叫',
   expect(await read()).toEqual(stopped);
   expect(stopped).toMatchObject({ encoders: 0, decoders: 0 });
   console.log('四路可见性切换', initial, stopped);
+});
+
+/** 固定脱敏样例只验证回执与通知路径，不能因为查询已受理就向用户显示真实设备结果。 */
+test('离线按通话号挂断、退出组呼、查音量与位置订阅不打断当前监控', async ({ page }) => {
+  await start(page);
+  const current = await page.locator('#playerDiv1').elementHandle();
+  await page.getByRole('button', { name: '接口目录', exact: true }).click();
+  const feed = page.getByTestId('event-feed');
+  for (const [method, field, value, label, event] of [
+    ['voice.release', '语音通话号', '12', '回放语音挂断', 'voiceNotify'],
+    ['group.leaveTalkingGroup', '组呼通话号', '14', '回放退出组呼', 'groupCallNotify'],
+    ['device.getVolume', '音量通话号', '-1', '回放音量查询', ''],
+    ['gis.subscribeGIS', '订阅终端号码', '001;002', '回放位置订阅', 'gisNotify'],
+    ['gis.unsubscribeGIS', '取消订阅终端号码', '002', '回放取消位置订阅', 'gisNotify'],
+  ] as const) {
+    await page.getByLabel('目录搜索').fill(method.split('.')[1]!);
+    await page.getByTestId('api-' + method + '#1').click();
+    await page.getByLabel(field, { exact: true }).fill(value);
+    await page.getByRole('button', { name: '编辑 JSON' }).click();
+    const data = JSON.parse(await page.getByLabel('接口参数 JSON').inputValue());
+    expect(data).toEqual(
+      method.startsWith('gis.') ? { uelist: value.split(';').map((isdn) => ({ isdn })) } : { cid: value },
+    );
+    await page.getByRole('button', { name: '快捷参数', exact: true }).click();
+    await page.getByRole('button', { name: label }).click();
+    const receipt = feed.locator('[data-phase="callback"]').filter({ hasText: method });
+    await expect(receipt).toHaveCount(1);
+    // 事件标题是通知名。同名的订阅与取消通知必须按本操作编号匹配，不能把上一条回放算进来。
+    const operation = await receipt.locator('small').innerText();
+    if (event)
+      await expect(
+        feed
+          .locator('[data-phase="event"]')
+          .filter({ has: page.getByText(operation, { exact: true }) })
+          .filter({ hasText: event }),
+      ).toHaveCount(method === 'gis.subscribeGIS' ? 2 : 1);
+  }
+  expect(await current!.evaluate((node) => node.isConnected)).toBe(true);
+  await expect(page.getByTestId('draw-stats')).toHaveCount(1);
+  await page.getByRole('button', { name: '全部释放' }).click();
+  await expect(page.locator('canvas')).toHaveCount(0);
 });

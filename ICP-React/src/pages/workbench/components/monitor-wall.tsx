@@ -9,7 +9,7 @@ import {
   FullscreenExitOutlined,
 } from '@ant-design/icons';
 import { Button } from 'antd';
-import { containers } from '@/services/monitor';
+import { monitorHosts } from '@/services/monitor';
 import { pollHosts } from '@/session/video-polling';
 import { startPreview, type SampleStats } from '@/runtime/media/preview';
 import { isActive, type Monitor, type Snapshot } from '@/session';
@@ -20,6 +20,8 @@ interface Props {
   /** 仅改变离线播放墙的展示区域。原组件管理的播放器不额外覆盖尺寸、快捷键或指针事件。 */
   expanded: boolean;
   onToggle?: (button: HTMLElement) => void;
+  /** 只能由可补位的多窗口离线页提供，真实环境与轮巡不显示这个入口。 */
+  onFill?: () => void;
   selected: number;
   onSelect: (slot: number) => void;
   onStop: (call: Monitor) => void;
@@ -90,10 +92,26 @@ function PreviewRun({
   );
 }
 
+/** 标号最少两位，避免第十六路显示为 016。 */
+function channel(slot: number) {
+  return String(slot + 1).padStart(2, '0');
+}
+
 /** 窗口顺序固定。单路放大时保留挂载点和 SDK 子节点，隐藏的离线源单独停止生产。 */
-function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded, onToggle }: Props) {
+function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded, onToggle, onFill }: Props) {
   const [single, setSingle] = useState(false);
-  // 普通监控墙和轮巡分别管理释放，避免误停轮巡或让计数超过四个常规挂载点。
+  // 单画面只暂时覆盖当前布局，双击返回时恢复原四格或十六格。四格跟随选择所在的连续分组。
+  const [grid, setGrid] = useState<4 | 16>(4);
+  const containers = monitorHosts(state);
+  const wide = containers.length === 16;
+  const size = single ? 1 : wide ? grid : 4;
+  const group = Math.floor(selected / 4) * 4;
+  const start = Math.floor(selected / size) * size;
+  function showGrid(next: 4 | 16) {
+    setGrid(next);
+    setSingle(false);
+  }
+  // 普通监控墙和轮巡分别管理释放，避免误停轮巡。计数覆盖所有组，包括未显示的活动通话。
   const active = state.calls.filter((call) => isActive(call) && !pollHosts.includes(call.container));
   const original = state.source === 'original';
   const current = state.calls.find((call) => call.container === containers[selected]);
@@ -103,7 +121,10 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
     <section id="monitor-wall" tabIndex={-1} className={styles.wall} aria-label="视频监控">
       <div className={styles.heading}>
         <h2>
-          视频监控 <span>{active.length} / 4</span>
+          视频监控{' '}
+          <span>
+            {active.length} / {containers.length}
+          </span>
         </h2>
         <div className={styles.actions}>
           <Button
@@ -119,11 +140,23 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
             size="small"
             type="text"
             aria-label="四画面"
-            title="查看全部窗口"
-            aria-pressed={!single}
-            onClick={() => setSingle(false)}
+            title="查看当前组的四个窗口"
+            aria-pressed={size === 4}
+            onClick={() => showGrid(4)}
             icon={<AppstoreOutlined />}
           />
+          {wide && (
+            <Button
+              size="small"
+              type="text"
+              aria-label="十六画面"
+              title="同时查看 16 路"
+              aria-pressed={size === 16}
+              onClick={() => showGrid(16)}
+            >
+              4×4
+            </Button>
+          )}
           {onToggle && (
             <Button
               size="small"
@@ -141,8 +174,9 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
           </Button>
         </div>
       </div>
-      <div className={styles.screens} data-single={single}>
+      <div className={styles.screens} data-single={single} data-size={size}>
         {containers.map((id, i) => {
+          const visible = i >= start && i < start + size;
           const call = state.calls.find((c) => c.container === id);
           const running = call && isActive(call);
           const draw = call?.status === 'connected' && !original && call.scenario !== 'no-frame';
@@ -154,7 +188,13 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
                 ? '视频电话'
                 : camera?.name || '监控设备';
           return (
-            <div key={id} className={styles.screen} data-selected={selected === i} data-testid={'window-' + i}>
+            <div
+              key={id}
+              hidden={!visible}
+              className={styles.screen}
+              data-selected={selected === i}
+              data-testid={'window-' + i}
+            >
               <button
                 className={styles.selectWindow}
                 type="button"
@@ -164,7 +204,7 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
                 onClick={() => onSelect(i)}
                 onDoubleClick={() => setSingle(!single)}
               >
-                <b>0{i + 1}</b> <span>{running ? label : '窗口 ' + (i + 1)}</span>
+                <b>{channel(i)}</b> <span>{running ? label : '窗口 ' + (i + 1)}</span>
               </button>
               {!draw && (
                 <div className={styles.idle}>
@@ -183,15 +223,7 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
                   )}
                 </div>
               )}
-              {draw && (
-                <Sample
-                  key={call.id}
-                  slot={i}
-                  visible={!single || selected === i}
-                  call={call}
-                  onFirstDraw={onFirstDraw}
-                />
-              )}
+              {draw && <Sample key={call.id} slot={i} visible={visible} call={call} onFirstDraw={onFirstDraw} />}
               <div id={id} className={styles.host} data-host-active={original && running ? 'true' : 'false'} />
               {!original && (
                 <button
@@ -209,7 +241,7 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
                   onClick={() => onStop(call)}
                   disabled={call.stopRequested}
                 >
-                  <CloseOutlined /> 释放
+                  <CloseOutlined /> <span>释放</span>
                 </button>
               )}
             </div>
@@ -224,20 +256,42 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
         </div>
       )}
       <div className={styles.timeline} data-testid="monitor-stage">
-        {/* 单画面时其它宿主仍在原位。用固定序号切换可见窗口，避免为查看第二路反复启动全部离线源。 */}
+        {/* 其余组的宿主仍在原位。切到其它组不发起、挂断或重复登记任何业务请求。 */}
+        {wide && size !== 16 && (
+          <select
+            className={styles.groupSelect}
+            aria-label="监控窗口组"
+            value={group}
+            onChange={(event) => onSelect(Number(event.target.value) + (selected % 4))}
+          >
+            {[0, 4, 8, 12].map((offset) => (
+              <option key={offset} value={offset}>
+                {channel(offset)}–{channel(offset + 3)}
+              </option>
+            ))}
+          </select>
+        )}
+        {wide && size === 16 && onFill && (
+          <Button size="small" className={styles.fillDemo} onClick={onFill} title="用本地模拟号码填入空闲窗口">
+            补满 16 路演示
+          </Button>
+        )}
         {single && !original ? (
           <div className={styles.channelPicker} role="group" aria-label="单画面选路">
-            {containers.map((id, index) => (
-              <button
-                type="button"
-                key={id}
-                aria-pressed={index === selected}
-                aria-label={'查看窗口 ' + (index + 1)}
-                onClick={() => onSelect(index)}
-              >
-                0{index + 1}
-              </button>
-            ))}
+            {containers.slice(group, group + 4).map((id, position) => {
+              const index = group + position;
+              return (
+                <button
+                  type="button"
+                  key={id}
+                  aria-pressed={index === selected}
+                  aria-label={'查看窗口 ' + (index + 1)}
+                  onClick={() => onSelect(index)}
+                >
+                  {channel(index)}
+                </button>
+              );
+            })}
           </div>
         ) : (
           <b>窗口 {selected + 1}</b>

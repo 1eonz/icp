@@ -4,8 +4,43 @@
  */
 import type { ApiEntry } from '@/contracts/mock';
 import { fields, type Fields, type Mode } from '@/contracts/runtime';
+import { isActive, type Snapshot } from '@/session';
 
-export const containers = ['playerDiv1', 'playerDiv2', 'playerDiv3', 'playerDiv4'] as const;
+// 前四个 ID 与旧演示完全一致。普通监控与轮巡使用不同的宿主，切换布局不会移走播放器持有的 DOM。
+export const containers = Array.from({ length: 16 }, (_, index) => 'playerDiv' + (index + 1));
+const standard = containers.slice(0, 4);
+
+/** 只扩展多窗口免插件的普通监控。插件与 UMP 的容器、校验范围保持原状。 */
+export function monitorHosts(state: Pick<Snapshot, 'profile' | 'mode'>) {
+  return state.profile === 'sdk' && state.mode === 'explore_more' ? containers : standard;
+}
+
+/**
+ * 仅为显式点击的离线演示补空位。每路使用独立模拟号，保留已经占用、正在释放的窗口与通话。
+ * 同页手填目标也参与去重，跨标签冲突仍由原 Mock Worker 拒绝，禁止自动重试或改写设备目录。
+ */
+export function demoSlots(state: Snapshot) {
+  const active = state.calls.filter(isActive);
+  if (
+    state.source !== 'mock' ||
+    monitorHosts(state) !== containers ||
+    !state.isLoggedIn ||
+    state.status !== 'ready' ||
+    state.authBusy ||
+    state.poll.phase !== 'idle' ||
+    active.some((call) => call.preview || call.stopRequested)
+  )
+    return [];
+  const occupied = new Set(active.map((call) => call.container));
+  const targets = new Set(active.map((call) => call.target));
+  let number = 8890001;
+  return containers.flatMap((name, slot) => {
+    if (occupied.has(name)) return [];
+    while (targets.has(String(number))) number++;
+    return [{ slot, to: String(number++) }];
+  });
+}
+
 export const methodOf = (entry: ApiEntry) => entry.domain + '.' + entry.method;
 
 /** 查找已登记的常用接口。选择重复样例时由页面传完整 entry，保留其序号。 */
@@ -17,7 +52,8 @@ export function getAction(catalog: ApiEntry[], method: string) {
 
 /** 设备目录点击播放时，复用原样例结构，每路独立持有嵌套的 monitorParam。 */
 export function monitorInput(entry: ApiEntry, to: string, slot: number, mode: Mode, fmt = '1080P'): Fields {
-  if (!containers[slot]) throw new Error('请选择有效的监控窗口');
+  if (!Number.isInteger(slot) || !containers[slot] || (mode !== 'explore_more' && !standard[slot]))
+    throw new Error('请选择有效的监控窗口');
   return {
     ...entry.sample.input,
     to,

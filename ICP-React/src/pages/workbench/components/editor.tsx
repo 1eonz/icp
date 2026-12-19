@@ -9,7 +9,7 @@ import type { Snapshot } from '@/session';
 import type { Services } from '@/services';
 import { containers, methodOf, monitorInput, parseInput } from '@/services/monitor';
 import { dispatchDraft, dispatchInput, dispatchKind, type DispatchDraft } from '@/services/dispatch';
-import DispatchFields from './dispatch-fields';
+import DispatchFields, { dispatchLabels } from './dispatch-fields';
 import styles from '../index.module.less';
 
 interface Props {
@@ -74,8 +74,7 @@ export default function Editor({
   const simple = quick && !advanced;
   // 短信回放只触发离线样例。真实入口保留原来的 JSON 编辑和明确的调用动作。
   let executeLabel = mock ? '回放接口' : '调用原接口';
-  if (simple && dispatch)
-    executeLabel = { voice: '回放语音点呼', group: '回放加入组呼', sms: '回放发送短信' }[dispatch];
+  if (simple && dispatch) executeLabel = dispatchLabels[dispatch][1];
   else if (simple) executeLabel = monitor ? '开始监控' : phone ? '发起点呼' : '加入会议';
   const disabled = state.status !== 'ready' || (!mock && !state.isLoggedIn) || !allowed || (!mock && isAuth) || poll;
   /** 首次展开 JSON 时带上用户的窗口和目标，后续切换保留手工参数，重新填充由用户主动触发。 */

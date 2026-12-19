@@ -39,3 +39,32 @@ test('短信首次可发，刚好一秒拒绝且刷新计时，新会话独立',
   expect([0, 1000, 1001, 2002].map(trySend)).toEqual([true, false, false, true]);
   expect(createSmsInterval()(2002)).toBe(true);
 });
+
+/** 语音挂断、退出组呼和查音量各走原始方法。前两者不可使用设备模块特有的全量标记。 */
+test('按旧 checkCid 判通话号，只有音量允许 -1', () => {
+  for (const method of ['voice.release', 'group.leaveTalkingGroup', 'device.getVolume']) {
+    const entry = command(method).entry;
+    const draft = dispatchDraft(entry);
+    expect(dispatchInput(entry, draft)).toEqual(entry.sample.input);
+    expect(dispatchInput(entry, { target: '23', content: '' })).toEqual({ cid: '23' });
+    for (const cid of ['0', '1', '2147483647']) expect(dispatchIssue(method, { cid })).toBeUndefined();
+    for (const cid of ['01', '00', '2147483648', '', '1.0', 1]) expect(dispatchIssue(method, { cid })).toBeTruthy();
+    for (const cid of [-1, '-1']) expect(!dispatchIssue(method, { cid })).toBe(method === 'device.getVolume');
+  }
+});
+
+/** GIS 接口的数组按次分配，不能修改原样例或复用上一次的 isdn。 */
+test('位置订阅和取消订阅保留号码顺序与前导零，空项与第 201 项拒绝', () => {
+  for (const method of ['gis.subscribeGIS', 'gis.unsubscribeGIS']) {
+    const entry = command(method).entry;
+    const draft = dispatchDraft(entry);
+    const params = dispatchInput(entry, { ...draft, target: '001;0002;001' });
+    expect(params).toEqual({ uelist: [{ isdn: '001' }, { isdn: '0002' }, { isdn: '001' }] });
+    expect(dispatchInput(entry, draft)).toEqual(entry.sample.input);
+    expect(dispatchInput(entry, draft).uelist).not.toBe(entry.sample.input.uelist);
+    const list = Array.from({ length: 200 }, () => ({ isdn: '0'.repeat(19) }));
+    expect(dispatchIssue(method, { uelist: list })).toBeUndefined();
+    for (const uelist of [[], null, [null], [...list, list[0]], [{ isdn: '1'.repeat(20) }], [{ isdn: '' }]])
+      expect(dispatchIssue(method, { uelist })).toBeTruthy();
+  }
+});

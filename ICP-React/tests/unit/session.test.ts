@@ -174,3 +174,40 @@ test('关闭可重复执行，阻断迟到回调和请求，认证定时器与�
     vi.useRealTimers();
   }
 });
+
+/** 只有主动触发的本地演示补位。原版明确选择第 16 路仍按普通接口单次发送，不派发其余 15 个请求。 */
+test('十六路离线补位排除手填号码，原版同一入口不产生批量请求', () => {
+  const real = harness('original');
+  real.services.video.fillDemo('720P');
+  expect(real.requests).toHaveLength(0);
+  real.services.video.monitor('001', 15, '1080P', 'normal');
+  expect(real.requests).toHaveLength(1);
+  expect(real.requests[0]!.input).toMatchObject({
+    to: '001',
+    playerContainerID: 'playerDiv16',
+    monitorParam: { mode: 'explore_more', fmt: '1080P' },
+  });
+
+  const { services, requests, snapshot, notify } = harness();
+  services.video.monitor('8890001', 1, '1080P', 'normal');
+  services.video.fillDemo('720P');
+  services.video.fillDemo('720P');
+  expect(requests).toHaveLength(16);
+  expect(new Set(requests.map(({ input }) => input.to)).size).toBe(16);
+  expect(new Set(requests.map(({ input }) => input.playerContainerID)).size).toBe(16);
+  expect(new Set(requests.map(({ input }) => input.monitorParam)).size).toBe(16);
+  // 连点整组释放后反序到达接通，同号的重复通知不得二次释放或错挂相邻路。
+  for (const call of snapshot().calls) {
+    services.video.stop(call);
+    services.video.stop(call);
+  }
+  for (let i = 15; i >= 0; i--) {
+    const cid = String(700 + i);
+    notify(i, 'OnCallConnect', cid);
+    notify(i, 'OnCallConnect', cid);
+    expect(requests[31 - i]!.input).toEqual({ cid });
+  }
+  expect(requests).toHaveLength(32);
+  for (let i = 16; i < 32; i++) notify(i, 'OnCallRelease', String(requests[i]!.input.cid));
+  expect(snapshot().calls.every((call) => call.status === 'released')).toBe(true);
+});

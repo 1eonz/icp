@@ -26,7 +26,7 @@ import { profileModes, type ApiEntry } from '@/contracts/mock';
 import { useWorkbench } from '@/hooks/use-workbench';
 import { useDemo } from '@/hooks/use-demo';
 import { isActive, type PageSession } from '@/session';
-import { containers, methodOf } from '@/services/monitor';
+import { demoSlots, monitorHosts, methodOf } from '@/services/monitor';
 import type { DispatchDraft } from '@/services/dispatch';
 import Directory from './components/directory';
 import Connection from './components/connection';
@@ -75,7 +75,9 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const [selected, setSelected] = useState('');
   const [target, setTarget] = useState(mock ? '8801001' : '');
   const [fmt, setFmt] = useState('1080P');
-  const [slot, setSlot] = useState(0);
+  const [selectedSlot, setSlot] = useState(0);
+  // 连接前允许切换运行模式。若先选了第 16 路再连接插件，参数和宿主必须同时退回可用窗口。
+  const slot = monitorHosts(state)[selectedSlot] ? selectedSlot : 0;
   const [expanded, setExpanded] = useState(false);
   const previousView = useRef<{ top: number; button: HTMLElement } | null>(null);
   const [issue, setIssue] = useState('');
@@ -113,7 +115,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
     return () => document.removeEventListener('keydown', leave);
   }, [expanded]);
 
-  /** 轮巡进行中保留停止入口。大图只显示四个常规宿主，避免把轮巡控制和活动通话藏在屏幕外。 */
+  /** 轮巡进行中保留停止入口。大图只显示常规宿主，避免把轮巡控制和活动通话藏在屏幕外。 */
   function toggleWall(button: HTMLElement) {
     if (!expanded) previousView.current = { top: window.scrollY, button };
     setExpanded(!expanded);
@@ -130,6 +132,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
     setTarget(to);
     setSelected(monitor?.id || '');
     const free = (name: string) => !state.calls.some((call) => isActive(call) && call.container === name);
+    const containers = monitorHosts(state);
     if (!free(containers[slot]!)) {
       const available = containers.findIndex(free);
       if (available >= 0) setSlot(available);
@@ -308,6 +311,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
             state={state}
             expanded={expanded}
             onToggle={mock && !polling ? toggleWall : undefined}
+            onFill={services && !running && demoSlots(state).length ? () => services.video.fillDemo(fmt) : undefined}
             selected={slot}
             onSelect={setSlot}
             onStop={(call) => services?.video.stop(call)}

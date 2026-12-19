@@ -643,6 +643,19 @@
     margin-left: auto;
   }
 }
+// 编号和组别都由宿主下标推导。选择控件使用原生键盘操作，暗底放大时保留可读的弹出选项。
+.groupSelect {
+  padding: 5px 7px;
+  background: white;
+  color: @ink;
+  border: 1px solid @line;
+  border-radius: 5px;
+  min-height: 32px;
+}
+.fillDemo {
+  color: @accent;
+  border-color: #9cb7ed;
+}
 // 只切换离线单画面选择，与右上角释放操作分组。即使其它三张画布停用，键盘仍能切到对应宿主。
 .channelPicker {
   display: flex;
@@ -1203,6 +1216,65 @@
     }
     &:focus-visible {
       outline-color: #bde7ff;
+    }
+  }
+}
+// 16 路一屏展示。容器宽度由左右栏共同决定，紧凑布局收起重复的名称和说明，保留选路、释放和选框。
+// 小屏竖向改成两列八行，放大时按可用高度平分行，避免最后几路滑出视口。
+.page .screens[data-size='16'] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  @media (max-width: 580px) and (orientation: portrait) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .screen {
+    container-type: inline-size;
+    .selectWindow,
+    .close {
+      top: 4px;
+      padding: 3px 6px;
+      min-height: 25px;
+      font-size: 11px;
+      gap: 4px;
+    }
+    .selectWindow {
+      left: 4px;
+      max-width: calc(100% - 40px);
+    }
+    .close {
+      right: 4px;
+      min-width: 25px;
+      justify-content: center;
+      > span:last-child {
+        display: none;
+      }
+    }
+    .stats {
+      font-size: 10px;
+      bottom: 4px;
+      left: 4px;
+      padding: 2px 4px;
+    }
+    @container (max-width: 229px) {
+      .stats,
+      .idle > span:not(:first-child),
+      .idle small {
+        display: none;
+      }
+    }
+    @container (max-width: 135px) {
+      .selectWindow span {
+        display: none;
+      }
+    }
+  }
+}
+.page[data-expanded='true'] .screens[data-size='16'] {
+  // 紧凑横屏仍保留 4×4 和所有操作。只有标题栏与图像争用空间时隐藏名称，按钮保留无障碍名称。
+  @media (max-height: 520px), (max-width: 580px) {
+    .screen .stats,
+    .selectWindow span,
+    .idle {
+      display: none;
     }
   }
 }
