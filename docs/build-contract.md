@@ -107,6 +107,43 @@ npm run preview:bridge -- --capture
 3. `npm run verify:wasm` 用[独立摘要和内存段核验](../ICP-React/build/wasm-pair.ts)检查旧件和两套复编文件。生成目录为 `.cache/wasm-pair/512` 和 `.cache/wasm-pair/64`，已有目录只复核，不覆盖。旧胶水与新二进制的底层运行库符号不同，禁止跨组混用。新两组的胶水必须逐字节相同，二进制仅允许最低页数有差异。
 4. `npm run test:wasm -- --wasm=64` 核对 HTTP 路径、MIME、编码包和解码数据、内存增长、同号重建和旧缓存时序。将 `64` 换为 `512` 验证同工具链对照，换为 `original` 验证锁定组。测试只在本地临时站点生效，不接受页面参数控制更换。普通 `test:stability` 保持默认路径，指定 `-- --wasm=64` 时另设 `ICP_STABLE_STOP=confirmed`，选择 `ICP_STABLE_MODE=webcodecs` 和 `ICP_STABLE_CLOCK=aligned`，或选 `wasm` 和 `off`。结果中的 `files` 为锁定参考，`workerFiles` 为本次实际加载的两项摘要，`rows[].linear` 为每路当时的容量和解码档位。执行完关闭测试服务即可撤回。
 
+#### RTP 组帧候选
+
+在已有工具、旧库和原 64/512 对照的基础上，执行 `npm run build:wasm -- --rtp`，再用 `npm run verify:wasm -- --rtp` 核验。只在本次临时编译目录里将旧裸指针队列换为 [RtpFrame](../ICP-React/src/sdk/wasm/rtp-frame.h)。构建前核对旧翻译单元摘要，装配时要求起止片段唯一。原 JS 入口、统计、音频、视频分流和编解码器保持原实现。原两组仅改变初始页数的复编对照继续单独保存。
+
+新组初始 64 MiB，上限 2 GiB。只在 `.cache/wasm-rtp-23bf8c10/rtp` 读取通过 [workerSignatures](../ICP-React/build/wasm-pair.ts) 校验的 `sdk.js` 和 `sdk.wasm`。旧 64 与新 RTP 组的 WASM 导入导出表相同，但胶水中 FFmpeg 静态表地址已变化，必须成对使用。用 `npm run test:wasm -- --wasm=rtp` 做同编译器的对照。然后将下方六文件命令中的 `--wasm=64` 换成 `--wasm=rtp`，同时带采集与转移的预览端口为 4238，校时为 4248。退回 `--wasm=64` 可单独撤销组帧变更。
+
+#### 十六路组合压测
+
+目标工作站标称 32 GB。以下为 Windows 本地合成测试，不连接正式设备。先按上节准备完整组合。两浏览器与分辨率串行，保证不叠加压力。测试只改变模拟器的分辨率、送包时钟和二次终止兜底，不向候选媒体文件注入替换代码。
+
+**固定测试**先在 `ICP-React` 完成 `npm run build` 与复编缓存校验，按下面命令构建和校验六文件组合。之后只需 `npm run test:wall16`。需要对照时先构建 `npm run build:bridge -- --capture --transfer --wasm=64`，执行 `npm run test:wall16 -- --wasm=64`。两组按相同机器与负载交错运行。
+
+[整组入口](../ICP-React/build/wall16.ts)检查整机余量，串行执行 Chromium 和 Firefox 的 720p、1080p，分别按 1、2、4、9、16 路递增。前四档各播放 10 秒，16 路重复三轮，每轮 60 秒并停后观察 30 秒。固定组忽略手工分档参数，每次写入新建的 `dist/reports/wall16-随机编号/`。其中 `summary.json` 记录物理内存、预检、六文件摘要及逐轮结果。退出码 0 表示四组都完成了测量，仍须查看最慢一路、最长间隔、停顿和回落。2 表示余量不足或采样不完整，1 表示校验、运行或断言出错。测试不修改物理内存、页面文件或浏览器配置。
+
+**手工分档**需要调整末档时长或对照编号时使用以下命令。该入口不做整组预检，各档启动前和运行中仍有资源保护。
+
+```powershell
+npm run build:bridge -- --capture --transfer --wasm=rtp
+npm run verify:bridge -- --capture --transfer --wasm=rtp
+$env:ICP_LADDER_MAX = '16'
+$env:ICP_LADDER_LAST_SECONDS = '60'
+$env:ICP_LADDER_ROUNDS = '3'
+$env:ICP_LADDER_COOL_SECONDS = '30'
+$env:ICP_LADDER_RUN = '16'
+foreach ($engine in @('chrome', 'firefox')) {
+  $env:ICP_BROWSER = $engine
+  npm run test:bridge-ladder -- --capture --transfer --wasm=rtp --output="dist/reports/wall16-$engine/playwright"
+  if ($LASTEXITCODE -ne 0) { break }
+}
+Remove-Item Env:ICP_BROWSER, Env:ICP_LADDER_MAX, Env:ICP_LADDER_LAST_SECONDS, Env:ICP_LADDER_ROUNDS
+Remove-Item Env:ICP_LADDER_COOL_SECONDS, Env:ICP_LADDER_RUN
+```
+
+默认分档 1、2、4、9、16，最高档重复次数 1 至 10，末档单轮最多 300 秒。查看 `dist/reports/ladder-*-bridge-*.json` 的 `summary`、`rows[].status`、`reason`、每路 `rates.streams`、`returned`、`targets` 与 `samples`。必须有预定轮数的完整 16 路，保护性中止会标记跳过，不能仅依赖返回码。Chromium 还记录此浏览器进程的私有提交和工作集，Firefox 不填不可得的进程值。按不同组选择独立的实验编号，避免覆盖同一条件的报告。对照 `--wasm=64` 要先构建对应组合。
+
+16 路同时建链时，解码 Worker 初始线性内存合计从 8 GiB 变成 1 GiB，未含页面模块和浏览器其他分配。按 [memoryBlock](../ICP-React/tests/e2e/ladder-memory.ts) 保留 3072 MiB 运行底线、1024 MiB 合成源预算和每路 320 MiB 额外空间，64 MiB 档启动前至少要有 10240 MiB **可提交余量**及 5376 MiB **可用物理内存**。这两者与标称内存不同。停流后保持观察，不用强制 GC 或刷新页面掩盖残留。
+
 #### 六文件组合与回退
 
 组合内的 [WebCodecs 软件输出](../ICP-React/build/software-frame.ts)继续使用原 112、115 和 130。两种表面格式与持有者见[软件解码恢复](video-monitor.md#26-解码器仍在出帧为什么画面会定住)。组合若只带 `--capture` 或 `--transfer`，仍然保留原单线程 WASM，`--capture` 还在明确停麦时清除不足 160 个样本的旧尾部。未开启采集项时，原件保留旧的尾包行为。

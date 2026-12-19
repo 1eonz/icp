@@ -18,10 +18,11 @@ npm run dev
 
 1. 点击「运行监控演示」，观察右栏的登录、摄像头查询、监控回执和接通事件。下方的首绘计时只在浏览器真正画出本地测试图后出现。
 2. 选择另一台摄像头，点击「开始监控」。默认优先选择空闲窗口。目录中「窗口 1」等标记对应本页普通监控的接通位置。窄屏可用吸顶栏直达目录、参数、画面或记录。
-3. 离线单画面可用 01 至 04 直接切路，隐藏的离线源暂停，恢复四画面时从关键帧重开。「放大监控墙」只改变布局，点击「退出放大」或按 Esc 返回原位置。轮巡期间保留单独的停止入口，原版联调继续由 SDK 管理播放。切换失败回执、接通无首帧或接通后断流，观察首绘与释放的区别。清空日志不会结束播放。
+3. 多窗口 SDK 的 `explore_more` 支持单路、按组查看四路或 4×4 同屏。离线登录后点「4×4」再点「补满 16 路演示」，仅用模拟号填空位。双击图像放大单路，再次双击返回。隐藏路的本地解码器暂停，恢复时等新关键帧。「放大监控墙」只改变布局，点击「退出放大」或按 Esc 返回原位置。轮巡期间保留单独的停止入口，原版联调继续由 SDK 管理播放。切换失败回执、接通无首帧或接通后断流，观察首绘与释放的区别。清空日志不会结束播放。
 4. 在离线 `explore_more` 下先「全部释放」，再选「视频电话 / 发起点呼」或「视频会议 / 加入会议」。样例分别在 6 秒和 2 秒后接通。可在振铃前释放，也可等出图后再释放并重开。演练只支持一路，使用本地校准图，不打开真实设备。手工 JSON 仅回放接口样例。
 5. 用 `Ctrl+K` 聚焦离线目录搜索。离线登录后选「语音」「群组」「短信」，可回放语音点呼、加入组呼和发送短信。号码和正文只填模拟值，短信回放先检查间隔，再检查登录和内容。页面隐藏日志中的正文与收件号码。快捷表单和手工 JSON 独立，切换业务不丢失输入。非认证 JSON 草稿按样例编号独立保存在当前离线页面，点击「按快捷参数重填」才会覆盖手填内容。切到原版联调不携带草稿。
-6. 同源打开第二个相同入口和相同模式的标签，观察登录继承和主标签移交。独立 UMP 与多窗口 SDK 分属不同文档，不能混用其全局实例。
+6. 在「接口目录」搜索 `voice.release`、`group.leaveTalkingGroup`、`device.getVolume`、`gis.subscribeGIS` 或 `gis.unsubscribeGIS`。这些离线快捷参数按原样例分开回放。音量只回放受理结果，位置通知固定为脱敏样例，均不访问设备。
+7. 同源打开第二个相同入口和相同模式的标签，观察登录继承和主标签移交。独立 UMP 与多窗口 SDK 分属不同文档，不能混用其全局实例。
 
 | 入口 | 用途 |
 | --- | --- |
@@ -53,7 +54,7 @@ npm run dev
 
 - `mock/data/` 来自用户提供的 10 份业务数据，保留 209 条脱敏样例，其中 58 条资料标注有实测依据。摄像头只展示实际返回的 5 条明细，另显示样本声明的总量 157。样例数量不等于验收过的接口数。
 - `conf.exitVideoConf` 有两条记录，保留两条供对照。`video.switchWindow` 样例虽省略参数标记，调用仍按原方法传对象。
-- 多窗口 SDK 的 `explore_more` 登录后，选择“轮巡”或目录中的 `video.videoPoll`，设置 1 至 16 路、至少 5 秒间隔和分辨率。离线可点“填入模拟号码”。每秒启动一路，整组释放并确认清理后才重新启动。普通四画面和轮巡分别停止。释放超时后可点“复查释放”。页面复用 `monitorVideo` 和 `release`，未新增 SDK 接口。详见[上游对照](../docs/upstream-sync.md)。
+- 多窗口 SDK 的 `explore_more` 登录后，选择“轮巡”或目录中的 `video.videoPoll`，设置 1 至 16 路、至少 5 秒间隔和分辨率。离线可点“填入模拟号码”。每秒启动一路，整组释放并确认清理后才重新启动。普通监控墙和轮巡分别停止。释放超时后可点“复查释放”。页面复用 `monitorVideo` 和 `release`，未新增 SDK 接口。详见[上游对照](../docs/upstream-sync.md)。
 - `vendor/sdk/` 和 `vendor/ump/` 都显示 `026.100.090`，页端和部分媒体实现字节不同。`vendor/nested/` 单独保留内嵌 `026.100.070`，不混入当前站点。原 `explore_one` 单窗口缺配套文件，尚未开放。
 - 原联调页只展示能观察到的阶段。接通时如果缺少原播放器首次绘制的可靠回调，首绘保留为「—」。离线画面为 640 × 360、目标 15 fps 的校准图，具备条件时使用 H.264 编解码，否则明确显示 Canvas。真实视频性能要在媒体模拟器或设备上另测。
 
@@ -78,6 +79,8 @@ npm run preview
 | `npm run report:api` | 按三套 SDK 的实际挂载名与原型声明核对样例，结果在 `dist/reports/api-coverage.json`，无法据此判定真机兼容 |
 | `npm run test:all` | 检查、构建、整站校验、打包页面回归和四组原媒体冒烟 |
 | `npm run test:calls` | 固定帧入队时挂断，再轮换监控、电话和会议，最后检查建链断开、同号复用和换页。默认 6 轮，设置 `ICP_CALL_ROUNDS=8` 可覆盖两次完整的接通码和开停时机组合 |
+| `npm run test:wall16` | 32 GB 工作站的固定测试。先构建带采集和转移的 RTP 组，另选 `-- --wasm=64` 跑同工具链对照。浏览器串行，预检不足或采样不完整时返回 2，详见[操作与结果](../docs/build-contract.md#十六路组合压测) |
+| `npm run test:bridge-ladder -- --capture --transfer --wasm=rtp` | [16 路完整组合压测](../docs/build-contract.md#十六路组合压测)。使用各自独立的 Worker、WASM 和实际播放器，同时核对可见彩条与停流。需要足够的系统提交余量 |
 | `npm run test:ladder` | Windows 本机分档压测，默认 1、2、4、9 路，每档全部首绘后采 10 秒。查看报告中的 `status` 与 `reason` 判断是否保护性停止。解码分段计数、停流 30 秒观察、消费确认和各组保护条件见[实验说明](src/runtime/media/README.md) |
 | `npm run test:flow` | 模拟页面消费变慢，比较基线、逐帧确认、限制等待队列 |
 | `npm run test:compare` | 双路 WebCodecs 正常与禁绘、单路 WASM 复制与转移独占 I420 缓冲区，分别交错运行三轮 |
@@ -92,6 +95,7 @@ npm run preview
 | `npm run build:bridge -- --transfer` | 可选的独占缓冲区转移。之后对 `verify:bridge`、`test:bridge`、`test:bridge-ui`、`preview:bridge` 同样加 `-- --transfer`，预览为 4176。只在本机用合成源观察 112/114，去掉参数退回 4175 |
 | `npm run test:retire` | 只测解码初始化前的退出。用 `ICP_IDLE_STOP=direct` 对照目前的早挂断策略，另两组用于复现 Firefox 残留，详见[验证记录](../docs/validation.md) |
 | `npm run build:wasm`、`npm run verify:wasm` | Windows 本机可选离线复编。先按[工具和缓存说明](../docs/build-contract.md#单线程解码-worker-离线复编)准备归档。普通构建不依赖此步骤 |
+| `npm run build:wasm -- --rtp` | 单独复编 64 MiB 的 C++ RTP 尾包释放候选。用 `npm run verify:wasm -- --rtp` 核对，浏览器及六文件组合加 `--wasm=rtp`。对照实验还需要原复编 64 的缓存 |
 | `npm run test:wasm -- --wasm=64` | 本机浏览器验证单线程 Worker 的音视频回环、增长、同号重开和 WebCodecs 降级。另选 `512`、`original` 对照 |
 | `npm run build:bridge -- --capture --transfer --wasm=64` | [六文件本机组合](../docs/build-contract.md#六文件组合与回退)。后续校验、测试、预览带相同参数。浏览器回归另设 `ICP_BROWSER=firefox` 复跑。默认站点继续加载原件 |
 | `npm run test:memory` | Chromium 空白页分开记录播放器导入、WASM 预热、换页和关页。先 `npm run build:media` 再加 `-- --player` 比较播放器候选。设置 `ICP_MEMORY_PRELOAD=hold` 可暂缓原模块的自动预热，默认 auto。自然等待每段默认 10 秒，`ICP_MEMORY_IDLE_SECONDS` 可设 1 至 180 秒。结果仅代表本机空载 |
@@ -100,6 +104,30 @@ npm run preview
 | `npm run verify:original` | 有本地还原索引时，严格比对同级旧树。同步至 `687af2e` 后已知 15 个上游差异，日常构建没有此依赖 |
 | `npm run prepare:runtime` | 缺失旧运行文件时，从同级完整旧树按锁补充，不覆盖不同版本 |
 | `npm run import:mock -- --source="含 data 的目录"` | 重新转换本批样例并更新 mock 摘要。仅在换资料时显式执行，需复核脱敏结果 |
+
+### 复测 16 路和语音恢复
+
+先构建 Demo 与上表的 RTP 组。PowerShell 下按顺序执行，换浏览器将 `ICP_BROWSER` 改为 `firefox`。校准图用例是 16 个可见的本地解码窗口，完整 720p/1080p 媒体需要按[组合分档](../docs/build-contract.md#十六路组合压测)另测。系统保护停止会将未达目标标记为跳过。
+
+```powershell
+$env:ICP_BROWSER = 'chrome'
+$env:ICP_PREVIEW_SECONDS = '30'
+npm run test:bridge-ui -- --capture --transfer --wasm=rtp --grep '十六路同屏' --output=dist/reports/wall-ui/playwright
+Remove-Item Env:ICP_PREVIEW_SECONDS
+
+# PCMA 本地回环的三组对照。改为 main 模拟主线程繁忙，改为 120 测短抖动。
+$env:ICP_LOOP_PAUSE = 'delivery'
+$env:ICP_LOOP_SIGNAL = 'tone'
+$env:ICP_LOOP_PAUSE_MS = '1200'
+$env:ICP_LOOP_PULSES = '6'
+npm run test:audio -- audio-loop.spec.ts --output=dist/reports/loop-original/playwright
+npm run test:bridge -- --capture --transfer --wasm=rtp audio-loop.spec.ts --output=dist/reports/loop-bridge/playwright
+$env:ICP_LOOP_RECOVERY = '1'
+npm run test:audio -- audio-loop.spec.ts --output=dist/reports/loop-recovery/playwright
+Remove-Item Env:ICP_LOOP_RECOVERY, Env:ICP_LOOP_PAUSE, Env:ICP_LOOP_SIGNAL, Env:ICP_LOOP_PAUSE_MS, Env:ICP_LOOP_PULSES, Env:ICP_BROWSER
+```
+
+校准图采样可设 3～300 秒。回环用 `tone` 使第二段音调穿过阻塞，`silence` 在两次起音间的安静期阻塞。报告 `audio-loop-*.json` 中同时看 `marks[2].scheduledMs`、`peakAheadMs` 与 `voiced.missingMs`，对应下一次起音时延、排程提前量峰值和有效音窗减少量。保音对照仅在带诊断的本地响应中启用，不写入六文件组合。详见[结果和局限](../docs/validation.md#持续音与阻塞恢复)。
 
 音频启动对照包含在 `npm run test:audio` 中。在 `dist/reports/audio-startup-*.json` 对照 `early`、`ready`、`next` 三个边界前的输出数和顺序。提前送包和就绪时排空只在实验响应中使用，见[上游记录](../docs/upstream-sync.md)。
 
