@@ -338,6 +338,34 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 另一个门限仅用于节省计算。[belowEnergyFloor](../ICP-React/src/sdk/audio/period-overlap.ts) 利用方差不超过极差平方的四分之一。整包极差小于 512 时，任一 64 点窗口的交流有效值都小于原门限 256，可略过周期搜索，完整保留这段声音。极差刚好 512 时仍需原判定。用 `npm test -- tests/unit/adaptive-output.test.ts` 可核对偏置方波、极弱信号、单包迟到与设备暂停。`gapQuietFrames` 是 `skippedQuietFrames` 的子集，统计缩短量时不要重复相加。
 
+### 39. 关掉 AudioContext 后为什么还能找到旧播放器
+
+纯语音点呼可走页面主线程的共享 WASM。每包 20 ms 的 G.711 A 律负载是 160 字节。原播放器把整包 RTP 复制到模块堆，解析器同步输出 160 个 16 位 PCM 采样。页端复制 320 字节交给透传，再把独立的采样副本交给播放队列。原始分配在 `play` 的 `finally` 归还。媒体通知可同步挂断，此时返回后不能再给已经销毁的播放器喂数据。
+
+浏览器音频上下文关闭与 WASM 函数表解绑是两件事。锁定的 .090 把绑定了播放器的三个方法直接登记到函数表。模块长驻页面，函数可能一路保留到下次刷新。仅归还编号也不可靠，这份胶水的空闲列表允许其它用途复用编号，表中的旧函数仍可能存在。
+
+[createDecoderCallbacks](../ICP-React/src/sdk/bridge/decoder-callbacks.ts) 每个页端模块只注册三个同步转发函数。原 `_InitDecoder` 仍在新建和恢复上一路时调用，成功后才换消费者。旧路最后清理时核对对象身份，避免清掉回调里刚开的新路。没有消费者时直接返回，无需等待下一包才释放旧引用。这里不改变专用解码线程、编码器、原生解码上下文分配或 cid 路由。
+
+运行 `npm run test:sdk -- --grep '纯语音重开'`，再加 `--original` 对照。看 `dist/reports/decoder-*.json` 的函数表编号数 `slots`、初始化数 `initializations` 和透传错误数 `invalid`。Chromium 的 `reachable` 表示调试协议强制回收后仍能从弱引用取回的播放器数，Firefox 留空。线性内存长度没变化，只说明没看到扩容。
+
+### 40. 第一帧还没到，挂断时要关闭什么
+
+页端 WebCodecs 先异步询问浏览器能否配置指定编码。在结果回来前，包装对象已经创建，原生 `VideoDecoder` 还不存在。若关闭时只检查原生对象，能力查询恢复后就可能又申请一个解码器，再也收不到这次挂断。
+
+[createPageDecoders](../ICP-React/src/sdk/bridge/page-decoder.ts) 在第一次等待前就标记该实例退出。[装配点](../ICP-React/build/page-decoder.ts)分别拦截迟到的能力查询、错误恢复和输出。正常解码仍按原关键帧要求与降级条件执行。已产生的迟到帧仍进原 `finally` 关闭，已配置的对象沿用先排空再关闭的顺序，排空失败也尝试关闭。另由[视图释放](../ICP-React/src/sdk/bridge/player-view.ts)撤销提示定时器、解绑画布恢复监听并保护同容器内其它播放器的节点。
+
+用 `npm run test:sdk -- --grep '同屏重开|原生页端解码器'` 分两步观察。闸门测试在关闭后放行能力查询，检查构造数和仍挂载的按钮。原生测试检查实际状态 `closed`、同步递归挂断和迟到句柄归还。两项都不测服务器接通、GPU 硬解能力或网络吞吐。
+
+在 .090 的 `audioAndVideo` 通道，`audioDecodedInWorker` 为真，主线程不加载该路的页端 WASM。压缩数据在 Worker 解码，主线程直接接收 112 或 115。此时 `useWebcodecs` 决定画布路径，仍要传回原值。无需额外构造一个接收不到压缩数据的页端解码器。运行 `npm run test:sdk -- --grep '16 个播放器'` 可以比较 `pageDecoders` 和实际 16 路绘制数，另用组合测试确认 Worker 仍有输出。这里统计原生对象个数，无法直接推断硬件解码会话或显存大小。
+
+### 41. 为什么长周期只向前看 3 毫秒
+
+8 kHz 单声道每 20 ms 是 160 点。比较两段 64 点波形时，单包内可容纳的最大偏移是 96 点。若偏移是 120 点，只需再借上一包最后 24 点去判断相关性。这样不用等下一包，不改已经排程的声音。比较的是播放采样，不能把 RTP 序号或透传字段当设备时间。
+
+[LongPeriod.match](../ICP-React/src/sdk/audio/long-period.ts) 仅在积压至少 500 ms、同包未命中且输入连续时尝试。去直流后核对有效值、功率比例和相关系数，再排除实际混合段平方差过大或中段峰值突出的候选。最终只在本包做 40～63 点线性重叠，首尾采样保持原值。与短周期共用每包新增 20 点的额度。弱音、间隔达到 60 ms、设备状态变化、切换输入和停止都会断开短历史。普通水平按原 350 ms 启动、180 ms 结束追赶。
+
+用 `npm test -- tests/unit/long-period.test.ts tests/unit/adaptive-output.test.ts` 看确定性波形与反例，用 `npm run test:audio -- --grep '排程分项'` 看包内提示音。`longPeriodFrames` 已算在 `shortenedFrames` 里。透传字节和排程完整性可自动核对，实际说话是否清晰仍需听测。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。

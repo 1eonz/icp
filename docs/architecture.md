@@ -16,6 +16,15 @@
 
 在播放端，[软件帧 112](../ICP-React/src/sdk/bridge/yuv-draw.ts)和 [VideoFrame 115](../ICP-React/src/sdk/bridge/video-draw.ts)共用连接的待绘位置，取消和归还按类型分开。前者按原序号回复 130，后者关闭当前句柄，不增加 131。定时任务开始后由同步绘制代码接管资源，清理不再按可复用的 `cid` 查找。音频短尾与断档补包由[每路播放队列](../ICP-React/src/sdk/audio/adaptive-output.ts)按设备时钟处理，未改变媒体通知字节或服务器时钟。见[实测与边界](validation.md#待绘撤销与断档恢复)。
 
+### 页端播放器持有的资源
+
+多窗口 .090 有两条解码路径。纯语音可在页面共享的内联 WASM 处理 G.711。音视频通道通过解码 Worker 回送 112、114 和 115，两者使用不同模块。更换 Worker 的单线程复编件不会改变页端内联模块。
+
+- [共享回调](../ICP-React/src/sdk/bridge/decoder-callbacks.ts)按模块持有三枚函数表编号，保持原 `pA`、`wI` 的选择和恢复顺序。每次 `_InitDecoder` 成功才换消费者，原回调仍同步借读堆内数据。绝不将这些登记号退给采集池。透传中挂断后，旧调用只做必要的 RTP 内存归还。
+- [页端解码器](../ICP-React/src/sdk/bridge/page-decoder.ts)先按对象身份标记退出，再等待浏览器排空。过期能力查询、输出和错误恢复不能重建该路，未配置的早停也适用。上级仍同步收到原 `onStop`，退出过程中出现的首个同步异常原样抛出。`audioDecodedInWorker` 为真时不再配置页端原生解码器，画布选择和回传给 Worker 的模式保持原值。
+- [播放器视图](../ICP-React/src/sdk/bridge/player-view.ts)独立持有提示定时器和画布监听。SDK 节点按独立标记区分所属实例，允许上级在停止回调中重用容器。逐路画布也在退出时归还像素。
+- [长周期匹配](../ICP-React/src/sdk/audio/long-period.ts)只在积压至少 500 ms 时为播放副本补充候选。设备状态切换、持续缺包或停止都会断开历史，录音、业务透传和采集上行均不读缩短后的副本。原理和观察方法见[视频学习笔记第 39～41 节](video-monitor.md#39-关掉-audiocontext-后为什么还能找到旧播放器)。
+
 ## 一、确定的边界
 
 | 决策 | 这样做的原因 | 后续什么时候重新评估 |

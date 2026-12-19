@@ -6,6 +6,8 @@
 
 ## 独立 SDK 与工作台组合
 
+当前候选继续由 `--flow` 装配页端解码回调复用、退出保护和容器清理，由 `--speech` 装配积压后的长周期匹配。两项均包含在独立候选内，不增加对外开关或运行文件。`--no-surface` 仅退回每路缩放，中间像素仍在退出时显式归还。组合实验去掉 `--flow` 也会退回旧的待绘和断链策略，去掉 `--speech` 则退回有界排程。复测先看[页端回收记录](validation.md#页端解码器释放与长周期语音)。
+
 独立构建直接读取本工程运行锁。`npm run build:sdk -- --original` 仅装配锁定多窗口 .090。候选先按下文[单线程复编](#rtp-组帧候选)准备依赖并运行 `npm run verify:wasm -- --rtp`，再执行 `npm run build:sdk`。对应的 `verify:sdk` 和 `test:sdk` 接受同一个 `-- --original` 参数，默认选择候选。可用 `$env:ICP_BROWSER = 'firefox'` 切换浏览器，结束后清除该变量。两组都无需先构建调试页面。
 
 - `dist/sdk/{original,candidate}-摘要/runtime/` 含 `sdk/multi/js/` 下的 18 个脚本、模块和配套文件，以及 `assets/audio/` 下的 19 段提示音。保留 `yuv-render/demo.js` 中的 `CREATE_PLAYER_DEMO`。不含站点 HTML、React、业务配置、模拟接口、压力脚本或发布工具。`sdk.json` 在运行树外。摘要来自重新装配的文件清单，已有同名目录只核验，不覆盖。
@@ -33,6 +35,8 @@ npm run preview:bridge -- @options
 `npm run test:audio -- --grep '排程分项'` 使用已校验的锁定站点，只为当前 Playwright 响应装配带弱引用的播放调度器，核对包内提示音的静音省略、周期重叠、排程失败与硬上限丢弃。结果写入 `dist/reports/audio-speech-probe-*.json`，不作为独立包的摘要或运行证据。完整独立构建原样回放使用 `npm run test:sdk -- --grep '语音提示'`。
 
 ### 候选的重复开停与稳态测试
+
+`test:bridge-cycles` 的 Chromium 报告增加 `logCalibration`。在全部原始样本采完后，单独清理本机模拟器日志，依次观察空容器、等量纯文本行、带 class 的同一批行及再次清空。按本机校准结果解释 `nonLogNodes`，该字段只扣除了 TreeWalker 看得到的节点。Firefox 没有相同的调试协议，保留原始计数能力，不虚填校准数据。
 
 在新 PowerShell 进程中进入 `ICP-React/`，准备上文的 Demo 和组合候选。建议分开跑计时测试，避免另一个浏览器同时占用 CPU、显存和提交余量。
 

@@ -25,6 +25,8 @@ Firefox 在部分 16 路显示短测里使用逐路画布更快。需要单独�
 
 独立构建核对多窗口 .090 的 262 个常规方法和 52 个免插件内部方法签名。[空白宿主示例](tests/e2e/sdk-runtime.spec.ts)包含原脚本顺序、12 项业务的合成参数、逆序回执和重复失败。可分别运行 `npm run test:sdk -- --grep '第三方空白宿主|逆序回执|语音提示|十六路'` 和 `npm run test:sdk -- --original --grep '第三方空白宿主|逆序回执|语音提示'`。语音测试只用包内提示音，静音排程报告写入 `dist/reports/sdk-speech-*.json`。十六路待绘测试使用模拟线程。单独的 `--grep '16 个播放器'` 从已解码输入测量同步绘制和等待。完整链仍需 `npm run test:wall16 -- --sdk`，详见[本轮验证](../docs/validation.md#待绘撤销与断档恢复)。
 
+复现挂断和同号重开可运行 `npm run test:sdk -- --grep '纯语音重开|同屏重开|原生页端解码器'`。对照加 `--original`，原件不做递归停止。纯语音通过本地 G.711 A 律小包实测解码，报告在 `dist/reports/decoder-*.json`。排程诊断另用 `npm run test:audio -- --grep '排程分项'`。指标说明与本轮内存边界见[页端回收验证](../docs/validation.md#页端解码器释放与长周期语音)。
+
 ## 第一次运行
 
 使用 Node.js 26 和 npm 11。本机验证版本为 Node.js 26.8.1 和 npm 11.19.0。进入本目录执行以下命令。依赖已经装好时可直接运行 `npm run dev`。
@@ -124,6 +126,7 @@ npm run preview
 | `npm run build:bridge -- --capture` | 指定采集保护，后续 `verify:bridge`、`test:bridge`、`test:bridge-ui`、`preview:bridge` 带相同参数。单独预览为 4177，同时加 `--transfer` 为 4178。见[设备与录音回归](../docs/build-contract.md#采集保护与设备切换) |
 | `npm run verify:protocol` | 按三套 SDK 组合核对版本、15 份免插件消息表及关键收发分支，已包含在 `check`，详见[构建规范](../docs/build-contract.md) |
 | `npm run verify:original` | 有本地还原索引时，严格比对同级旧树。同步至 `687af2e` 后已知 15 个上游差异，日常构建没有此依赖 |
+| `npm run verify:upstream` | 无索引也能只读对照同级旧树的 100 项登记样本，识别 `687af2e` 的 5 项已审核差异。任何其它变化均失败。范围见[同步记录](../docs/upstream-sync.md) |
 | `npm run prepare:runtime` | 缺失旧运行文件时，从同级完整旧树按锁补充，不覆盖不同版本 |
 | `npm run import:mock -- --source="含 data 的目录"` | 重新转换本批样例并更新 mock 摘要。仅在换资料时显式执行，需复核脱敏结果 |
 

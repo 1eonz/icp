@@ -1,5 +1,20 @@
 # 旧工程更新与 React 对照
 
+## 2026-12-20 页端回收批次
+
+`git fetch --no-tags origin main` 后核对 `66167c1`，本地与远端没有分叉。`git diff 687af2e..origin/main -- eSDK_JS` 为空，`aa38235..HEAD` 对旧 JS 工程仍是原来的 15 处变化，未发现需重新匹配的业务逻辑。保留旧运行快照、插件和 MSP，不导入上游文件。
+
+本次工作区缺少 `restore-eSDK_JS.txt`，`npm run verify:original` 以 `ENOENT` 退出。旧树可见 1392 个文件，文件数本身无法验证全树字节。未重建备份索引。
+
+新增独立的 `npm run verify:upstream`，在 `ICP-React/` 中执行。[脚本](../ICP-React/build/verify-upstream.ts)只读同级旧树，对照运行锁登记的 100 个非 mock 路径，多窗口 54、独立 UMP 22、内嵌 UMP 22、单窗口模板 2。95 项与初始运行锁相同，另外 5 项逐项比较 `git show 687af2e:eSDK_JS/JS_DEV/Multi-Window/html/<路径>` 的长度与完整 SHA-256。
+
+| 已登记变化 | 对本工程的影响 |
+| --- | --- |
+| `index.html`、`js/script.js`、`js/datasets/video-dataset.js` | 旧页面、操作逻辑与样例，不随新 Demo 复制。业务匹配见下方历史同步记录 |
+| `js/strings_zh.properties.js`、`js/strings_en.properties.js` | 同级样本有变化，独立包和 Demo 保留自己的锁定副本，不混合替换 |
+
+因此 81 份实际保存的非 mock 输入与同级旧树仍只有两份语言文件不同。新命令不写资源、不调用旧发布脚本，未登记的旧树文件不在核对范围。运行锁或旧树更新时须逐项复核，不能用工作目录现状批量刷新预期值。
+
 ## 2026-12-19 后续同步
 
 拉取后核对 `86dcf3c..62cf906`，变更仅在 MSP 本地证书相关的三份文件。未发现 JS、Worker、播放器、上级入口或业务数据结构变化。无需调整 React 调用、运行锁或引入证书。未读取或复制证书正文。
