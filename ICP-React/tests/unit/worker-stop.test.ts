@@ -176,3 +176,29 @@ test('私有端口无法分配时仍保留一次停止命令，并按原方式�
   expect(outcomes.mock.calls).toEqual([['unavailable']]);
   expect(vi.getTimerCount()).toBe(0);
 });
+
+/** 101 与回收确认之间仍可能收到软解消息，回执必须属于发送它的那一代，即使用同一个 cid 重开也不改投。 */
+test('迟到 112 不再绘制，保留原序号确认，投递失败不影响终止与迟到 115 归还', () => {
+  const old = mockWorker();
+  const next = mockWorker();
+  const outcomes = vi.fn();
+  stopMediaWorker(old.worker, stop, 500, outcomes);
+  const packet = { type: 112, seq: 718, data: new Uint8Array([7, 2, 1]) };
+  old.worker.onmessage?.(new MessageEvent('message', { data: packet }));
+  expect(old.sent.mock.calls[1]).toEqual([{ type: 130, seq: 718 }]);
+  expect(next.sent).not.toHaveBeenCalled();
+  expect(old.before).not.toHaveBeenCalled();
+  old.sent.mockImplementationOnce(() => {
+    throw new Error('线程队列已关闭');
+  });
+  expect(() => old.worker.onmessage?.(new MessageEvent('message', { data: { ...packet, seq: 719 } }))).not.toThrow();
+  const frame = { close: vi.fn() };
+  old.worker.onmessage?.(new MessageEvent('message', { data: { type: 115, seq: 720, frameDecData: frame } }));
+  expect(frame.close).toHaveBeenCalledOnce();
+  expect(old.sent).toHaveBeenCalledTimes(3);
+  confirmWorkerStop({ ports: [channels[0]!.port2 as unknown as MessagePort] }, true);
+  expect(outcomes).toHaveBeenCalledExactlyOnceWith('acknowledged');
+  expect(old.terminated).toHaveBeenCalledOnce();
+  expect(next.terminated).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});

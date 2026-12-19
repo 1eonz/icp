@@ -90,6 +90,10 @@ npm run preview
 | `npm run build:bridge` 与 `npm run verify:bridge` | 单独装配多窗口页端、播放器和两个专用线程，保持原脚本名和相对路径。常规预览仍加载原件 |
 | `npm run test:bridge` 与 `npm run test:bridge-ui` | 从组合候选站点运行媒体和工作台回归。用 `npm run preview:bridge` 在本机 4175 查看，撤回时停止该预览、使用 4173 常规站点 |
 | `npm run build:bridge -- --transfer` | 可选的独占缓冲区转移。之后对 `verify:bridge`、`test:bridge`、`test:bridge-ui`、`preview:bridge` 同样加 `-- --transfer`，预览为 4176。只在本机用合成源观察 112/114，去掉参数退回 4175 |
+| `npm run test:retire` | 只测解码初始化前的退出。用 `ICP_IDLE_STOP=direct` 对照目前的早挂断策略，另两组用于复现 Firefox 残留，详见[验证记录](../docs/validation.md) |
+| `npm run build:wasm`、`npm run verify:wasm` | Windows 本机可选离线复编。先按[工具和缓存说明](../docs/build-contract.md#单线程解码-worker-离线复编)准备归档。普通构建不依赖此步骤 |
+| `npm run test:wasm -- --wasm=64` | 本机浏览器验证单线程 Worker 的音视频回环、增长、同号重开和 WebCodecs 降级。另选 `512`、`original` 对照 |
+| `npm run build:bridge -- --capture --transfer --wasm=64` | [六文件本机组合](../docs/build-contract.md#六文件组合与回退)。后续校验、测试、预览带相同参数。浏览器回归另设 `ICP_BROWSER=firefox` 复跑。默认站点继续加载原件 |
 | `npm run test:memory` | Chromium 空白页分开记录播放器导入、WASM 预热、换页和关页。先 `npm run build:media` 再加 `-- --player` 比较播放器候选。设置 `ICP_MEMORY_PRELOAD=hold` 可暂缓原模块的自动预热，默认 auto。自然等待每段默认 10 秒，`ICP_MEMORY_IDLE_SECONDS` 可设 1 至 180 秒。结果仅代表本机空载 |
 | `npm run build:bridge -- --capture` | 指定采集保护，后续 `verify:bridge`、`test:bridge`、`test:bridge-ui`、`preview:bridge` 带相同参数。单独预览为 4177，同时加 `--transfer` 为 4178。见[设备与录音回归](../docs/build-contract.md#采集保护与设备切换) |
 | `npm run verify:protocol` | 按三套 SDK 组合核对版本、15 份免插件消息表及关键收发分支，已包含在 `check`，详见[构建规范](../docs/build-contract.md) |

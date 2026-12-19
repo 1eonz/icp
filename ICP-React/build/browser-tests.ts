@@ -9,6 +9,7 @@ import { resolve } from 'node:path';
 import { createServer } from 'vite';
 import { createPreview } from './preview.ts';
 import { project } from './runtime.ts';
+import { verifiedWorker, workerOption } from './wasm-pair.ts';
 
 const [kind, ...options] = process.argv.slice(2);
 // 显式选择另一份组合清单。专用参数由入口消费，其余参数仍交给 Playwright。
@@ -16,11 +17,18 @@ const transfer = options.includes('--transfer');
 const capture = options.includes('--capture');
 // 内存分段测试可复用单播放器候选，避免把工作台、采集和多线程装配混入模块预热成本。
 const memoryPlayer = kind === 'memory' && options.includes('--player');
+// 组合站点只认整份候选清单。单项离线测试和稳态采样则仅替换对应的胶水与二进制。
+const bridge = kind === 'bridge' || kind === 'bridge-ui';
+const wasm = workerOption(options, bridge || kind === 'wasm' || kind === 'stability');
+if (kind === 'wasm' && !wasm) throw new Error('请给出 --wasm=original、--wasm=512 或 --wasm=64');
 const args = options.filter(
-  (option) => option !== '--transfer' && option !== '--capture' && !(memoryPlayer && option === '--player'),
+  (option) =>
+    !option.startsWith('--wasm=') &&
+    option !== '--transfer' &&
+    option !== '--capture' &&
+    !(memoryPlayer && option === '--player'),
 );
 const development = kind === 'dev';
-const bridge = kind === 'bridge' || kind === 'bridge-ui';
 if ((transfer || capture) && !bridge) throw new Error('--transfer、--capture 仅用于 test:bridge 或 test:bridge-ui');
 const candidate = kind === 'candidate' || bridge || memoryPlayer;
 const base = development ? '/' : process.env.ICP_BASE || '/icp-demo/';
@@ -45,9 +53,10 @@ async function openServer() {
   }
   // 候选测试只使用重算摘要后通过的独立产物，其它套件仍直接读取锁定 Demo。
   const candidates = candidate
-    ? await (await import('./media-candidate.ts')).mediaCandidate({ bridge, transfer, capture })
+    ? await (await import('./media-candidate.ts')).mediaCandidate({ bridge, transfer, capture, wasm })
     : undefined;
-  const server = createPreview(base, candidates);
+  // 使用组合时不能再用两文件覆盖表取代整份清单，否则工作台会悄悄回到未加保护的原播放器。
+  const server = createPreview(base, candidates ?? (wasm ? verifiedWorker(wasm) : undefined));
   server.listen(Number(process.env.ICP_PORT || 0), host);
   await once(server, 'listening');
   return { server, close: () => server[Symbol.asyncDispose]() };
@@ -67,10 +76,12 @@ try {
     bridge: '@media-(candidate|bridge)',
     // 使用隔离文档观察 101 分支，不能与运行时是否已经退出混为一个指标。
     stop: '@media-stop',
+    retire: '@media-retire',
     flow: '@media-flow',
     cycles: '@media-cycles',
     stability: '@media-stability',
     memory: '@media-memory',
+    wasm: '@media-wasm',
     compare: '@media-compare',
     calls: '@media-calls',
     ladder: '@media-ladder',
@@ -90,10 +101,15 @@ try {
         ICP_DEV: development ? '1' : '0',
         ICP_TEST_CANDIDATE: candidate ? '1' : '0',
         ICP_TEST_BRIDGE: bridge ? '1' : '0',
+        ICP_TEST_WASM: wasm ?? '',
         ICP_TEST_TRANSFER: transfer ? '1' : '0',
         ICP_TEST_CAPTURE: capture ? '1' : '0',
         // 每个统计文件独立标明构建条件。普通、转移、采集与两者并用的结果不能互相覆盖。
-        ICP_TEST_VARIANT: 'bridge' + (transfer ? '-transfer' : '') + (capture ? '-capture' : ''),
+        ICP_TEST_VARIANT:
+          'bridge' +
+          (transfer ? '-transfer' : '') +
+          (capture ? '-capture' : '') +
+          (wasm && wasm !== 'original' ? '-worker-' + wasm : ''),
       },
     },
   );

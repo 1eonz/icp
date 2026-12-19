@@ -242,6 +242,22 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 麦克风优先由 AudioWorklet（浏览器音频线程上的处理器）采样，模块加载失败时降级到页面线程的 ScriptProcessor。主线程按 8 kHz、单声道、每样本 16 位的 PCM（脉冲编码调制）送入原编码器。160 个样本正好是 20 ms，占 320 字节。回调块可以跨包，末尾不足一包的样本仍可由录音接口读出。查看[上行测试](../ICP-React/tests/e2e/capture-input.ts)的 `mismatch`、`recorded` 和 `delivered`，验证前 `delivered × 160` 个样本逐一相同。测试中使用浏览器单调时钟测量回调，到达间隔包括调度抖动，不能直接当成对端听到声音的延迟。
 
+### 26. 解码器仍在出帧，为什么画面会定住
+
+降级时有两个不同的“软解”。浏览器 WebCodecs 把偏好改为 `prefer-software` 后仍然给 Worker 一个 VideoFrame（带像素格式与尺寸的视频帧句柄）。再降一级才换 Worker，由 WASM 输出内存中的 I420，即一个全尺寸亮度平面 Y 和两个宽高各半的色度平面 U、V。1920×1080 的紧凑 I420 一共 3110400 字节。不能从偏好标记断定实际硬件加速情况。
+
+原 `handleFrame` 在输出开头就更新了最近出帧时间，后续转换抛异常或直接返回时，监视器仍能看到“解码正常”。软件档可能返回两种完全不同的图像。在本机 Chromium 中是 I420，显式请求 `allocationSize({format:'I420'})` 会被当作格式转换而拒绝。原逻辑在此之前已 clone，异常时走不到后面的 finally。Firefox 在本机返回 BGRX，每个像素四字节，旧的 I420 条件直接返回，页面收不到画面。
+
+[装配入口](../ICP-React/build/software-frame.ts)按实际格式处理。原生 I420 使用[复制器](../ICP-React/src/sdk/bridge/software-frame.ts)的 `copy`，先核对可见区和原生容量，再克隆，异步 `copyTo` 省略 format。输出前核对三个平面的偏移与行距，按原 112 发出独立数组和原时间戳，页面用 130 回原序号。Worker 持有的副本在完成、失败、停止或换代时关闭，已撤销的异步回调不能再出图。布局不符或复制失败时沿用原 `decode-error` 降级。BGRX 等其它原生帧经原 115 转移，页面绘制或丢弃后关闭，无须改颜色或添加消息字段。
+
+复现见[降级测试](../ICP-React/tests/e2e/media-flow.spec.ts)。本地触发降级后，在原 Worker 上至少观察到 5 张新画面才继续。收到 128 时保留 RTP 线程，换解码器、重绑端口，等待能独立解码的关键帧及其参数集。新线程出现后另计 10 张实际绘制，不能把前一档发送的 112 当成重建成功。对照 `wasm-fallback-*.json` 的 `softwareFormat`、`switched`、`active` 和 `end`。只看解码器计数或最终内存都会漏掉降级期间的定格。
+
+### 27. 为什么每路少声明 448 MiB 不能直接当成释放了 448 MiB 物理内存
+
+单线程解码器每路有独立的 WebAssembly 线性内存，按 64 KiB 一页计。复编对照从 8192 页或 1024 页起步，最大都允许 32768 页。前者的初始可寻址范围是 512 MiB，后者是 64 MiB。系统私有提交、驻留内存工作集、页面 JS 堆、GPU 资源是不同的量。初始范围变小不代表工作集会少同样的数值。
+
+`_malloc` 可能触发内存增长。原指针仍是数值偏移，之前取得的 JS 视图却可能已经脱离。必须在申请后重新读取 HEAP8，不能缓存旧视图或转移整个堆。观察[编解码回环](../ICP-React/tests/e2e/wasm-codec.ts)的 `growth` 与逐包摘要，增长前后需要继续正确编解码。不要在不同 cid 间简单共享含有全局解码状态的 C++ 实例。页面预热模块和每路 Worker 的模块也应分开计量。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。

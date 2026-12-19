@@ -92,6 +92,39 @@ npm run preview:bridge -- --capture
 
 测试中 `ICP_BROWSER=firefox` 使用 Firefox，其余按项目浏览器约定执行。合成麦克风测试只向内存中的编码入口写数据。外部授权对话框、USB 热拔插、蓝牙路由和真实回声消除需另测。
 
+#### 语音换权与上行 PCM
+
+`--capture` 同时装配 [语音归属检查](../ICP-React/src/sdk/bridge/voice-session.ts) 与 [录音时长、分包](../ICP-React/src/sdk/audio/capture-pcm.ts)。1006 本端讲话只创建采集器，返回空播放器仍要保留连接。1011 切换讲话人时，上一代正在申请的采集器不能覆盖新讲话人。2003/2007 仍先接收下行，2045 沿用原采集器。只把原消息发给当前登记的采集器所属连接，字段、格式、SSRC 和请求顺序继续使用原实现。停止与重新进入另验，不能只测登录后第一通。
+
+`ICP_LOOP_PULSES=12` 时用 `npm run test:audio -- audio-loop.spec.ts` 运行带真实编码与解码的本地短回环。使用 `npm run test:bridge -- --capture audio-loop.spec.ts` 复测候选，另加 `--transfer` 可测组合。合成源使用本机私有消息端口，输出增益固定为零，报告仅保留样本数量、包长、时间与错误摘要。完整录音查询保留全部历史，时间统计的加速不能当作录音内存已有上限。
+
+#### 单线程解码 Worker 离线复编
+
+只在 `ICP-React` 下执行。日常检查、工作台、构建和预览均无 Emscripten 依赖。此处只用单线程多窗口的 `js/worker/wasm/sdk.js` 和同目录的 `sdk.wasm`。页面内联模块、`multi_thread_wasm`、原播放器、独立 UMP 与内嵌 UMP 均不参与替换。复编使用既有编译单元和归档库，未证明归档库的原始生产构建过程或发布许可。不能将缓存带进正式包。
+
+1. Windows x64、Python 3.12、工程已核对的 Node 26。将[官方工具归档](https://storage.googleapis.com/webassembly/emscripten-releases-builds/win/6fa6145af41e835f3d13edf7d308c08e4573357a/wasm-binaries.zip)放在 `.cache/emscripten-3.1.70/wasm-binaries.zip`。SHA-256 为 `f0118d71fd67583ddcfd39af2ed8bec3d18152fb6aadee085ebec5bcaf4ac4f5`。本机已有缓存时直接复用。命令本身不下载、不改系统工具和环境变量。
+2. `npm run build:wasm` 用[离线脚本](../ICP-React/build/wasm-rebuild.py)核验相邻只读 `WEB_PLAYER/jssdk_media_wasm` 的四个 C++ 文件、三个头和 `lib.zip`。归档 SHA-256 为 `1075e7cae92ea141e451100307e5914b23f3c77341b990a42fcf1d25ec3c4a3f`。只解压到本次创建的独立临时目录。用 Emscripten 3.1.70-git `b53978ee3f540dc74761eba127aa7f1b8761a125`，Clang 20.0.0git `f52b89561f2d929c0c6f37fd818229fbcad3b26c`。保留原构建的 `-O2`、ES 模块、`ENVIRONMENT=web`、增长及导出项。模块 Worker 的加载与调用由浏览器另验。使用固定的编译时间和单路工具并行度，避免时间字符串和链接顺序混入差异。日志中的编译时间不代表实际构建日期。
+3. `npm run verify:wasm` 用[独立摘要和内存段核验](../ICP-React/build/wasm-pair.ts)检查旧件和两套复编文件。生成目录为 `.cache/wasm-pair/512` 和 `.cache/wasm-pair/64`，已有目录只复核，不覆盖。旧胶水与新二进制的底层运行库符号不同，禁止跨组混用。新两组的胶水必须逐字节相同，二进制仅允许最低页数有差异。
+4. `npm run test:wasm -- --wasm=64` 核对 HTTP 路径、MIME、编码包和解码数据、内存增长、同号重建和旧缓存时序。将 `64` 换为 `512` 验证同工具链对照，换为 `original` 验证锁定组。测试只在本地临时站点生效，不接受页面参数控制更换。普通 `test:stability` 保持默认路径，指定 `-- --wasm=64` 时另设 `ICP_STABLE_STOP=confirmed`，选择 `ICP_STABLE_MODE=webcodecs` 和 `ICP_STABLE_CLOCK=aligned`，或选 `wasm` 和 `off`。结果中的 `files` 为锁定参考，`workerFiles` 为本次实际加载的两项摘要，`rows[].linear` 为每路当时的容量和解码档位。执行完关闭测试服务即可撤回。
+
+#### 六文件组合与回退
+
+组合内的 [WebCodecs 软件输出](../ICP-React/build/software-frame.ts)继续使用原 112、115 和 130。两种表面格式与持有者见[软件解码恢复](video-monitor.md#26-解码器仍在出帧为什么画面会定住)。组合若只带 `--capture` 或 `--transfer`，仍然保留原单线程 WASM，`--capture` 还在明确停麦时清除不足 160 个样本的旧尾部。未开启采集项时，原件保留旧的尾包行为。
+
+通过 `verify:wasm` 后，可显式选择一对复编文件加入多窗口候选。以下五项必须传相同参数。当前程序集只在 `dist/experiments/media-*/` 写出 6 份变更文件和 `media.json`，其余路径由已校验的常规站点提供。预览仅监听本机，不能把此目录单独当作交付包。
+
+```powershell
+npm run build:bridge -- --capture --transfer --wasm=64
+npm run verify:bridge -- --capture --transfer --wasm=64
+npm run test:bridge -- --capture --transfer --wasm=64
+npm run test:bridge-ui -- --capture --transfer --wasm=64
+npm run preview:bridge -- --capture --transfer --wasm=64
+```
+
+在同样参数下，`--wasm=512` 为同源复编对照。带两项保护时，复编 64、复编 512 和不带复编的端口依次为 4218、4198 和 4178，选 `--aligned` 再加 10。缺产物时拒绝启动。去掉 `--wasm=64` 并重新构建、核验、重开页面，回到使用原件编解码器的四文件组。关闭组合预览，使用 `npm run preview` 回到整套锁定站点。以上均不改上级路径、正式包、MSP、插件与两套 UMP。
+
+`npm run test:retire` 为停止诊断，`ICP_IDLE_STOP` 可选 `direct`（组合当前行为）、`confirm` 或 `close`。默认复测 `direct`，后两项用于复现 Firefox 在早挂断后仍可见不可响应线程的情况。试验仅在本地重写测试响应，不在交付路径注入。每组用 `ICP_IDLE_ROUNDS` 指定 8 到 500 次，默认 80。断言失败要保留报告和轨迹，不得通过延长超时、关闭页面或删除退出检查掩盖问题。
+
 ## 二、输出目录和不可变规则
 
 ```text

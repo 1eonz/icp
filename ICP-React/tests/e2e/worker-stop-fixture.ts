@@ -5,6 +5,7 @@
 import type { Page } from '@playwright/test';
 import { withPageShutdown, withWorkerShutdown } from '../../build/bridge-source';
 import { fixtureScript, substitute, withFrameOwner, withOpeningChecks } from './media-fixture';
+import { withSoftwareFrames } from '../../build/software-frame';
 import { withContinuity } from './continuity-probe';
 import { traceCodec, traceWorker } from './decode-probe';
 import { withWorkerSurface } from './worker-surface';
@@ -79,6 +80,8 @@ export async function prepareStopProbe(
   guardOpening = false,
   clock: 'off' | 'original' | 'aligned' = 'off',
   surface = false,
+  observeMemory = false,
+  degrade = false,
 ) {
   if (surface && clock !== 'aligned') throw new Error('离屏转换只允许使用校时纯视频源');
   // 三类业务组合使用普通页面独立验证，避免把跨源隔离当作正式运行前提。
@@ -127,7 +130,26 @@ export async function prepareStopProbe(
     baseURL,
     'js/worker/video.play.worker.js',
     (source) => {
-      const worker = observeWorker(source, true, confirm);
+      let worker = observeWorker(source, true, confirm);
+      if (observeMemory) {
+        // getter 在采样时读取当前视图。增长会替换 HEAP8，不能在这里缓存视图或引用上一代 WASM 实例。
+        worker +=
+          '\nself.icpReadLinear = () => ({ cid: g_cid, bytes: wasmInstance?.HEAP8.byteLength, tier: g_decodeTier });';
+      }
+      if (degrade) {
+        // 调用已存在的故障降级入口。只在测试上下文保留触发器，不伪造页面通知或改变看门狗阈值。
+        worker = withSoftwareFrames(worker);
+        // 只记录第一张软件帧的格式，用真实输出类型区分 I420 的 112 和 BGRX 等原生 115，不保存像素。
+        const sample = 'const handleFrame = (videoFrame) => {';
+        worker = substitute(
+          worker,
+          sample,
+          sample +
+            '\nif (g_decodeTier===1 && !self.icpFirstSoftware) self.icpFirstSoftware={format:videoFrame.format};',
+        );
+        // 下一任务触发降级，以便 Playwright 能在旧解码器由原 128 分支终止之前收回 evaluate 的返回值。
+        worker += '\nself.icpTestDegrade = () => { setTimeout(() => void triggerDegrade("local-playback-test"),0); };';
+      }
       if (clock === 'off') return worker;
       const traced = traceWorker(worker);
       return surface ? withWorkerSurface(traced) : traced;

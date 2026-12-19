@@ -11,6 +11,8 @@ import { checkMediaRoutes, inspectMediaMessages } from './media-protocol.ts';
 import { withDecoderTransfer } from './decoder-output.ts';
 import { withDeviceSwitch } from './device-switch.ts';
 import { withVoiceSessions } from './voice-session.ts';
+import { verifiedWorker, workerOption, workerSignatures, type WorkerBuild } from './wasm-pair.ts';
+import { withSoftwareFrames } from './software-frame.ts';
 
 /** 只认可已读过的 .090 多窗口输入。即使运行锁后续升级，也需人工核对装配位置后再调整本清单。 */
 export const bridgeFiles = {
@@ -50,7 +52,7 @@ function buildBridge(transfer: boolean, capture: boolean) {
   });
   const rtp = assemble(transport.path, transport.input, (source) => withWorkerShutdown(source, false));
   const video = assemble(decoder.path, decoder.input, (source) => {
-    const guarded = withWorkerShutdown(source, true);
+    const guarded = withSoftwareFrames(withWorkerShutdown(source, true));
     return transfer ? withDecoderTransfer(guarded) : guarded;
   });
   checkMediaRoutes('sdk', {
@@ -76,6 +78,7 @@ interface CandidateOptions {
   bridge?: boolean;
   transfer?: boolean;
   capture?: boolean;
+  wasm?: WorkerBuild;
 }
 
 /** 内容地址与清单一起复核，校验依据由当前源码重算，不能用待测目录自行生成期望摘要。 */
@@ -84,8 +87,10 @@ export async function mediaCandidate({
   bridge = false,
   transfer = false,
   capture = false,
+  wasm = 'original',
 }: CandidateOptions = {}) {
-  if ((transfer || capture) && !bridge) throw new Error('独占输出与采集保护只能在完整多窗口组合候选内启用');
+  if ((transfer || capture || wasm !== 'original') && !bridge)
+    throw new Error('只能在完整多窗口组合候选内启用附加选项');
   const dist = within(project, 'dist');
   if (!existsSync(dist) || lstatSync(dist).isSymbolicLink()) throw new Error('请先构建独立的本地 Demo');
   verifyDemoReceipt(output);
@@ -95,10 +100,21 @@ export async function mediaCandidate({
   const changes = ['pcm-output', 'wasm-inline-buffer'];
   if (bridge) {
     files.push(...buildBridge(transfer, capture));
-    changes.push('opening-release', 'frame-owner', 'worker-stop');
+    changes.push('opening-release', 'frame-owner', 'worker-stop', 'software-frame');
     // 单独内容地址。启用转移后仍只改变原四个候选文件，随时可回退到不带转移的同一组合。
     if (transfer) changes.push('decoder-transfer');
     if (capture) changes.push('capture-lifecycle', 'device-switch', 'voice-ownership', 'capture-pcm');
+  }
+  if (wasm !== 'original') {
+    // 先同时验证原件、同源复编 512 与 64。新胶水和二进制与四份脚本共用一份内容清单，
+    // 不允许只给原版 sdk.js 配一份不同工具链的 sdk.wasm。没有编译缓存时明确失败，不能静默降级。
+    const original = workerSignatures('original');
+    for (const [path, data] of verifiedWorker(wasm)) {
+      const input = original.get(path);
+      if (!input || input !== targets.get(path)?.sha256) throw new Error('缺少匹配的 Worker 原件 ' + path);
+      files.push({ path, input, data, sha256: sha256(data), bytes: data.byteLength });
+    }
+    changes.push('worker-wasm-' + wasm);
   }
   const folders = new Set<string>();
   for (const { path } of files) {
@@ -126,7 +142,9 @@ export async function mediaCandidate({
   if (!existsSync(root)) {
     if (!create) {
       const command = bridge ? 'build:bridge' : 'build:media';
-      const extra = [transfer && '--transfer', capture && '--capture'].filter(Boolean).join(' ');
+      const extra = [transfer && '--transfer', capture && '--capture', wasm !== 'original' && '--wasm=' + wasm]
+        .filter(Boolean)
+        .join(' ');
       throw new Error('缺少与当前源码一致的候选，请先运行 npm run ' + command + (extra ? ' -- ' + extra : ''));
     }
     // 新目录只允许本次构建创建。并发、失败或盘上已有文件均不得静默重写。
@@ -152,4 +170,5 @@ if (import.meta.main)
     bridge: process.argv.includes('--bridge'),
     transfer: process.argv.includes('--transfer'),
     capture: process.argv.includes('--capture'),
+    wasm: workerOption(process.argv.slice(2), process.argv.includes('--bridge')),
   });

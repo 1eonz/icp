@@ -5,6 +5,7 @@
 import { expect, test } from '@playwright/test';
 import { targets, sha256 } from '../../build/runtime';
 import { playerPath } from '../../build/player-candidate';
+import { workerBuild, workerSignatures } from '../../build/wasm-pair';
 import { bridgeFiles } from '../../build/media-candidate';
 import { mediaMessages } from '../../src/sdk/protocol/media-messages';
 import { loadAudioPlayer } from './audio-fixture';
@@ -12,6 +13,8 @@ import { exerciseAudio } from './audio-playback';
 
 test('@media-candidate 只允许多窗口清单响应变化，保留旧入口与独立 UMP', async ({ request }) => {
   test.setTimeout(90_000);
+  const selected = workerBuild(process.env.ICP_TEST_WASM || 'original');
+  const pair = workerSignatures(selected);
   const changed = new Set([playerPath]);
   if (process.env.ICP_TEST_BRIDGE === '1') {
     for (const { path } of Object.values(bridgeFiles)) changed.add(path);
@@ -22,7 +25,9 @@ test('@media-candidate 只允许多窗口清单响应变化，保留旧入口与
     'sdk/multi/js/huaweiSDK/worker.js',
     'sdk/multi/js/worker/rtp.handle.worker.js',
     'sdk/multi/js/worker/video.play.worker.js',
-    'sdk/multi/js/worker/wasm/sdk.wasm',
+    ...pair.keys(),
+    'ump/standalone/js/worker/wasm/sdk.js',
+    'ump/standalone/js/worker/wasm/sdk.wasm',
     'ump/standalone/js/msp-plugin.js',
     'ump/standalone/js/huaweiSDK/ICPSDK_ALL.js',
   ]) {
@@ -30,7 +35,15 @@ test('@media-candidate 只允许多窗口清单响应变化，保留旧入口与
     const response = await request.get(name + '?v=probe');
     expect(response.ok()).toBe(true);
     const bytes = await response.body();
-    if (changed.has(name)) {
+    if (pair.has(name)) {
+      // 两个响应分别重算摘要，既要防止混用，还要确认普通组合未依赖本机缓存。
+      expect(sha256(bytes)).toBe(pair.get(name));
+      expect(sha256(bytes) === baseline.sha256).toBe(selected === 'original');
+      const head = await request.head(name);
+      expect(head.headers()['content-type']).toContain(name.endsWith('.wasm') ? 'application/wasm' : 'javascript');
+      expect(head.headers()['content-length']).toBe(String(bytes.length));
+      await head.dispose();
+    } else if (changed.has(name)) {
       expect(sha256(bytes)).not.toBe(baseline.sha256);
       for (const marker of ['__pcmProbes', 'stopCounters', 'stopResults', 'icpStopCounters']) {
         expect(bytes.includes(marker)).toBe(false);

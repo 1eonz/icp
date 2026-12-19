@@ -5,6 +5,7 @@
 import { createServer } from 'node:http';
 import { createReadStream, statSync } from 'node:fs';
 import { extname } from 'node:path';
+import { workerOption } from './wasm-pair.ts';
 import { mime, output, resolveStatic } from './runtime.ts';
 
 /** 命令行和浏览器测试共用同一静态服务。测试在自身进程中持有 server，结束时可以精确关闭。 */
@@ -51,18 +52,22 @@ if (import.meta.main) {
   const capture = process.argv.includes('--capture');
   if ((transfer || capture) && !bridge) throw new Error('--transfer、--capture 仅用于 preview:bridge');
   // 使用独立来源分开共享线程与缓存。转移、采集保护及两者并用的默认端口依次为 4176、4177、4178。
-  const mediaPort = bridge ? 4175 + Number(transfer) + 2 * Number(capture) : 4174;
+  const wasm = workerOption(process.argv.slice(2), bridge);
+  // 两套复编再各留一组独立端口，避免与已打开的原版、常规组合或校时页面共享同源缓存。
+  const offset = wasm === '64' ? 40 : wasm === '512' ? 20 : 0;
+  const mediaPort = bridge ? 4175 + Number(transfer) + 2 * Number(capture) + offset : 4174;
   // 校时预览在对应默认端口上增加 10，便于同时打开两个完全隔离的页面对照。
   const port = Number(process.env.ICP_PORT || (previewMedia ? mediaPort : 4173) + (aligned ? 10 : 0));
   const base = process.env.ICP_BASE || '/';
   const candidates = previewMedia
-    ? await (await import('./media-candidate.ts')).mediaCandidate({ bridge, transfer, capture })
+    ? await (await import('./media-candidate.ts')).mediaCandidate({ bridge, transfer, capture, wasm })
     : undefined;
   const overrides = aligned ? (await import('./monitor-clock.ts')).alignedMonitor(candidates) : candidates;
   const name =
     (previewMedia ? 'ICP 免插件隔离候选' : 'ICP 联调台') +
     (transfer ? '（解码输出转移）' : '') +
     (capture ? '（采集保护）' : '') +
+    (wasm && wasm !== 'original' ? '（解码 Worker 初始 ' + wasm + ' MiB）' : '') +
     (aligned ? '（合成源校时）' : '');
   createPreview(base, overrides).listen(port, '127.0.0.1', () =>
     console.log(name + ' http://127.0.0.1:' + port + base),

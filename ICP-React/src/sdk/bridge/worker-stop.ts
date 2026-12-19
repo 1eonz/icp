@@ -49,6 +49,16 @@ export function stopMediaWorker(
 
   // 释放当下切断旧业务回调。等待确认期间可能仍有已转移到页面的 115 帧，最后持有者必须归还。
   worker.onmessage = ({ data }) => {
+    // 停止前已排入浏览器的 112 可能晚于本地摘链到达。此时不再绘制，但沿用原丢帧分支，
+    // 向实际发送这块 I420 的旧线程回一次 130 和原序号。不得按 cid 找新路，也不能为 115 补发 131。
+    if (data?.type === 112) {
+      try {
+        worker.postMessage({ type: 130, seq: data.seq });
+      } catch {
+        // 线程已退出时没有在途窗口可解除。仍按原有私有端口或超时完成本次停止。
+      }
+      return;
+    }
     const frame = data?.frameDecData;
     if (typeof frame?.close === 'function') frame.close();
   };

@@ -12,6 +12,9 @@ import { observeTransfer, readTransfer, transferDelta } from './transfer-probe';
 import { playbackSample, playbackDelta } from './playback-sample';
 import { trackMediaResources, observeBusiness, type MediaBusiness, type MediaWindow } from './call-probe';
 import { exerciseVoice } from './voice-probe';
+import { prepareRetirement, retirementOptions, retireCalls } from './retire-calls';
+import { type DegradeProbe, type FallbackPage, installFallbackFrames } from './fallback-frames';
+import { workerBuild, workerSignatures } from '../../build/wasm-pair';
 import { installOpeningRelease } from '../../src/runtime/media/opening-release';
 import { fixtureScript, withFrameOwner, withOpeningChecks } from './media-fixture';
 import { runLadder } from './stream-ladder';
@@ -210,6 +213,125 @@ test('@media-bridge WASM 独占 I420 输出、目标绘制与原 130 确认', as
   expect(frames.revokedUrls).toBe(frames.objectUrls);
 });
 
+/**
+ * 在本机已经出图的连接上触发真实降级函数。先走浏览器内部重建，再让页面接到原 128 并换成单线程软解。
+ * 换代前后核对 RTP 壳、解码器身份、实际画面、软解像素、合成帧的归还和停流确认，不依赖真实 GPU 故障。
+ */
+test('@media-wasm WebCodecs 降级后换解码器，RTP 保留且 112 恢复绘制', async ({
+  page,
+  baseURL,
+  browserName,
+  browser,
+}) => {
+  test.setTimeout(110000);
+  const build = workerBuild(process.env.ICP_TEST_WASM);
+  await prepareStopProbe(page, baseURL!, true, true, 'off', false, true, true);
+  await page.addInitScript(trackMediaResources);
+  await page.addInitScript(installFrameProbe, {
+    ackAfterClose: false,
+    delayMs: 0,
+    checkI420: true,
+    revokeOnStop: true,
+  });
+  await page.addInitScript(installFallbackFrames);
+  await open(page);
+  await start(page);
+  const read = () =>
+    page.evaluate(() => {
+      const host = window as unknown as FallbackPage & MediaWindow & ProbeWindow;
+      return { ...host.icpFallback, frames: host.icpMediaProbe, stats: host.callStats };
+    });
+  const before = await read();
+  const decoder = () => page.workers().find((worker) => worker.url().includes('video.play.worker.js'));
+  const rtp = page.workers().find((worker) => worker.url().startsWith('blob:'));
+  const first = decoder()!;
+  expect(rtp).toBeTruthy();
+  expect(first).toBeTruthy();
+  expect(before.frames.frameDrawn).toBeGreaterThan(0);
+  const startMs = performance.now();
+  // 故障由显式测试调用模拟。浏览器内部的软件解码可能不可用，原代码允许直接请求 WASM。
+  await first.evaluate(() => (globalThis as DegradeProbe).icpTestDegrade());
+  await expect
+    .poll(async () => {
+      if (decoder() !== first) return true;
+      return first.evaluate(() => (globalThis as DegradeProbe).icpReadLinear().tier !== 0).catch(() => false);
+    })
+    .toBe(true);
+  let software = false;
+  let softwareFormat: string | null | undefined;
+  if (decoder() === first) {
+    const state = await first.evaluate(() => (globalThis as DegradeProbe).icpReadLinear()).catch(() => undefined);
+    if (state?.tier === 1) {
+      software = true;
+      // 先看软件档实际格式，再单独验该格式的绘制。若直接跳到 WASM 则不能拿后者的画面充数。
+      await expect
+        .poll(async () => first.evaluate(() => !!(globalThis as DegradeProbe).icpFirstSoftware), { timeout: 12000 })
+        .toBe(true);
+      softwareFormat = await first.evaluate(() => (globalThis as DegradeProbe).icpFirstSoftware!.format);
+      const drawings = async () => {
+        const data = await read();
+        return softwareFormat === 'I420' ? data.drawn : data.frames.frameDrawn;
+      };
+      const seen = await drawings();
+      await expect.poll(drawings, { timeout: 12000 }).toBeGreaterThanOrEqual(seen + 5);
+      expect(decoder()).toBe(first);
+      await first.evaluate(() => (globalThis as DegradeProbe).icpTestDegrade());
+    }
+  }
+  await expect.poll(() => Boolean(decoder() && decoder() !== first), { timeout: 10000 }).toBe(true);
+  // 两次降级都产生 112。等新线程出现，再取基数，避免拿上一个档位绘制的图片当作 WASM 已出图。
+  const switched = await read();
+  await expect.poll(async () => (await read()).drawn, { timeout: 20000 }).toBeGreaterThanOrEqual(switched.drawn + 10);
+  const firstSoftMs = performance.now() - startMs;
+  const next = decoder()!;
+  expect(next).toBeTruthy();
+  expect(next).not.toBe(first);
+  expect(page.workers()).toContain(rtp);
+  expect(page.workers()).toHaveLength(2);
+  const status = await next.evaluate(() => (globalThis as DegradeProbe).icpReadLinear());
+  expect(Number(status.cid)).toBe(1000);
+  expect(status.tier).toBe(2);
+  expect(status.bytes).toBeGreaterThanOrEqual((build === '64' ? 64 : 512) * 1024 ** 2);
+  const active = await read();
+  await stop(page);
+  const end = await read();
+  const outcomes = await page.evaluate(() => (window as unknown as StopProbe).stopResults);
+  writeFileSync(
+    'dist/reports/wasm-fallback-' + browserName + '-' + build + '.json',
+    JSON.stringify(
+      {
+        build,
+        version: browser.version(),
+        software,
+        softwareFormat,
+        firstSoftMs,
+        status,
+        before,
+        switched,
+        active,
+        end,
+        outcomes,
+      },
+      null,
+      2,
+    ) + '\n',
+  );
+  expect(end.frames.wasmRequests).toBe(1);
+  expect(end.frames.invalidI420).toBe(0);
+  expect(end.frames.yuvReceived).toBeGreaterThanOrEqual(10);
+  expect(end.frames.yuvAck).toBe(end.frames.yuvReceived);
+  expect(end.frames.frameReceived).toBe(end.frames.frameClosed);
+  expect(end.frames.objectUrls).toBe(end.frames.revokedUrls);
+  expect(end.created).toBe(end.closed);
+  expect(end.created).toBeGreaterThanOrEqual(end.drawn);
+  expect(end.stats.workersCreated).toBe(3);
+  expect(end.stats.workersClosed).toBe(3);
+  // 锁定的 128 分支直接终止被取代的解码器。末次主动停止只涉及保留的 RTP 和新解码器。
+  expect(outcomes).toEqual(['acknowledged', 'acknowledged']);
+  expect(end.stats.invalidStops).toBe(0);
+  expect(end.stats.intervals).toBe(0);
+});
+
 /** 原页面按秒显示数据，读取时保留样本本身的时间值，以便辨别跳秒和慢设备。 */
 async function metrics(page: Page) {
   return page.evaluate(() => {
@@ -242,8 +364,8 @@ async function stop(page: Page) {
 }
 
 /** 组合预热先从模拟器的第一个 cid 退出，等待 SDK 自行撤走 Worker 后再收回模拟器的循环与统计。 */
-async function finishWarmup(page: Page) {
-  if (builtBridge) {
+async function finishWarmup(page: Page, closeBeforeStop = builtBridge) {
+  if (closeBeforeStop) {
     await page.evaluate(() => {
       const sdk = window as unknown as {
         cloudICP: { dispatch: { noplugin: { closeMspPlayerAndDom: (cid: number) => void } } };
@@ -254,6 +376,19 @@ async function finishWarmup(page: Page) {
   }
   await stop(page);
 }
+
+/** 先热身再只触发已建链但未出图的取消。独立模块对照和本业务对照共用停止方式及次数。 */
+test('@media-retire 监控、电话和会议反复在初始化前挂断，确认每代退出', async ({ page, baseURL, browserName }) => {
+  const { mode, count } = retirementOptions();
+  test.setTimeout(90000 + count * 3000);
+  await prepareRetirement(page, baseURL!, mode);
+  await page.addInitScript(trackMediaResources);
+  await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
+  await open(page);
+  await start(page);
+  await finishWarmup(page, true);
+  await retireCalls(page, browserName, mode, count);
+});
 
 // 仅测试已包含纯音频保护的组合。真实 RTP 壳和原编码器均在本地，不调用登录或服务端发起呼叫。
 if (builtBridge && process.env.ICP_TEST_CAPTURE === '1') {
@@ -915,6 +1050,7 @@ test('@media-cycles 原打包链重复启停同一页面', async ({ page }) => {
  */
 test('@media-stability 原打包链连续播放、内存采样与停流回落', async ({ page, browser, browserName, baseURL }) => {
   const mode = process.env.ICP_STABLE_MODE || 'webcodecs';
+  const wasm = process.env.ICP_TEST_WASM ? workerBuild(process.env.ICP_TEST_WASM) : undefined;
   const streams = Number(process.env.ICP_STABLE_STREAMS || 1);
   const duration = Number(process.env.ICP_STABLE_SECONDS || 180);
   const cool = Number(process.env.ICP_COOL_SECONDS || 30);
@@ -943,9 +1079,11 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
   }
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > 12) throw new Error('连续开停轮数须为 1～12');
   if (!['original', 'guard', 'confirmed'].includes(stopMode)) throw new Error('不支持的停止策略');
+  if (wasm && (stopMode !== 'confirmed' || delivery !== 'original' || drawMode !== 'off'))
+    throw new Error('复编稳态只比较原交付方式和同一路径的确认停流，禁止叠加其它传输或绘制实验');
   // 两个对照组均去掉模拟器额外的 terminate，保留相同的待绘帧保护与异步检查，仅停止策略不同。
   if (stopMode !== 'original')
-    await prepareStopProbe(page, baseURL!, stopMode === 'confirmed', true, clock, drawMode === 'worker');
+    await prepareStopProbe(page, baseURL!, stopMode === 'confirmed', true, clock, drawMode === 'worker', !!wasm);
   test.setTimeout(rounds * (120000 + (duration + cool) * 1600));
   const suffix = rounds === 1 && stopMode === 'original' ? '' : '-' + stopMode + '-r' + rounds + '-cool' + cool;
   const id =
@@ -959,12 +1097,13 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
     suffix +
     (clock === 'off' ? '' : '-clock-' + clock) +
     (drawMode === 'off' ? '' : '-draw-' + drawMode) +
+    (wasm ? '-worker-' + wasm : '') +
     (browserName === 'chromium' ? '' : '-' + browserName);
   await page.addInitScript(trackMediaResources);
   await page.addInitScript(installFrameProbe, {
     ackAfterClose: false,
     delayMs: 0,
-    checkI420: delivery !== 'original',
+    checkI420: delivery !== 'original' || (!!wasm && mode === 'wasm'),
     perStream: true,
     // 壳线程是模拟器专用的 Blob。两组都随线程归还，不能将模拟器未释放的 URL 计成 SDK 泄漏。
     revokeOnStop: stopMode !== 'original',
@@ -974,7 +1113,42 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
   const cdp = browserName === 'chromium' ? await page.context().newCDPSession(page) : null;
   const processSession = browserName === 'chromium' ? await browser.newBrowserCDPSession() : null;
   const rows: Awaited<ReturnType<typeof snapshot>>[] = [];
-  const config = { ...environment(page), mode, streams, duration, cool, delivery, rounds, stopMode, clock, drawMode };
+  // files 为只读基线，实际替换的两个响应另列整份摘要。只在显式实验时采样线性内存。
+  const workerFiles = wasm ? Object.fromEntries(workerSignatures(wasm)) : undefined;
+  const config = {
+    ...environment(page),
+    mode,
+    streams,
+    duration,
+    cool,
+    delivery,
+    rounds,
+    stopMode,
+    clock,
+    drawMode,
+    wasm,
+    workerFiles,
+  };
+  type Linear = { cid: number; bytes: number; tier: number };
+  /** 不保留 Worker 或 HEAP8。编号和字节数来自同一同步读取，不跨线程拼凑同一路的增长数据。 */
+  async function linearMemory() {
+    const decoders = page.workers().filter((worker) => worker.url().includes('video.play.worker.js'));
+    const samples = await Promise.all(
+      decoders.map((worker) =>
+        worker.evaluate(() => (globalThis as typeof globalThis & { icpReadLinear: () => Linear }).icpReadLinear()),
+      ),
+    );
+    samples.sort((a, b) => a.cid - b.cid);
+    expect(samples).toHaveLength(streams);
+    expect(new Set(samples.map((item) => item.cid)).size).toBe(streams);
+    for (const sample of samples) {
+      expect(sample.bytes).toBeGreaterThanOrEqual((wasm === '64' ? 64 : 512) * 1024 ** 2);
+      expect(sample.bytes % 65536).toBe(0);
+      if (mode === 'wasm') expect(sample.tier).toBe(2);
+      else expect(sample.tier).toBeLessThan(2);
+    }
+    return samples;
+  }
   const continuity: Awaited<ReturnType<typeof readContinuity>>[] = [];
   let round = 0;
   let decoder: Worker | undefined;
@@ -985,6 +1159,7 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
     // 只在播放阶段读取现存线程。停止后线程已被 terminate，不保留对线程和像素的额外引用。
     const transfer = decoder ? await readTransfer(decoder) : undefined;
     const playback = phase === 'playing' ? await playbackSample(page) : undefined;
+    const linear = phase === 'playing' && wasm ? await linearMemory() : undefined;
     const decoded = await page
       .locator('.m-total')
       .evaluateAll((nodes) => nodes.map((node) => Number(node.textContent)));
@@ -995,6 +1170,7 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
       phase,
       round,
       resources,
+      linear,
       transfer,
       playback,
       clockMs,
@@ -1106,6 +1282,7 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
     }
     if (mode === 'wasm') {
       expect(stopped.frames.invalidI420).toBe(0);
+      if (wasm) expect(stopped.frames.yuvReceived).toBeGreaterThan(0);
       expect(stopped.frames.yuvAck).toBe(stopped.frames.yuvReceived);
     }
     const deadline = stopped.clockMs + cool * 1000;
