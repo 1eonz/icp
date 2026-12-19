@@ -12,6 +12,8 @@ export interface WireRecord {
 }
 export interface TestWindow extends Window {
   wireRecords: WireRecord[];
+  /** 仅独立宿主使用。把下一批合成请求暂存到指定数量，按请求下标生成失败码并倒序回送。 */
+  reverseResponses?: string[];
   deliverCall: (name: string, rsp: string) => void;
   deliverModule: (name: string, moduleType: string) => void;
 }
@@ -29,6 +31,7 @@ export function installPort(operations?: number[]) {
       const channel = new MessageChannel();
       this.port = channel.port1;
       const server = channel.port2;
+      const pending: { rsp: string; funcId: number }[] = [];
       /** 按原页面接收方向发送 JSON 字符串，保留持续事件的字符串 funcId。 */
       function reply(value: Record<string, unknown>, type = 'response') {
         server.postMessage(JSON.stringify({ type, tabPageId: tab, value }));
@@ -56,6 +59,19 @@ export function installPort(operations?: number[]) {
         // 在创建端口前已限定操作号，禁止将初始化、登录、媒体或其它未知调用的参数持久化。
         if (operations?.includes(op) && [201, 204, 302, 305, 413, 417, 502, 508, 601, 701, 702, 902].includes(op)) {
           log.push({ ...packet, args: input });
+          const responses = host.reverseResponses;
+          if (responses) {
+            pending.push({ rsp: responses[pending.length]!, funcId });
+            if (pending.length === responses.length) {
+              delete host.reverseResponses;
+              // 同一端口按发送顺序交付，最后一项作结束标记。中途重复的单次回执不能影响其他请求。
+              for (const item of pending.splice(0).reverse()) {
+                reply(item);
+                if (item.rsp !== '0') reply(item);
+              }
+            }
+            return;
+          }
           reply({ rsp: '0', funcId });
           return;
         }

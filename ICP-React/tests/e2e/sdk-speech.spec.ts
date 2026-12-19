@@ -3,8 +3,24 @@
  * 在页面内逐包比对透传内容、回调与本地排程，报告只写时长、计数和文件摘要。禁止使用外部录音或麦克风。
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { expect, test } from '@playwright/test';
-import { playerBaseline, playerPath } from '../../build/player-candidate';
+import { expect, test, type Page } from '@playwright/test';
+import { playerBaseline, playerPath, preparePlayerCandidate } from '../../build/player-candidate';
+import { sha256, targets } from '../../build/runtime';
+import { fixtureScript } from './media-fixture';
+import type { PcmAudioScheduler } from '../../src/sdk/audio/adaptive-output';
+
+/** 独立宿主和计数对照使用相同的本机空白页。诊断组另行装配播放器，不能覆盖独立候选的测试响应。 */
+async function openSpeechHost(page: Page, baseURL: string) {
+  const origin = new URL(baseURL).origin;
+  await page
+    .context()
+    .route('**/*', (route) => (new URL(route.request().url()).origin === origin ? route.continue() : route.abort()));
+  await page.context().routeWebSocket('**/*', (ws) => ws.close());
+  await page.route('**/sdk/multi/speech.html', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }),
+  );
+  await page.goto('sdk/multi/speech.html');
+}
 
 /** 只在测试宿主内解码 WAV 并规整为 8 kHz 单声道。浏览器的重采样和声道混合可能有少量差异。 */
 async function speechTrial({ url, audio, stalled }: { url: string; audio: string; stalled: boolean }) {
@@ -18,7 +34,10 @@ async function speechTrial({ url, audio, stalled }: { url: string; audio: string
   voice.start();
   const input = (await offline.startRendering()).getChannelData(0);
   const { MspPlayer, loadWasm } = await import(url);
-  const host = window as Window & { MSP_GLOBAL_WASM_INSTANCE?: unknown };
+  const host = window as Window & {
+    MSP_GLOBAL_WASM_INSTANCE?: unknown;
+    __pcmProbes?: WeakMap<object, PcmAudioScheduler>;
+  };
   const previous = Object.getOwnPropertyDescriptor(host, 'MSP_GLOBAL_WASM_INSTANCE');
   host.MSP_GLOBAL_WASM_INSTANCE = await loadWasm();
   // 构造、解码设备初始化与销毁都有可能失败。宿主借出的全局模块和属性存在性必须原样交回。
@@ -116,6 +135,8 @@ async function speechTrial({ url, audio, stalled }: { url: string; audio: string
       tailSamples++;
     }
     return {
+      // 仅 test:audio 的本机响应注册弱引用。退出前取数字快照，避免将销毁清空的样本误认为已排程。
+      stats: host.__pcmProbes?.get(player.pcmPlayer)?.stats,
       pauseMs: stalled ? 1200 : 0,
       sent,
       notifications,
@@ -148,17 +169,7 @@ for (const stalled of [false, true]) {
         const files = JSON.parse(process.env.ICP_TEST_FILES!) as Record<string, string>;
         const original = files[playerPath] === playerBaseline;
         const clip = 'assets/audio/' + language + '/486.wav';
-        const origin = new URL(baseURL!).origin;
-        await page
-          .context()
-          .route('**/*', (route) =>
-            new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
-          );
-        await page.context().routeWebSocket('**/*', (ws) => ws.close());
-        await page.route('**/sdk/multi/speech.html', (route) =>
-          route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }),
-        );
-        await page.goto('sdk/multi/speech.html');
+        await openSpeechHost(page, baseURL!);
         const result = await page.evaluate(speechTrial, {
           url: new URL(playerPath, baseURL!).href,
           audio: new URL(clip, baseURL!).href,
@@ -175,6 +186,7 @@ for (const stalled of [false, true]) {
         ].join('-');
         writeFileSync('dist/reports/' + label + '.json', JSON.stringify(report, null, 2) + '\n');
         expect(result.sent).toBeGreaterThan(110);
+        expect(result.stats).toBeUndefined();
         expect(result.notifications).toBe(result.sent);
         expect(result.mismatches).toBe(0);
         expect(result.scheduled).toBeGreaterThan(0);
@@ -191,4 +203,45 @@ for (const stalled of [false, true]) {
       },
     );
   }
+}
+
+// 诊断组只在 test:audio 改写已核对的锁定响应。原件和完整独立包继续原样加载，分开写报告。
+for (const language of ['cn', 'en']) {
+  test('@media-audio 提示音断档后的排程分项 ' + language, async ({ page, browser, browserName, baseURL }) => {
+    test.setTimeout(45000);
+    const clip = 'assets/audio/' + language + '/486.wav';
+    const adapt = await preparePlayerCandidate({
+      bounded: true,
+      inlineFix: true,
+      diagnostics: true,
+      capture: true,
+      adaptive: true,
+    });
+    let player = '';
+    await fixtureScript(page, baseURL!, 'js/msp-plugin.js', (source) => {
+      const script = adapt(source);
+      player = sha256(Buffer.from(script));
+      return script;
+    });
+    await page.addInitScript(() => Object.defineProperty(window, '__pcmProbes', { value: new WeakMap() }));
+    await openSpeechHost(page, baseURL!);
+    const result = await page.evaluate(speechTrial, {
+      url: new URL(playerPath, baseURL!).href,
+      audio: new URL(clip, baseURL!).href,
+      stalled: true,
+    });
+    const report = { version: browser.version(), player, input: targets.get(clip)!.sha256, ...result };
+    const filename = 'dist/reports/audio-speech-probe-' + browserName + '-' + language + '.json';
+    writeFileSync(filename, JSON.stringify(report, null, 2) + '\n');
+    expect(result.notifications).toBe(result.sent);
+    expect(result.mismatches).toBe(0);
+    expect(result.tailSamples).toBe(160);
+    // 断档抵扣已计入数字静音。若剩余样本、超限淘汰或节点创建失败，不能将它们算成正常追赶。
+    expect(result.stats).toMatchObject({ queuedFrames: 0, droppedFrames: 0, failedScheduleFrames: 0 });
+    const { skippedQuietFrames, gapQuietFrames, shortenedFrames } = result.stats!;
+    expect(result.sent * 160 - result.scheduled).toBe(skippedQuietFrames + shortenedFrames);
+    expect(skippedQuietFrames % 160).toBe(0);
+    expect(gapQuietFrames % 160).toBe(0);
+    expect(gapQuietFrames).toBeLessThanOrEqual(Math.min(skippedQuietFrames, 960));
+  });
 }

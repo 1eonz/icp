@@ -184,13 +184,53 @@ test('@media-sdk 第三方空白宿主按原相对路径握手并加载免插件
   expect(errors).toEqual([]);
 });
 
+/** 同一号码连续发起两次视频调用，和其它业务一起逆序结束。这里只检验路由，错误码为端口合成值。 */
+test('@media-sdk 十二种业务逆序回执与同号重复失败只触发各自的单次回调', async ({ page, baseURL }) => {
+  const errors = await openHost(page, baseURL!);
+  const batch = [...operations, operations.find(({ op }) => op === 302)!];
+  // 第一项最后返回成功，作为所有重复包均已交付的界标。第二次 302 失败，第一次 302 成功。
+  const responses = batch.map((_, i) => (i % 2 || i === batch.length - 1 ? '3009' : '0'));
+  const immediate = await page.evaluate(
+    ({ items, responses }) => {
+      const host = window as unknown as Host & { results: { index: number; rsp: string }[] };
+      host.results = [];
+      host.reverseResponses = responses;
+      items.forEach(({ domain, method, input }, index) => {
+        host.localDispatch[domain]![method]!({
+          ...input,
+          callback: ({ rsp }: { rsp: string }) => host.results.push({ index, rsp }),
+        });
+      });
+      return host.results.length;
+    },
+    { items: batch, responses },
+  );
+  expect(immediate).toBe(0);
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { results: object[] }).results))
+    .toEqual(responses.map((rsp, index) => ({ index, rsp })).reverse());
+  const ids = await page.evaluate(() =>
+    (window as unknown as Host).wireRecords.filter((r) => r.op > 2).map((r) => r.funcId),
+  );
+  expect(new Set(ids).size).toBe(batch.length);
+  expect(errors).toEqual([]);
+});
+
 // 仅候选有取消待绘和迟到帧归还逻辑。这里只测页端的连接隔离，不启动真实的 32 只媒体线程。
 const pagePath = 'sdk/multi/js/huaweiSDK/ICPSDK_ALL.js';
 const hashes = JSON.parse(process.env.ICP_TEST_FILES ?? '{}') as Record<string, string>;
-if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256)
+if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256) {
   test('@media-sdk 十六路软件帧同时待绘时断链，迟到确认只回旧连接', async ({ page, baseURL }) => {
     const errors = await openHost(page, baseURL!);
-    const result = await page.evaluate(exercisePendingWall);
+    const result = await page.evaluate(exercisePendingWall, 'software' as const);
     expect(result).toEqual({ pendingBytes: 49766400, released: 16, redrawn: 16, retired: 64 });
     expect(errors).toEqual([]);
   });
+
+  test('@media-sdk 十六路 115 撤销后同号重开，首位消费者同步断链不影响第二位', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const result = await page.evaluate(exercisePendingWall, 'video' as const);
+    expect(result).toEqual({ released: 16, redrawn: 16, retired: 64, stopped: 32, stale: 0 });
+    expect(errors).toEqual([]);
+  });
+}

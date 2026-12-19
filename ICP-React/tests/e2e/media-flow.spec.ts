@@ -16,7 +16,7 @@ import { prepareRetirement, retirementOptions, retireCalls } from './retire-call
 import { type DegradeProbe, type FallbackPage, installFallbackFrames } from './fallback-frames';
 import { workerBuild, workerInitialMiB, workerSignatures } from '../../build/wasm-pair';
 import { installOpeningRelease } from '../../src/runtime/media/opening-release';
-import { fixtureScript, withFrameOwner, withOpeningChecks } from './media-fixture';
+import { fixtureScript, withFrameOwner, withOpeningChecks, withSdkStop } from './media-fixture';
 import { runLadder } from './stream-ladder';
 import { installPixelProbe, withPixelProbe, type PixelWindow } from './scale-pixels';
 import { prepareStopProbe, type StopProbe } from './worker-stop-fixture';
@@ -38,15 +38,19 @@ if (!Number.isInteger(seconds) || seconds < 4 || seconds > 300) throw new Error(
 
 /** 只读站点运行输入，采用同一版本下的完整摘要区分实际媒体链。 */
 function environment(page: Page) {
+  const overrides = JSON.parse(process.env.ICP_TEST_FILES || '{}') as Record<string, string>;
   return {
     at: new Date().toISOString(),
     browser: page.context().browser()?.version(),
     platform: [platform(), release(), arch()],
     cpu: cpus()[0]?.model,
     source: 'H.264 1920×1080 25 fps 4 Mbps 无音频',
-    profile: 'sdk/pkg',
+    // 报告同时保留锁定输入和候选覆盖摘要，避免候选结果被误读成原件结果。
+    profile: builtBridge ? 'sdk/pkg-candidate' : 'sdk/pkg',
+    variant: builtBridge ? bridgeLabel : 'original',
     hardwareAcceleration: '未知',
     files: JSON.parse(readFileSync('build/runtime-lock.json', 'utf8')).sdk,
+    overrides,
   };
 }
 
@@ -1073,15 +1077,41 @@ test('@media-flow 单消费者慢绘制，确认与有界队列的独立对照',
   }
 });
 
-test('@media-cycles 原打包链重复启停同一页面', async ({ page }) => {
+const chainName = builtBridge ? '候选组合链' : '原打包链';
+
+/** 每路有壳与解码两个线程。只认原生端口回传的确认，超时强制退出即使线程归零也必须报告失败。 */
+function checkSdkStop(resources: MediaWindow['callStats'], frames: ProbeWindow['icpMediaProbe'], links: number) {
+  const threads = links * 2;
+  expect(resources).toMatchObject({
+    workersCreated: threads,
+    workersClosed: threads,
+    stopsSent: threads,
+    stopPorts: threads,
+    stopAcknowledged: threads,
+    invalidStops: 0,
+    requestedDevices: 0,
+    intervals: 0,
+    audioClosed: resources.audioCreated,
+  });
+  expect(frames.frameReceived).toBe(frames.frameClosed);
+  expect(frames.objectUrls).toBe(frames.revokedUrls);
+}
+
+test('@media-cycles ' + chainName + '重复启停同一页面', async ({ page, browserName, baseURL }) => {
   test.setTimeout(90000 + count * 20000);
+  if (builtBridge) {
+    if (control !== 'baseline') throw new Error('候选开停固定由 SDK 释放线程和测试页回收临时 URL，不叠加原件对照');
+    await page.addInitScript(trackMediaResources);
+    await fixtureScript(page, baseURL!, 'js/mock-monitor.js', withSdkStop);
+  }
   await page.addInitScript(installFrameProbe, {
     ackAfterClose: false,
     delayMs: 0,
-    revokeOnStop: control === 'revoke-url',
+    revokeOnStop: builtBridge || control === 'revoke-url',
   });
   await open(page);
-  const cdp = await page.context().newCDPSession(page);
+  // Firefox 仍检查所有可观察资源，不使用不存在的 CDP 堆与脱离节点数据。
+  const cdp = browserName === 'chromium' ? await page.context().newCDPSession(page) : null;
   const rows = [];
   try {
     for (let round = 1; round <= count; round++) {
@@ -1090,6 +1120,7 @@ test('@media-cycles 原打包链重复启停同一页面', async ({ page }) => {
       expect(running.frames.frameDrawn).toBeGreaterThan(rows.at(-1)?.end.frames.frameDrawn ?? 0);
       const activeWorkers = page.workers().length;
       const end = await stop(page);
+      const resources = builtBridge ? await page.evaluate(() => (window as unknown as MediaWindow).callStats) : null;
       // 仅对本地临时测试页面清除日志，保留相同播放链。对照 DOM 计数从而排除日志文本的影响。
       if (control === 'clear-log') await page.evaluate(() => document.getElementById('log')?.replaceChildren());
       // 模拟页每条日志含一个 div 和文本节点，最多保留 600 行。区分日志增长与脱离文档的播放器。
@@ -1107,43 +1138,48 @@ test('@media-cycles 原打包链重复启停同一页面', async ({ page }) => {
         };
       });
       // 每次关停后使用相同 GC 条件观察 JS 可达对象。它不是 GPU、WASM、进程 RSS 或真实用户的自然回落曲线。
-      await cdp.send('HeapProfiler.collectGarbage');
-      const { usedSize, backingStorageSize } = await cdp.send('Runtime.getHeapUsage');
-      const { documents, nodes, jsEventListeners } = await cdp.send('Memory.getDOMCounters');
+      await cdp?.send('HeapProfiler.collectGarbage');
+      const heap = await cdp?.send('Runtime.getHeapUsage');
+      const dom = await cdp?.send('Memory.getDOMCounters');
       rows.push({
         round,
         activeWorkers,
         stoppedWorkers: page.workers().length,
         end,
-        jsHeapBytes: usedSize,
-        backingBytes: backingStorageSize,
-        documents,
-        nodes,
+        resources,
+        jsHeapBytes: heap?.usedSize ?? null,
+        backingBytes: heap?.backingStorageSize ?? null,
+        documents: dom?.documents ?? null,
+        nodes: dom?.nodes ?? null,
         logNodes,
         visibleNodes,
         canvases,
-        nonLogNodes: nodes - logNodes,
-        jsEventListeners,
+        nonLogNodes: dom ? dom.nodes - logNodes : null,
+        jsEventListeners: dom?.jsEventListeners ?? null,
       });
-      console.log('轮次', round, '停流后 Worker', page.workers().length, 'JS 堆', usedSize, '字节');
+      if (resources) checkSdkStop(resources, end.frames, round);
+      console.log('轮次', round, '停流后 Worker', page.workers().length, 'JS 堆', heap?.usedSize ?? '未知');
     }
   } finally {
     // 只在最后请求一次脱离文档的节点摘要，避免持续打开 DOM 调试域本身改变保留关系。
     // 仅按标签名计数，不写出原元素属性或业务内容。
     let detached: Record<string, number> | undefined;
     try {
-      await cdp.send('DOM.enable');
-      const result = await cdp.send('DOM.getDetachedDomNodes');
-      detached = {};
-      for (const info of result.detachedNodes) {
-        const tag = info.treeNode.nodeName;
-        detached[tag] = (detached[tag] ?? 0) + 1;
+      if (cdp) {
+        await cdp.send('DOM.enable');
+        const result = await cdp.send('DOM.getDetachedDomNodes');
+        detached = {};
+        for (const info of result.detachedNodes) {
+          const tag = info.treeNode.nodeName;
+          detached[tag] = (detached[tag] ?? 0) + 1;
+        }
       }
     } catch {
       console.log('当前浏览器不提供脱离文档的节点摘要。');
     }
-    await cdp.detach();
-    const reportName = control === 'baseline' ? 'cycles' : 'cycles-' + control;
+    await cdp?.detach();
+    const reportPrefix = builtBridge ? 'cycles-' + bridgeLabel : 'cycles';
+    const reportName = reportPrefix + (control === 'baseline' ? '' : '-' + control) + (cdp ? '' : '-' + browserName);
     writeFileSync(
       'dist/reports/' + reportName + '.json',
       JSON.stringify({ ...environment(page), control, count, rows, detached }, null, 2) + '\n',
@@ -1156,7 +1192,8 @@ test('@media-cycles 原打包链重复启停同一页面', async ({ page }) => {
  * 连续播放和停流后自然回落。默认运行 180 秒、停止后跟踪 30 秒。这里不主动 GC，
  * 由浏览器自行决定回收时机。播放中的工作集、JS 堆和帧持有数量是三个独立指标。
  */
-test('@media-stability 原打包链连续播放、内存采样与停流回落', async ({ page, browser, browserName, baseURL }) => {
+const stabilityTitle = '@media-stability ' + chainName + '连续播放、内存采样与停流回落';
+test(stabilityTitle, async ({ page, browser, browserName, baseURL }) => {
   const mode = process.env.ICP_STABLE_MODE || 'webcodecs';
   const wasm = process.env.ICP_TEST_WASM ? workerBuild(process.env.ICP_TEST_WASM) : undefined;
   const streams = Number(process.env.ICP_STABLE_STREAMS || 1);
@@ -1172,7 +1209,7 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
   if (!Number.isInteger(cool) || cool < 5 || cool > 600) throw new Error('停流观察时长应为 5 至 600 秒');
   // 同一个文档连续开停，每轮独立保留播放与冷却阶段。比较时两组均保护待绘帧，避免用漏帧换取低读数。
   const rounds = Number(process.env.ICP_STABLE_ROUNDS ?? 1);
-  const stopMode = process.env.ICP_STABLE_STOP || 'original';
+  const stopMode = process.env.ICP_STABLE_STOP || (builtBridge ? 'sdk' : 'original');
   // 连续性观测只用于有帧释放保护的 WebCodecs 对照，避免用吞掉帧或提前终止模拟器的结果比较间隔。
   const clock = process.env.ICP_STABLE_CLOCK || 'off';
   if (clock !== 'off' && clock !== 'original' && clock !== 'aligned') throw new Error('未知的合成源时钟');
@@ -1180,17 +1217,23 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
     throw new Error('连续性观测需要 WebCodecs 及 guard 或 confirmed 停止保护');
   // 每个条件必须用相同的合成源时基和相同观察点，避免将送入时钟误差误判成缩放开销。
   const drawMode = parseDrawMode(process.env.ICP_STABLE_DRAW);
+  if (builtBridge) {
+    // 单项探针会改写 SDK 或 Worker，因而不能再声称测的是清单内的六文件。只撤去模拟器的二次终止。
+    if (stopMode !== 'sdk' || delivery !== 'original' || clock !== 'off' || drawMode !== 'off')
+      throw new Error('候选稳态仅允许 SDK 自身停止，不叠加传输、校时或绘制探针');
+    await fixtureScript(page, baseURL!, 'js/mock-monitor.js', withSdkStop);
+  }
   if (drawMode !== 'off') {
     if (clock !== 'aligned') throw new Error('绘制计时仅允许校时组');
     await page.addInitScript(installDrawCost);
     await fixtureScript(page, baseURL!, 'js/msp-plugin.js', (source) => withDrawCost(source, drawMode));
   }
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > 12) throw new Error('连续开停轮数须为 1～12');
-  if (!['original', 'guard', 'confirmed'].includes(stopMode)) throw new Error('不支持的停止策略');
-  if (wasm && (stopMode !== 'confirmed' || delivery !== 'original' || drawMode !== 'off'))
+  if (!builtBridge && !['original', 'guard', 'confirmed'].includes(stopMode)) throw new Error('不支持的停止策略');
+  if (!builtBridge && wasm && (stopMode !== 'confirmed' || delivery !== 'original' || drawMode !== 'off'))
     throw new Error('复编稳态只比较原交付方式和同一路径的确认停流，禁止叠加其它传输或绘制实验');
   // 两个对照组均去掉模拟器额外的 terminate，保留相同的待绘帧保护与异步检查，仅停止策略不同。
-  if (stopMode !== 'original')
+  if (!builtBridge && stopMode !== 'original')
     await prepareStopProbe(page, baseURL!, stopMode === 'confirmed', true, clock, drawMode === 'worker', !!wasm);
   test.setTimeout(rounds * (120000 + (duration + cool) * 1600));
   const suffix = rounds === 1 && stopMode === 'original' ? '' : '-' + stopMode + '-r' + rounds + '-cool' + cool;
@@ -1205,7 +1248,8 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
     suffix +
     (clock === 'off' ? '' : '-clock-' + clock) +
     (drawMode === 'off' ? '' : '-draw-' + drawMode) +
-    (wasm ? '-worker-' + wasm : '') +
+    (wasm && !builtBridge ? '-worker-' + wasm : '') +
+    (builtBridge ? '-' + bridgeLabel : '') +
     (browserName === 'chromium' ? '' : '-' + browserName);
   await page.addInitScript(trackMediaResources);
   await page.addInitScript(installFrameProbe, {
@@ -1267,7 +1311,7 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
     // 只在播放阶段读取现存线程。停止后线程已被 terminate，不保留对线程和像素的额外引用。
     const transfer = decoder ? await readTransfer(decoder) : undefined;
     const playback = phase === 'playing' ? await playbackSample(page) : undefined;
-    const linear = phase === 'playing' && wasm ? await linearMemory() : undefined;
+    const linear = phase === 'playing' && wasm && !builtBridge ? await linearMemory() : undefined;
     const decoded = await page
       .locator('.m-total')
       .evaluateAll((nodes) => nodes.map((node) => Number(node.textContent)));
@@ -1377,7 +1421,8 @@ test('@media-stability 原打包链连续播放、内存采样与停流回落', 
     if (read) continuity.push(await readContinuity(read));
     await stop(page);
     const stopped = await record('stopped');
-    if (stopMode !== 'original') {
+    if (builtBridge) checkSdkStop(stopped.resources, stopped.frames, round * streams);
+    else if (stopMode !== 'original') {
       const count = round * streams * 2;
       expect(stopped.resources).toMatchObject({
         workersCreated: count,

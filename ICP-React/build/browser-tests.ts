@@ -27,7 +27,13 @@ const flow = options.includes('--flow');
 // 内存分段测试可复用单播放器候选，避免把工作台、采集和多线程装配混入模块预热成本。
 const memoryPlayer = kind === 'memory' && options.includes('--player');
 // 组合站点只认整份候选清单。单项离线测试和稳态采样则仅替换对应的胶水与二进制。
-const bridge = kind === 'bridge' || kind === 'bridge-ui' || kind === 'bridge-ladder';
+// bridge-cycles / bridge-stability 只把原本的长稳与开停套件换成候选组合，默认 cycles/stability 仍测原件。
+const bridge =
+  kind === 'bridge' ||
+  kind === 'bridge-ui' ||
+  kind === 'bridge-ladder' ||
+  kind === 'bridge-cycles' ||
+  kind === 'bridge-stability';
 const wasm = workerOption(options, bridge || kind === 'wasm' || kind === 'stability');
 if (kind === 'wasm' && !wasm) throw new Error('请给出 --wasm=original、--wasm=512、--wasm=64 或 --wasm=rtp');
 const args = options.filter(
@@ -44,9 +50,7 @@ const args = options.filter(
 );
 const development = kind === 'dev';
 if ((transfer || capture || surface || speech || flow) && !bridge)
-  throw new Error(
-    '--transfer、--capture、--surface、--speech、--flow 仅用于 test:bridge、test:bridge-ui 或 test:bridge-ladder',
-  );
+  throw new Error('--transfer、--capture、--surface、--speech、--flow 仅用于 test:bridge 系列套件');
 const candidate = kind === 'candidate' || bridge || memoryPlayer;
 const base = development ? '/' : process.env.ICP_BASE || '/icp-demo/';
 const host = '127.0.0.1';
@@ -104,6 +108,8 @@ try {
     flow: '@media-flow',
     cycles: '@media-cycles',
     stability: '@media-stability',
+    'bridge-cycles': '@media-cycles',
+    'bridge-stability': '@media-stability',
     memory: '@media-memory',
     wasm: '@media-wasm',
     compare: '@media-compare',
