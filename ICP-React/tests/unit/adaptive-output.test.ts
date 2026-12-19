@@ -13,9 +13,18 @@ function tone(peak = 8192) {
 
 /** 用不前进的音频时钟模拟突发交付，借用节点不由调度器释放。 */
 function create() {
-  const context = { currentTime: 0, state: 'running' };
+  const context = {
+    currentTime: 0,
+    state: 'running',
+    // 即使尾块不是 20 ms 的整数倍，也严格按实际帧数创建，测试不借用系统声卡。
+    createBuffer: (_channels: number, frames: number, rate: number) => ({
+      duration: frames / rate,
+      getChannelData: () => new Float32Array(frames),
+    }),
+    createBufferSource: () => ({ start() {}, stop() {}, disconnect() {}, connect() {} }),
+  };
   const player = new PcmAudioScheduler({
-    context: context as AudioContext,
+    context: context as unknown as AudioContext,
     channels: 1,
     sampleRateHz: 8000,
     maxBufferMs: 350,
@@ -40,6 +49,26 @@ test('持续周期只在额度内缩短，原始样本逐点不变，拼接不�
   }
   expect(removed).toBe(2000);
   expect(pcm).toEqual(tone());
+});
+
+test('末包只在设备时钟空闲三拍后排程，下一句恢复整块，停止后不能补播', () => {
+  const { player, context } = create();
+  player.push(tone(48));
+  context.currentTime = 0.059;
+  expect(player.scheduleNext().status).toBe('buffering');
+  context.currentTime = 0.061;
+  expect(player.scheduleNext()).toMatchObject({ status: 'scheduled', frames: 160 });
+  expect(player.stats.queuedFrames).toBe(0);
+  player.push(tone());
+  expect(player.scheduleNext().status).toBe('buffering');
+  player.push(tone());
+  expect(player.scheduleNext()).toMatchObject({ status: 'scheduled', frames: 320 });
+  player.push(tone().slice(0, 37));
+  context.currentTime += 0.061;
+  expect(player.scheduleNext()).toMatchObject({ status: 'scheduled', frames: 37 });
+  player.destroy();
+  expect(() => player.scheduleNext()).toThrow('销毁');
+  expect(player.stats.activeSources).toBe(0);
 });
 
 test('不裁低幅声、非周期噪声、直流、非标准块，重新启动先积累额度', () => {

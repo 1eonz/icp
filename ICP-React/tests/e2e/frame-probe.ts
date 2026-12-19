@@ -55,6 +55,8 @@ export function installFrameProbe(options: {
   /** 组合分档只在画进模拟器的最终 DOM 画布后计数，中间离屏缩放不算一次出图。 */
   wallTarget?: boolean;
   stopAtFrame?: number;
+  /** 仅单路 WASM 回归使用。把真实的首张 112 交给页端，随后在同一个任务里请求 SDK 挂断。 */
+  stopAtYuv?: boolean;
   /** 将同一只解码线程最先两张真实 115 放进同一任务，检查已有待绘任务如何处理第二张。 */
   pairFirst?: boolean;
   timingLimit?: number;
@@ -214,6 +216,17 @@ export function installFrameProbe(options: {
         if (packet?.icpLadder === 'firstNal') counters.firstNal.push(packet.nalType);
         if (packet?.type === 112) {
           counters.yuvReceived++;
+          if (options.stopAtYuv && counters.yuvReceived === 1 && this.onmessage) {
+            event.stopImmediatePropagation();
+            this.onmessage.call(this, event);
+            // 走本地关闭入口，不借助模拟器对两只线程的二次 terminate。返回时记录旧线程的 130 次数。
+            const host = window as unknown as {
+              cloudICP: { dispatch: { noplugin: { closeMspPlayerAndDom: (cid: number) => void } } };
+            };
+            host.cloudICP.dispatch.noplugin.closeMspPlayerAndDom(1000);
+            Object.assign(window, { yuvAtStop: { bytes: packet.size, acknowledged: counters.yuvAck } });
+            return;
+          }
           // 仅在固定 1080p WASM 实验检查接收端可见长度，排除把发送端已失效的缓冲区误当成完整画面。
           if (
             options.checkI420 &&

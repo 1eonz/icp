@@ -14,6 +14,7 @@ export class PcmAudioScheduler extends SpeechScheduler {
   private catchingUp = false;
   private shortenedFrames = 0;
   private disposed = false;
+  private lastInputSeconds = 0;
 
   /** 不创建音频设备，使用与父类相同的 AudioContext 读取排程时间。 */
   constructor(options: PcmAudioSchedulerOptions) {
@@ -23,6 +24,7 @@ export class PcmAudioScheduler extends SpeechScheduler {
 
   /** 350 ms 启动，回落到 180 ms 结束。使用两个水位防止刚过临界点时反复启动。 */
   override push(samples: PcmSamples, timestampUs?: number) {
+    if (!this.disposed && samples.length) this.lastInputSeconds = this.device.currentTime;
     if (
       !this.disposed &&
       this.device.state === 'running' &&
@@ -42,6 +44,26 @@ export class PcmAudioScheduler extends SpeechScheduler {
     this.catchingUp = false;
     this.overlap.reset();
     super.push(samples, timestampUs);
+  }
+
+  /**
+   * 正常沿用 40 ms 排程。连续三个 20 ms 收包周期没有 PCM，剩余不足一块时按实际长度播放一次。
+   * 之前只等整块会把最后一个弱音或短音节留到下次讲话才播。用音频设备时间，暂停期间不累计等待。
+   * 不补零、不增加定时器，仍受原预排程水位限制。挂断时直接销毁，不能为播完尾音延迟上级释放。
+   */
+  override scheduleNext() {
+    if (this.disposed || this.device.state !== 'running' || this.device.currentTime - this.lastInputSeconds < 0.06)
+      return super.scheduleNext();
+    const remaining = super.stats.queuedFrames;
+    const normal = this.chunkFrames;
+    if (!remaining || remaining >= normal) return super.scheduleNext();
+    // 基类同步取样和提交，不跨异步回调保存临时块长。即使设备拒绝新节点也要恢复下一次的正常节拍。
+    this.chunkFrames = remaining;
+    try {
+      return super.scheduleNext();
+    } finally {
+      this.chunkFrames = normal;
+    }
   }
 
   /** 周期重叠、静音省略、超限丢弃三项分别统计。仅诊断实例读取，无新增业务回调。 */

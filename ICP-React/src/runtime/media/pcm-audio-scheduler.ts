@@ -57,7 +57,8 @@ export class PcmAudioScheduler {
   private readonly context: AudioContext;
   private readonly sampleRateHz: number;
   private readonly channels: number;
-  private readonly chunkFrames: number;
+  // 子类只在收包中断后的一次同步排程内缩短块长，常规边界、容量与排程预算不变。
+  protected chunkFrames: number;
   private readonly startDelaySeconds: number;
   private readonly maxScheduleAheadSeconds: number;
   private readonly maxTotalSeconds: number;

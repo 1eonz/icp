@@ -75,6 +75,33 @@ const bridgeLabel = process.env.ICP_TEST_VARIANT || 'bridge';
 const callSuite = builtBridge ? '@media-bridge' : '@media-calls';
 
 if (process.env.ICP_TEST_FLOW === '1') {
+  /** 112 是一份独占 I420 字节。关闭时不能继续等页面定时器，尤其在后台或 onclose 已将连接置空时。 */
+  test('@media-bridge 首张软件帧待绘时挂断立即确认，原位再开能继续输出', async ({ page }) => {
+    test.setTimeout(100000);
+    await page.addInitScript(installFrameProbe, {
+      ackAfterClose: false,
+      delayMs: 0,
+      stopAtYuv: true,
+      checkI420: true,
+      revokeOnStop: true,
+    });
+    await open(page, 'wasm');
+    await page.locator('#btnStart').click();
+    await page.waitForFunction(() => 'yuvAtStop' in window, undefined, { timeout: 65000 });
+    await expect.poll(() => page.workers().length).toBe(0);
+    const first = await page.evaluate(() => (window as unknown as { yuvAtStop: object }).yuvAtStop);
+    const idle = await playbackSample(page);
+    expect(idle.render.n).toBe(0);
+    expect(idle.frames.yuvAck).toBe(idle.frames.yuvReceived);
+    expect(first).toEqual({ bytes: 3110400, acknowledged: 1 });
+    await stop(page);
+    await start(page, 'wasm');
+    const { frames } = await stop(page);
+    expect(frames.yuvReceived).toBeGreaterThan(idle.frames.yuvReceived);
+    expect(frames.invalidI420).toBe(0);
+    expect(frames.yuvAck).toBe(frames.yuvReceived);
+  });
+
   /** 不重写 Worker 或 SDK 响应。两张真实 115 同时到页，定时绘制前旧帧应已关闭，新帧可用。 */
   test('@media-bridge 同一路两帧同时待绘时保留较新帧', async ({ page }) => {
     test.setTimeout(90000);

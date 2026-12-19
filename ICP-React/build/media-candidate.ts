@@ -14,7 +14,7 @@ import { withVoiceSessions } from './voice-session.ts';
 import { verifiedWorker, workerOption, workerSignatures, type WorkerBuild } from './wasm-pair.ts';
 import { withVideoSurfaces } from './video-surface.ts';
 import { withSoftwareFrames } from './software-frame.ts';
-import { withCopyLimit, withLatestFrame, withLinkRetirement, withPlayerStop } from './frame-flow.ts';
+import { withCopyLimit, withLatestFrame, withLinkRetirement, withPlayerStop, withYuvDraw } from './frame-flow.ts';
 
 /** 只认可已读过的 .090 多窗口输入。即使运行锁后续升级，也需人工核对装配位置后再调整本清单。 */
 export const bridgeFiles = {
@@ -51,7 +51,7 @@ function buildBridge(transfer: boolean, capture: boolean, flow: boolean) {
   const script = assemble(page.path, page.input, (source) => {
     const guarded = withMediaBridge(source, capture);
     const voice = capture ? withDeviceSwitch(withVoiceSessions(guarded)) : guarded;
-    return flow ? withLinkRetirement(withLatestFrame(voice)) : voice;
+    return flow ? withLinkRetirement(withLatestFrame(withYuvDraw(voice))) : voice;
   });
   const rtp = assemble(transport.path, transport.input, (source) => withWorkerShutdown(source, false));
   const video = assemble(decoder.path, decoder.input, (source) => {
@@ -114,10 +114,10 @@ export async function compileMedia({
   ];
   const changes = ['pcm-output', 'wasm-inline-buffer'];
   if (surface) changes.push('video-surface');
-  if (speech) changes.push('speech-catchup');
+  if (speech) changes.push('speech-catchup', 'speech-tail');
   if (bridge) {
     files.push(...buildBridge(transfer, capture, flow));
-    if (flow) changes.push('software-copy-limit', 'latest-pending-frame', 'link-retirement');
+    if (flow) changes.push('software-copy-limit', 'latest-pending-frame', 'link-retirement', 'yuv-draw-release');
     changes.push('opening-release', 'frame-owner', 'worker-stop', 'software-frame');
     // 单独内容地址。启用转移后仍只改变原四个候选文件，随时可回退到不带转移的同一组合。
     if (transfer) changes.push('decoder-transfer');

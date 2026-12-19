@@ -5,6 +5,36 @@
 import { limitSoftwareCopies, refreshPendingFrame } from '../src/sdk/bridge/frame-flow.ts';
 import { replaceOnce } from './replace-once.ts';
 import { finishPlayerStop, retireMediaLink } from '../src/sdk/bridge/retire-link.ts';
+import { queueYuvDraw } from '../src/sdk/bridge/yuv-draw.ts';
+
+/**
+ * 112 和 115 共用 bitmap，但只有软件像素需要回 130。提取旧 112 里的定时器，保留原渲染和统计体。
+ * 参数使用此次绘制的连接，避免同步回调中挂断后，外层变量被原 onclose 置空而中断最终确认。
+ */
+export function withYuvDraw(source: string) {
+  const branch = source.indexOf('case ACTION_MSG_TYPE.DATA_TYPE.YUV_DATA:');
+  const begin = source.indexOf('setTimeout(() => {', branch);
+  const render = source.indexOf('if (_mediaSDKServerWs && _mediaSDKServerWs.bitmap) {', begin);
+  const cleanup = source.indexOf('} finally {', render);
+  const end = source.indexOf('}, 0);', cleanup);
+  const next = source.indexOf('case ACTION_MSG_TYPE.DATA_TYPE.DEMUX_DATA:', branch);
+  const points = [branch, begin, render, cleanup, end, next];
+  if (
+    points.some((value, i) => value < 0 || (i > 0 && value <= points[i - 1]!)) ||
+    !source.slice(cleanup, end).includes('ackYuvDataConsumed(event.target, resultVal.seq);')
+  )
+    throw new Error('无法核对 112 定时绘制与 130 消费确认');
+  const handler = 'function ackYuvDataConsumed(worker, seq) {';
+  const release = 'if (_mediaWs) closePendingFrame(_mediaWs);';
+  let script = replaceOnce(source, handler, queueYuvDraw.toString() + '\n' + handler);
+  script = replaceOnce(script, release, 'if (_mediaWs) _mediaWs.cancelPendingYuv?.();\n' + release);
+  const body = source.slice(render, cleanup);
+  const invoke =
+    'queueYuvDraw(_mediaSDKServerWs, (_mediaSDKServerWs) => {\n' +
+    body +
+    '\n}, () => ackYuvDataConsumed(event.target, resultVal.seq));';
+  return replaceOnce(script, source.slice(begin, end + '}, 0);'.length), invoke);
+}
 
 /** 只替换标准播放路径的停止尾段。保留原无模块分支、调试导出开关、回调次数和返回值。 */
 export function withPlayerStop(source: string) {
