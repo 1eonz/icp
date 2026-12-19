@@ -2,7 +2,9 @@
  * 只处理 8 kHz 单声道、160 点的本地播放副本。在有节律的声音中寻找一个可重叠的周期。
  * 不改变设备采样率或 AudioBufferSource 的速度。没有可靠匹配时保留整包，避免误剪爆破音。
  */
-const overlap = 64; // 8 ms，比较窗口完全位于同一包，不能跨代次或依赖后续包。
+import { LongPeriod, maxLongPeriod } from './long-period';
+
+const overlap = 64; // 8 ms，优先在同包比较，长周期只借上一包末尾作判断，不等待后续包。
 const minPeriod = 20; // 400 Hz
 const maxPeriod = 96; // 约 83 Hz
 const minRms = 256; // 交流有效值门限，单位为有符号 16 位 PCM 采样值。
@@ -28,7 +30,6 @@ function belowEnergyFloor(samples: Int16Array) {
  * 先找可接受的局部峰值，优先较短周期，避免把多个波峰当成一个周期。返回 0 表示不处理。
  */
 function findPeriod(samples: Int16Array) {
-  if (belowEnergyFloor(samples)) return 0;
   let best = 0;
   let peak = 0.94;
   for (let lag = minPeriod; lag <= maxPeriod; lag++) {
@@ -69,29 +70,39 @@ function findPeriod(samples: Int16Array) {
 export class PeriodOverlap {
   private allowance = 0;
   private readonly output = new Int16Array(160);
+  private readonly long = new LongPeriod();
 
   /** 暂停、欠载、时标变化、切换输入或销毁时清空额度，绝不携带至下一路。 */
   reset() {
     this.allowance = 0;
+    this.long.reset();
   }
 
-  /** 输入须为一包 20 ms 的有声候选。非标准块不改动，调用方按缩短点数单独记账。 */
-  shorten(samples: Int16Array) {
+  /** 仅严重积压时允许长周期。两个搜索共享同一额度，每包最多命中一次，且只改动本次播放副本。 */
+  shorten(samples: Int16Array, allowLong = false) {
     if (samples.length !== 160) {
       this.reset();
       return samples;
     }
-    this.allowance = Math.min(maxPeriod, this.allowance + 20);
-    const lag = findPeriod(samples);
+    this.allowance = Math.min(allowLong ? maxLongPeriod : maxPeriod, this.allowance + 20);
+    if (belowEnergyFloor(samples)) {
+      this.long.reset();
+      return samples;
+    }
+    let lag = findPeriod(samples);
+    if (allowLong && !lag) lag = this.long.match(samples, this.allowance);
+    else this.long.reset();
     if (!lag || lag > this.allowance) return samples;
     this.allowance -= lag;
-    const start = Math.floor((samples.length - overlap - lag) / 2);
+    // 长周期匹配的负下标部分只用来确认波形。实际从本包第一个采样开始混合，保留原首尾值。
+    const blend = Math.min(overlap, samples.length - lag);
+    const start = Math.floor((samples.length - blend - lag) / 2);
     this.output.set(samples.subarray(0, start));
-    for (let i = 0; i < overlap; i++) {
-      const right = i / (overlap - 1);
+    for (let i = 0; i < blend; i++) {
+      const right = i / (blend - 1);
       this.output[start + i] = Math.round(samples[start + i]! * (1 - right) + samples[start + i + lag]! * right);
     }
-    this.output.set(samples.subarray(start + overlap + lag), start + overlap);
+    this.output.set(samples.subarray(start + blend + lag), start + blend);
     return this.output.subarray(0, samples.length - lag);
   }
 }

@@ -8,6 +8,7 @@ import { finishPlayerStop, retireMediaLink } from '../src/sdk/bridge/retire-link
 import { queueYuvDraw } from '../src/sdk/bridge/yuv-draw.ts';
 import { queueVideoDraw } from '../src/sdk/bridge/video-draw.ts';
 import { closePendingFrame } from '../src/runtime/media/frame-owner.ts';
+import { withPlayerViews } from './player-view.ts';
 
 /**
  * 112 和 115 共用 bitmap，但只有软件像素需要回 130。提取旧 112 里的定时器，保留原渲染和统计体。
@@ -50,7 +51,8 @@ export function withPlayerStop(source: string) {
     'FA(this,$,aI).call(this)',
   ];
   const run = '(' + finishPlayerStop.toString() + ')([' + steps.map((step) => '()=>(' + step + ')').join(',') + '])';
-  return replaceOnce(source, steps.join(','), run);
+  // 原回调允许同步开下一路。仅拦下同一播放器从回调中递归停止，避免再次通知和回收。
+  return withPlayerViews(replaceOnce(source, steps.join(','), 'icpViews.stop(this,()=>' + run + ')'));
 }
 
 /** onclose 的原清理段只能出现一次。WeakSet 随本次建链闭包销毁，不按号码永久记录已退会的用户。 */

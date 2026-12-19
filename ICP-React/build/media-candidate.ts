@@ -15,6 +15,8 @@ import { verifiedWorker, workerOption, workerSignatures, type WorkerBuild } from
 import { withVideoSurfaces } from './video-surface.ts';
 import { withSoftwareFrames } from './software-frame.ts';
 import { withCopyLimit, withLatestFrame, withLinkRetirement, withPlayerStop, withYuvDraw } from './frame-flow.ts';
+import { withDecoderCallbacks } from './decoder-callbacks.ts';
+import { withPageDecoder } from './page-decoder.ts';
 
 /** 只认可已读过的 .090 多窗口输入。即使运行锁后续升级，也需人工核对装配位置后再调整本清单。 */
 export const bridgeFiles = {
@@ -108,13 +110,14 @@ export async function compileMedia({
   const files = [
     assemble(playerPath, playerBaseline, (source) => {
       const base = transform(source);
-      const player = flow ? withPlayerStop(base) : base;
+      const player = flow ? withPlayerStop(withPageDecoder(withDecoderCallbacks(base))) : base;
       return surface ? withVideoSurfaces(player) : player;
     }),
   ];
   const changes = ['pcm-output', 'wasm-inline-buffer'];
   if (surface) changes.push('video-surface');
-  if (speech) changes.push('speech-catchup', 'speech-tail', 'speech-quiet-bound', 'speech-gap-recovery');
+  if (speech)
+    changes.push('speech-catchup', 'speech-tail', 'speech-quiet-bound', 'speech-gap-recovery', 'speech-long-period');
   if (bridge) {
     files.push(...buildBridge(transfer, capture, flow));
     if (flow)
@@ -124,6 +127,10 @@ export async function compileMedia({
         'link-retirement',
         'yuv-draw-release',
         'video-draw-release',
+        'decoder-callbacks',
+        'page-decoder-stop',
+        'worker-only-decode',
+        'player-view-release',
       );
     changes.push('opening-release', 'frame-owner', 'worker-stop', 'software-frame');
     // 单独内容地址。启用转移后仍只改变原四个候选文件，随时可回退到不带转移的同一组合。

@@ -2,7 +2,7 @@
  * 验证播放副本的周期重叠，覆盖静音、弱信号、噪声、暂停、旧采样时钟、过载和同号重开。
  * 所有采样来自确定性函数，不能据此声称真人语音质量或设备输出时延。
  */
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { PcmAudioScheduler } from '@/sdk/audio/adaptive-output';
 import { PeriodOverlap } from '@/sdk/audio/period-overlap';
 
@@ -13,9 +13,12 @@ function tone(peak = 8192) {
 
 /** 用不前进的音频时钟模拟突发交付，借用节点不由调度器释放。 */
 function create() {
+  const events = new EventTarget();
   const context = {
     currentTime: 0,
     state: 'running',
+    addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
     // 即使尾块不是 20 ms 的整数倍，也严格按实际帧数创建，测试不借用系统声卡。
     createBuffer: (_channels: number, frames: number, rate: number) => ({
       duration: frames / rate,
@@ -34,8 +37,29 @@ function create() {
     maxScheduleAheadMs: 130,
     output: { gain: {} as GainNode, analyser: {} as AnalyserNode },
   });
-  return { player, context };
+  return { player, context, events };
 }
+
+test('半秒以上才启用长周期，间隔过长或设备状态切换均断开历史，挂断移除监听', () => {
+  for (const boundary of ['continuous', 'gap', 'suspend', 'weak', 'timestamp']) {
+    const { player, context, events } = create();
+    const off = vi.spyOn(context, 'removeEventListener');
+    // 先用弱音积累到 500 ms，之后生成连续的 112 点周期包。跨包之前须先保留完整上一包。
+    for (let i = 0; i < 25; i++) player.push(tone(32));
+    const input = (start: number) =>
+      Int16Array.from({ length: 160 }, (_, i) => Math.round(8192 * Math.sin(((start + i) * Math.PI) / 56)));
+    player.push(input(0));
+    expect(player.stats.longPeriodFrames).toBe(0);
+    if (boundary === 'gap') context.currentTime += 0.07;
+    if (boundary === 'suspend') events.dispatchEvent(new Event('statechange'));
+    if (boundary === 'weak') player.push(tone(32));
+    if (boundary === 'timestamp') player.push(input(0), 100000);
+    player.push(input(160));
+    expect(player.stats.longPeriodFrames).toBe(boundary === 'continuous' ? 112 : 0);
+    player.destroy();
+    expect(off).toHaveBeenCalledWith('statechange', expect.any(Function));
+  }
+});
 
 test('持续周期只在额度内缩短，原始样本逐点不变，拼接不改变固定音调', () => {
   const pcm = tone();
