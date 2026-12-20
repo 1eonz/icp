@@ -7,9 +7,10 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { playerBaseline, playerPath } from '../../build/player-candidate';
 import { installPageDecoderProbe, type DecoderProbeWindow } from './page-decoder-probe';
+import { wallTiming, type WallBatch } from './sdk-wall-timing';
 
 /** 原播放器和候选各自运行在空白文档，避免其它 JS、日志或混用模块影响中间画布计数。 */
-async function exerciseWall(url: string) {
+async function exerciseWall({ url, periodMs }: { url: string; periodMs: number }) {
   type Player = {
     mount: () => void;
     handleResize: (width: number, height: number) => void;
@@ -60,33 +61,13 @@ async function exerciseWall(url: string) {
       inputs.push(new VideoFrame(data, { format: 'I420', codedWidth: 1920, codedHeight: 1080, timestamp: i * 40000 }));
     }
     let closed = 0;
-    const costs: number[] = [];
-    // 首批可能触发画布初始化。保留全程最大值，再单列首批之后的间隔与唤醒超时，便于定位慢批次。
-    const gaps: number[] = [];
-    const late: number[] = [];
-    let worst = { batch: 0, workMs: 0, waitMs: 0, lateMs: 0 };
+    // 每批只留下三个数，浏览器内不做排序、读回整屏或按帧写日志。旧测试的供帧节拍保持不变。
+    const batches: WallBatch[] = [];
     const start = performance.now();
     let due = start;
-    let gap = 0;
-    let previous = start;
     // 按单调钟每 40 ms 请求一轮。忙时不补发积压，记录实际吞吐，不能把目标速率写成实测值。
     while (performance.now() - start < 10000) {
       const now = performance.now();
-      if (costs.length) {
-        const interval = now - previous;
-        const overrun = Math.max(0, now - due);
-        const workMs = costs[costs.length - 1]!;
-        if (interval > gap) {
-          gap = interval;
-          worst = { batch: costs.length, workMs, waitMs: interval - workMs, lateMs: overrun };
-        }
-        // 第 1 批完成至第 2 批启动的间隔仍计入全程最大值。这里从第 2 批启动之后开始统计。
-        if (costs.length > 1) {
-          gaps.push(interval);
-          late.push(overrun);
-        }
-      }
-      previous = now;
       for (const [i, player] of players.entries()) {
         const frame = inputs[i]!.clone();
         player.handleFrame(frame);
@@ -94,20 +75,13 @@ async function exerciseWall(url: string) {
         else frame.close();
       }
       const end = performance.now();
-      costs.push(end - now);
-      due = Math.max(end, due + 40);
+      due = Math.max(end, due + periodMs);
+      batches.push({ startMs: now - start, workMs: end - now, requestedMs: due - end });
       await new Promise((done) => setTimeout(done, due - end));
     }
     const elapsedMs = performance.now() - start;
     const levels = players.map(({ canvas }) => canvas.getContext('2d')!.getImageData(80, 80, 1, 1).data[0]);
-    const count = costs.length;
-    /** 按样本数向上取整，计时只保留数字，不把画布或帧引入报告。 */
-    function p95(values: number[]) {
-      values.sort((a, b) => a - b);
-      return values[Math.ceil(values.length * 0.95) - 1];
-    }
-    const firstBatchMs = costs[0];
-    const p95GapMs = p95(gaps);
+    const count = batches.length;
     const surfaces = Array.from(stage);
     const pixels = surfaces.reduce((sum, canvas) => sum + canvas.width * canvas.height, 0);
     for (const player of players.splice(0)) player.stop();
@@ -115,17 +89,7 @@ async function exerciseWall(url: string) {
       count,
       elapsedMs,
       perLaneFps: (count * 1000) / elapsedMs,
-      gap,
-      firstBatchMs,
-      worst,
-      p95BatchMs: p95(costs),
-      afterFirst: {
-        samples: gaps.length,
-        p95GapMs,
-        maxGapMs: gaps.at(-1),
-        p95LateMs: p95(late),
-        stalls: gaps.filter((value) => value >= 500).length,
-      },
+      batches,
       lanes: draws.size,
       slowest: Math.min(...draws.values()),
       levels,
@@ -159,7 +123,13 @@ test('@media-sdk 16 个播放器各自绘制 1080p 合成输入并停止', async
   );
   await page.addInitScript(installPageDecoderProbe);
   await page.goto('sdk/multi/wall.html');
-  const result = await page.evaluate(exerciseWall, new URL(playerPath, baseURL!).href);
+  // 与原 25 fps 目标对照，统一由本处定义 40 ms，以免统计预算和发帧器的周期分叉。
+  const periodMs = 40;
+  const { batches, ...drawing } = await page.evaluate(exerciseWall, {
+    url: new URL(playerPath, baseURL!).href,
+    periodMs,
+  });
+  const result = { ...drawing, ...wallTiming(batches, periodMs) };
   const pageDecoders = await page.evaluate(() => (window as unknown as DecoderProbeWindow).pageDecoders);
   const report = { browser: browser.version(), hash, pageDecoders, ...result };
   console.log('仅显示时页端解码器', JSON.stringify(pageDecoders));
@@ -173,6 +143,11 @@ test('@media-sdk 16 个播放器各自绘制 1080p 合成输入并停止', async
   expect(result.lanes).toBe(16);
   expect(result.afterFirst.samples).toBeGreaterThan(0);
   expect(result.afterFirst.samples).toBe(result.count - 2);
+  expect(result.timeline).toHaveLength(result.count - 1);
+  for (const batch of result.timeline) {
+    expect(batch.waitMs).toBeCloseTo(batch.requestedMs + batch.lateMs - batch.earlyMs, 4);
+    expect(batch.requestedMs).toBeGreaterThanOrEqual(0);
+  }
   expect(result.worst.workMs + result.worst.waitMs).toBeCloseTo(result.gap, 4);
   expect(result.afterFirst.maxGapMs).toBeLessThanOrEqual(result.gap);
   expect(result.slowest).toBe(result.count);

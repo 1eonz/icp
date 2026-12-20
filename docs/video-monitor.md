@@ -366,6 +366,14 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 用 `npm test -- tests/unit/long-period.test.ts tests/unit/adaptive-output.test.ts` 看确定性波形与反例，用 `npm run test:audio -- --grep '排程分项'` 看包内提示音。`longPeriodFrames` 已算在 `shortenedFrames` 里。透传字节和排程完整性可自动核对，实际说话是否清晰仍需听测。
 
+### 42. 16 路一起画为什么不能只看最慢一批
+
+[独立显示测试](../ICP-React/tests/e2e/sdk-wall.spec.ts)在页面主线程每次给 16 个播放器各送一个已经解码的 I420 帧句柄。每路从 1920 × 1080 缩到 320 × 180。播放器用完关闭句柄，测试最后再释放 16 份原始输入。目标每 40 ms 一批，错过节拍不补发，避免把积压的送帧请求变成下一次突发。
+
+用同一个 `performance.now()` 时钟记下每批的起点、同步工作时间和交给定时器的计划等待。[wallTiming](../ICP-React/tests/e2e/sdk-wall-timing.ts) 在 Node 端用相邻两批的起点之差算出 `intervalMs`。扣掉克隆、绘制调用和检查关闭所用的 `workMs` 才是实际等待 `waitMs`。其中有主动等待，只有超出 `requestedMs` 的部分才记入 `lateMs`，提前返回的部分单列为 `earlyMs`。例如工作 24 ms、计划等 16 ms、下批在 45 ms 后启动，实际等了 21 ms，迟到 5 ms。最后一批没有下一个起点，只能计入工作耗时。
+
+执行 `npm run test:sdk -- --grep '16 个播放器'`，在 `dist/reports/sdk-wall-*.json` 中用 `worst.batch` 对照 `timeline` 的同号记录。再看 `afterFirst` 去首批与 `steady` 起点满一秒后的两组统计。首次画布提交可能延后几批才影响唤醒，去掉第一批不一定能把它隔开。若首秒后仍有长间隔，分别查同步工作和迟到是否超出 40 ms。两者可在同一批超期，次数不能相加。[三轮对照](validation.md#16-路独立显示的逐批间隔)仅反映页面交付节奏，无法推断物理屏幕刷新、GPU 瓶颈或完整解码链的流畅度。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。
