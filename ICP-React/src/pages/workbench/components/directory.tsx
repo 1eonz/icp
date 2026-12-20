@@ -18,7 +18,7 @@ interface Props {
   onChange: (api: boolean) => void;
   onSelect: (entry: ApiEntry) => void;
   /** 已接通且可定位时把焦点送到画面。其它设备仍回参数区，由用户确认后再发起监控。 */
-  onTarget: (target: string, revealWindow: boolean) => void;
+  onTarget: (target: string, revealWindow: boolean, keyboard: boolean) => void;
   onQuery: () => void;
   target: string;
 }
@@ -103,13 +103,15 @@ export default function Directory({
               查询摄像头
             </Button>
           </div>
-          <div className={styles.directoryRows} data-testid="camera-list">
+          {/* 焦点仅从当前筛选的设备列表中选取。保留空列表的说明，避免将查询按钮当成第一台摄像头。 */}
+          <div id="camera-options" className={styles.directoryRows} data-testid="camera-list">
             {cameras.map((device, i) => (
               <button
                 key={device.target + '-' + i}
                 aria-pressed={choosingCamera && device.target === target}
                 title={locate && watching.has(device.target) ? '定位到窗口 ' + watching.get(device.target) : undefined}
-                onClick={() => onTarget(device.target, locate && watching.has(device.target))}
+                // 键盘及辅助技术合成的点击通常不含鼠标按下次数，允许父页优化这一路的焦点顺序。
+                onClick={(event) => onTarget(device.target, locate && watching.has(device.target), event.detail === 0)}
               >
                 <VideoCameraOutlined />
                 <span>
@@ -128,7 +130,7 @@ export default function Directory({
                 {!state.isLoggedIn
                   ? '登录后可查询摄像头。'
                   : search
-                    ? '没有匹配的设备'
+                    ? '没有匹配的设备。清空搜索内容可查看全部查询结果。'
                     : state.queryStatus === 'loading'
                       ? '正在查询摄像头…'
                       : state.queryStatus === 'failed'

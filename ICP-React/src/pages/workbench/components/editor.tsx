@@ -11,6 +11,7 @@ import { methodOf, monitorHosts, monitorInput, parseInput } from '@/services/mon
 import { dispatchDraft, dispatchInput, dispatchKind, type DispatchDraft, type DispatchKind } from '@/services/dispatch';
 import { latestDispatch } from '@/session/dispatch-progress';
 import DispatchFields, { dispatchLabels } from './dispatch-fields';
+import MediaStatus from './media-status';
 import { menuGroups, menuTitle } from '../menu-titles';
 import { canLocateCamera } from '../monitor-selection';
 import styles from '../index.module.less';
@@ -30,6 +31,8 @@ interface Props {
   onTarget: (to: string) => void;
   onFormat: (fmt: string) => void;
   onSlot: (slot: number) => void;
+  /** 只定位已经存在的播放窗口。与下拉框改变下一次调用的目标窗口分开。 */
+  onLocate: (slot: number) => void;
   onLogin: () => void;
   onShowDevices: () => void;
   onNumber: (number: string) => void;
@@ -77,6 +80,7 @@ export default function Editor({
   onTarget,
   onFormat,
   onSlot,
+  onLocate,
   onLogin,
   onShowDevices,
   onNumber,
@@ -116,9 +120,13 @@ export default function Editor({
     state.queryStatus === 'complete' &&
     state.cameras.length > 0 &&
     state.queryId === state.latestOperations[entry.id];
+  // 离线多窗口查询后，先展示可以执行的下一步。调试人员仍可直接修改原 JSON 并再次发送。
+  const guideDevices = hasDevices && canLocateCamera(state);
   const allowed = entry.sample.modes.includes(state.mode);
   const events = eventsFor(entry);
   const simple = quick && !advanced;
+  // 已在本格通话时，优先突出实际结束动作。仍保留重复调用入口，便于按旧版复现容器冲突的回执。
+  const emphasizeStop = simple && !!showStop && canLocateCamera(state);
   // 目标号码可以手改，停止只认当前窗口。满屏时尤其要说明将关闭哪一路，避免误停别的摄像头。
   const differentCamera =
     simple && monitor && canLocateCamera(state) && current && !current.preview && current.target !== target.trim();
@@ -209,6 +217,17 @@ export default function Editor({
         <code>{state.profile === 'ump' && !mock && monitor ? 'ump.monitor.dial(…)' : entry.call}</code>
         <span>{entry.sample.toWorker ? 'ID ' + entry.sample.toWorker.operateId : '页面处理'}</span>
       </div>
+      {guideDevices && (
+        <div className={styles.cameraReady}>
+          <span role="status">
+            <strong>已查到 {state.cameras.length} 台摄像头</strong>
+            在设备目录点一个名称，再确认窗口并开始监控。
+          </span>
+          <Button id="view-camera-results" onClick={onShowDevices} aria-controls="device-directory">
+            查看设备
+          </Button>
+        </div>
+      )}
       <div className={styles.inputBar}>
         <h3>输入{simple ? '' : ' · JSON'}</h3>
         {monitor && simple && (
@@ -267,6 +286,7 @@ export default function Editor({
           <label>
             {conference ? '会议号码' : '目标号码'}
             <Input
+              id={monitor && canLocateCamera(state) ? 'monitor-target' : undefined}
               aria-label={conference ? '会议号码' : '目标号码'}
               value={destination}
               onChange={(e) => (monitor ? onTarget(e.target.value) : onNumber(e.target.value))}
@@ -364,9 +384,22 @@ export default function Editor({
             onChange={setScenario}
           />
         )}
-        <span title={entry.sample.source.join(' · ')}>{allowed ? entry.sample.source[0] : '此模式不可用'}</span>
+        {/* 离线快捷演练直接说明选中的设备和真实进度。JSON、插件和原版仍展示原样例来源及适用范围。 */}
+        {simple && media && allowed && canLocateCamera(state) && state.isLoggedIn ? (
+          <MediaStatus
+            state={state}
+            slot={slot}
+            preview={phone ? 'video' : conference ? 'conference' : undefined}
+            target={destination.trim()}
+            source={entry.sample.source.join(' · ')}
+            onLocate={onLocate}
+          />
+        ) : (
+          <span title={entry.sample.source.join(' · ')}>{allowed ? entry.sample.source[0] : '此模式不可用'}</span>
+        )}
         {simple && showStop && current && (
           <Button
+            type={emphasizeStop ? 'primary' : 'default'}
             danger
             icon={<StopOutlined aria-hidden="true" />}
             aria-describedby={differentCamera ? 'monitor-occupant' : undefined}
@@ -377,7 +410,8 @@ export default function Editor({
           </Button>
         )}
         <Button
-          type="primary"
+          type={emphasizeStop ? 'default' : 'primary'}
+          title={emphasizeStop ? '当前窗口正在使用。重复调用可查看拒绝回执。' : undefined}
           icon={<CaretRightOutlined aria-hidden="true" />}
           disabled={disabled || (simple && (!state.isLoggedIn || (media && !destination.trim())))}
           onClick={execute}
@@ -385,7 +419,7 @@ export default function Editor({
           {executeLabel}
         </Button>
       </div>
-      {hasDevices && (
+      {hasDevices && !guideDevices && (
         <div className={styles.loginPrompt}>
           已载入 {state.cameras.length} 台摄像头，选择设备后即可开始监控。
           <Button type="link" size="small" onClick={onShowDevices}>

@@ -33,6 +33,7 @@ import { dispatchMethods, type DispatchDraft } from '@/services/dispatch';
 import Directory from './components/directory';
 import Connection from './components/connection';
 import MonitorWall from './components/monitor-wall';
+import MonitorSteps from './components/monitor-steps';
 import PollPanel from './components/poll-panel';
 import LogPanel from './components/log-panel';
 import Editor from './components/editor';
@@ -96,6 +97,8 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const [selectedSlot, setSlot] = useState(0);
   // 仅引用选中的 React 选窗按钮，不读取或替换 SDK 托管的子节点。
   const selectedButton = useRef<HTMLButtonElement>(null);
+  // 只记录手动流程即将消失的控件对应的本地操作号，不留登录参数，也不把焦点绑定到异步通知次数。
+  const pendingStep = useRef<{ id: string; after: 'login' | 'query' } | null>(null);
   // 连接前允许切换运行模式。若先选了第 16 路再连接插件，参数和宿主必须同时退回可用窗口。
   const slot = monitorHosts(state)[selectedSlot] ? selectedSlot : 0;
   const [expanded, setExpanded] = useState(false);
@@ -128,6 +131,24 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const polling = state.poll.phase !== 'idle';
   const role = { main: '主标签页', secondary: '次标签页', sdk: 'SDK 管理' }[state.pageRole];
   const title = state.profile === 'sdk' ? '多窗口 SDK' : '独立 UMP';
+
+  /**
+   * 登录表单和查询按钮成功后会卸载。仅当焦点因此回到文档、仍是同一次操作且下一步可见时移交。
+   * 如果用户已去查看日志、修改参数或切换业务，迟到的回执不能把焦点拉回。失败后也不保留旧意图。
+   */
+  useLayoutEffect(() => {
+    const step = pendingStep.current;
+    if (!step) return;
+    const loginStep = step.after === 'login';
+    const sameOperation = entry && state.latestOperations[entry.id] === step.id;
+    // 共享线程先回复登录，再单独广播会话状态。仅凭 authBusy 变为 false 会在两条消息之间丢掉焦点意图。
+    const waiting = loginStep ? state.authBusy || !state.isLoggedIn : state.queryStatus === 'loading';
+    if (sameOperation && waiting && !state.error && state.status === 'ready') return;
+    pendingStep.current = null;
+    if (!sameOperation || state.error || !state.isLoggedIn || document.activeElement !== document.body) return;
+    if (!loginStep && (state.queryStatus !== 'complete' || state.queryId !== step.id)) return;
+    document.getElementById(loginStep ? 'query-after-login' : 'view-camera-results')?.focus();
+  }, [entry, state]);
 
   // 仅离线预览切换大图布局。在原树就地放大，不搬移 canvas 和 SDK 容器，不因查看画面重新发起监控。
   // 收起后先恢复进入时的文档位置，再由浏览器处理下一次按键，避免跳到页面顶部或移动到别的窗口。
@@ -179,9 +200,13 @@ export default function Workbench({ session, runtime, demo }: Props) {
     if (!services || !state.isLoggedIn || state.queryStatus === 'loading') return;
     setApiDirectory(false);
     if (isLogin || isLogout) chooseMethod('query.queryCameras');
-    services.query.cameras();
+    const id = services.query.cameras();
+    // 目录本身的查询按钮会一直存在。小屏直接定位设备列表，避免异步返回时再次跳回参数区。
+    const narrow = window.matchMedia('(max-width: 760px)').matches;
+    if (id && isLogin && apiDirectory && !narrow && canLocateCamera(state))
+      pendingStep.current = { id, after: 'query' };
     // 先等待登录表单换为查询表单。窄屏的设备目录在其下方，过早滚动会定位在旧高度上。
-    if (window.matchMedia('(max-width: 760px)').matches) requestAnimationFrame(() => revealSection('device-directory'));
+    if (narrow) requestAnimationFrame(() => revealSection('device-directory'));
   }
 
   /** 点击演示明确切回监控参数，保证示例首路与表单窗口一致。手填 JSON 继续独立保存。 */
@@ -201,10 +226,20 @@ export default function Workbench({ session, runtime, demo }: Props) {
     requestAnimationFrame(() => revealSection('debug-log'));
   }
 
-  /** 切到设备目录后选择目标即可回到监控。窄屏下将查询结果滚入视口。 */
+  /** 主动查看查询结果时，把焦点送到第一条可见明细。筛选为空或尚未查询时仍可从目录搜索或查询。 */
   function showDevices() {
     setApiDirectory(false);
-    revealSection('device-directory');
+    if (!canLocateCamera(state)) {
+      revealSection('device-directory');
+      return;
+    }
+    // 从接口目录切过来时要等设备行真正挂载。只聚焦，不模拟点击或改写上次的搜索词。
+    requestAnimationFrame(() => {
+      const first = document.querySelector<HTMLButtonElement>('#camera-options button');
+      if (!first) return revealSection('device-directory');
+      first.focus({ preventScroll: true });
+      first.scrollIntoView({ block: 'nearest' });
+    });
   }
 
   /**
@@ -240,19 +275,28 @@ export default function Workbench({ session, runtime, demo }: Props) {
     requestAnimationFrame(() => revealSection(section));
   }
 
+  /** 目录和表单共享同一个定位动作。跨组选择时旧格子仍可能隐藏，等选框更新再滚动到整格。 */
+  function locateWindow(index: number) {
+    setSlot(index);
+    requestAnimationFrame(() => {
+      const button = selectedButton.current;
+      button?.focus({ preventScroll: true });
+      button?.parentElement?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
   /** 从目录选择设备只更新监控表单与选框。重复点击可回到原路，不自动发起或释放业务。 */
-  function chooseDevice(to: string, revealWindow: boolean) {
+  function chooseDevice(to: string, revealWindow: boolean, keyboard: boolean) {
     setAdvanced(false);
     setTarget(to);
     if (monitor) selectApi(monitor, !revealWindow);
-    setSlot(selectCameraWindow(state, slot, to));
-    // 跨组选择时旧格子仍可能隐藏。等 React 更新选中按钮后滚到整格，不让窄屏只露出窗口号。
-    if (revealWindow)
-      requestAnimationFrame(() => {
-        const button = selectedButton.current;
-        button?.focus({ preventScroll: true });
-        button?.parentElement?.scrollIntoView({ block: 'nearest' });
-      });
+    const next = selectCameraWindow(state, slot, to);
+    if (revealWindow) return locateWindow(next);
+    setSlot(next);
+    // 桌面键盘选新设备后，可直接核对或修改号码，避免跨过剩余设备和整排快捷导航。
+    // 小屏仍以参数区为焦点，防止弹出软键盘遮挡窗口与开始按钮。
+    if (keyboard && canLocateCamera(state) && !window.matchMedia('(max-width: 760px)').matches)
+      requestAnimationFrame(() => document.getElementById('monitor-target')?.focus());
   }
 
   /** 轮巡有独立表单。普通表单以样例 ID 隔离输入，鉴权再按登录状态重建以丢弃认证草稿。 */
@@ -268,6 +312,11 @@ export default function Workbench({ session, runtime, demo }: Props) {
           state={state}
           services={services}
           onLogin={() => chooseMethod('auth.unifiedLogin')}
+          onLoginSent={() => {
+            // 调用后读取会话刚登记的操作号，不能使用本次渲染前的旧快照。非手动入口沿用原焦点。
+            const id = session.getSnapshot().latestOperations[entry.id];
+            if (id && apiDirectory && canLocateCamera(state)) pendingStep.current = { id, after: 'login' };
+          }}
           onQuery={apiDirectory ? queryDevices : undefined}
           onError={setIssue}
         />
@@ -300,6 +349,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
         onFormat={setFmt}
         onTarget={setTarget}
         onSlot={setSlot}
+        onLocate={locateWindow}
         onLogin={() => chooseMethod('auth.unifiedLogin')}
         onShowDevices={showDevices}
         onError={setIssue}
@@ -466,6 +516,10 @@ export default function Workbench({ session, runtime, demo }: Props) {
                 );
               })}
             </nav>
+            {/* 自动演示自行推进，手动步骤只出现在离线多窗口对应接口。提示与下方表单分开，状态变化不重建输入。 */}
+            {entry && !running && !demo && (
+              <MonitorSteps state={state} entry={entry} advanced={advanced} target={target} />
+            )}
             {/* 原配置表单单独持有输入内容，浏览接口时只隐藏，避免丢失服务器配置或重建 SDK。 */}
             {!mock && !state.isLoggedIn && (
               <div hidden={!isLogin && state.status !== 'failed'}>

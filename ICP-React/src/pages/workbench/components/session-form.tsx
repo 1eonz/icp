@@ -18,12 +18,14 @@ interface Props {
   services: Services;
   /** 设备目录自身有查询按钮，展开时不再显示第二份入口。 */
   onQuery?: () => void;
+  /** 只有手动提交登录后才管理下一步焦点。字段校验失败或在其他标签登录时不触发。 */
+  onLoginSent?: () => void;
   onLogin: () => void;
   onError: (message: string) => void;
 }
 
 /** 离线保留 JSON 拒绝演练和字符串类型。任何认证草稿都只跟随当前表单，离开该接口立即丢弃。 */
-function SessionForm({ entry, state, services, onQuery, onLogin, onError }: Props) {
+function SessionForm({ entry, state, services, onQuery, onLoginSent, onLogin, onError }: Props) {
   const login = entry.method === 'unifiedLogin';
   const mock = state.source === 'mock';
   const owner = state.pageRole !== 'secondary';
@@ -49,6 +51,7 @@ function SessionForm({ entry, state, services, onQuery, onLogin, onError }: Prop
       if (input.password) throw new Error('离线登录无需密码，请留空后再发送。');
       if (login && !advanced && !user.trim()) throw new Error('请填写模拟账号。');
       services.invoke(entry, input, failure ? 'failure' : 'normal');
+      if (login) onLoginSent?.();
     } catch (error) {
       onError((error as Error).message);
     }
@@ -104,6 +107,7 @@ function SessionForm({ entry, state, services, onQuery, onLogin, onError }: Prop
           {login ? (
             onQuery && (
               <Button
+                id="query-after-login"
                 type="primary"
                 onClick={onQuery}
                 icon={<SearchOutlined aria-hidden="true" />}

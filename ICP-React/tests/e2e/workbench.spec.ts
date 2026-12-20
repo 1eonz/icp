@@ -463,6 +463,7 @@ test('监控失败、接通无画面、断流、原位重开', async ({ page }) 
   await expect(page.getByText('登录成功', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: '监控', exact: true }).click();
   const stage = page.getByTestId('monitor-stage');
+  const progress = page.getByRole('status', { name: '播放进度' });
   const launch = async (name: string) => {
     await page.getByLabel('回放情景').click();
     await page.getByText(name, { exact: true }).last().click();
@@ -470,10 +471,13 @@ test('监控失败、接通无画面、断流、原位重开', async ({ page }) 
   };
   await launch('失败回执');
   await expect(stage).toContainText('调用失败');
+  await expect(progress).toContainText('调用失败，请查看输出');
+  await expect(page.getByRole('button', { name: '定位画面' })).toHaveCount(0);
   await expect(page.getByTestId('payload')).toContainText('-40006');
   await launch('接通无首帧');
   await expect(stage).toContainText('已接通');
   await expect(stage).toContainText('首绘 —');
+  await expect(progress).toContainText('已接通，模拟无首帧');
   await expect(page.getByTestId('draw-stats')).toHaveCount(0);
   await page.getByRole('button', { name: '释放窗口 1' }).click();
   await expect(stage).toContainText('已释放');
@@ -483,6 +487,7 @@ test('监控失败、接通无画面、断流、原位重开', async ({ page }) 
   await expect(page.getByTestId('draw-stats')).toHaveCount(0);
   await launch('正常回放');
   await expect(stage).toContainText(/首绘 \d+ ms/);
+  await expect(progress).toContainText('窗口 1 已绘制首帧');
 });
 
 /** 通过构造器和 close 计数核对各档可见解码器数量，模拟标签隐藏仅供本地校准页测试。 */
@@ -1183,6 +1188,7 @@ test('操作指引在小屏可用，点呼或会议切换窗口后仍能回到�
     await page.goto(entry);
     await expect(page.getByRole('button', { name: '离线登录' })).toBeEnabled();
     await expect(help).toHaveCount(0);
+    await expect(page.getByRole('list', { name: '手动监控步骤' })).toHaveCount(0);
     if (entry === ump) {
       const link = page.getByRole('link', { name: /多窗口 SDK/ });
       await expect(link).toHaveAttribute('href', '../../sdk/multi/index.html');
@@ -1235,6 +1241,10 @@ test('旧版菜单手动登录、摄像头查询、监控和输出定位可仅�
   await expect(page.getByRole('button', { name: '鉴权', exact: true })).toHaveAttribute('aria-expanded', 'true');
   await expect(page.getByTestId('api-auth.unifiedLogin#1')).toHaveAttribute('aria-pressed', 'true');
   await expect(menu.locator('[aria-expanded]')).toHaveCount(10);
+  const path = page.getByRole('list', { name: '手动监控步骤' });
+  const current = path.locator('[aria-current="step"]');
+  await expect(path.getByRole('listitem')).toHaveCount(4);
+  await expect(current).toContainText('登录');
   await expect(page.getByRole('button', { name: '离线登录', exact: true })).toBeEnabled();
   await expect(page.locator('#monitor-wall')).toBeHidden();
   await expect(feed.getByRole('button')).toHaveCount(0);
@@ -1251,20 +1261,40 @@ test('旧版菜单手动登录、摄像头查询、监控和输出定位可仅�
   await expect(result).toContainText('"rsp": "0"');
   await expect(feed.locator('[data-phase="request"]')).toHaveCount(1);
   await expect(page.locator('canvas')).toHaveCount(0);
-  await invoke('查询摄像头');
+  await expect(current).toContainText('查询摄像头');
+  // 登录和查询会卸载原按钮，使用真实的后续按键验证焦点交接，不能靠定位器自动聚焦来掩盖丢焦。
+  await expect(page.getByRole('button', { name: '查询摄像头' })).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(page.getByTestId('camera-list').getByRole('button')).toHaveCount(5);
   await expect(result).toContainText('东门入口');
   await expect(page.locator('canvas')).toHaveCount(0);
+  await expect(current).toContainText('选择设备');
   await page.screenshot({ path: 'dist/reports/' + prefix + 'manual-query.png' });
-  await page
-    .getByTestId('camera-list')
-    .getByRole('button', { name: /园区大道/ })
-    .press('Enter');
+  // “查看设备”仅定位。用 Tab、Enter 导航验证真实焦点顺序，不靠测试框架直接选中第二台。
+  await expect(page.getByRole('button', { name: '查看设备' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  const cameras = page.getByTestId('camera-list');
+  await expect(cameras.getByRole('button').first()).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(cameras.getByRole('button', { name: /园区大道/ })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByLabel('目标号码')).toBeFocused();
   await expect(page.getByLabel('目标号码')).toHaveValue('8801002');
+  await expect(feed.locator('[data-phase="request"]')).toHaveCount(2);
+  await expect(current).toContainText('开始监控');
+  const progress = page.getByRole('status', { name: '播放进度' });
+  await expect(progress).toContainText('园区大道 → 窗口 1');
   await page.getByLabel('播放窗口').selectOption('1');
+  await expect(progress).toContainText('园区大道 → 窗口 2');
   await invoke('开始监控');
+  await expect(path).toHaveCount(0);
   await expect(page.getByTestId('window-1').getByTestId('draw-stats')).toContainText('fps');
   await expect(feed).toContainText('OnCallConnect');
+  await expect(progress).toContainText('园区大道 · 窗口 2 已绘制首帧');
+  await invoke('定位画面');
+  await expect(page.getByRole('button', { name: '选择窗口 2', exact: true })).toBeFocused();
+  await expect(feed.locator('[data-phase="request"]')).toHaveCount(3);
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'manual-playing.png' });
   await invoke('输出');
   await expect(result.locator('pre')).toContainText('"rsp": "0"');
   await expect(result.locator('pre')).not.toContainText('videoNotify');
@@ -1277,6 +1307,7 @@ test('旧版菜单手动登录、摄像头查询、监控和输出定位可仅�
   await expect(feed).toContainText('auth.unifiedLogin');
   await invoke('停止监控');
   await expect(page.getByTestId('window-1')).toContainText('已释放');
+  await expect(progress).toContainText('窗口 2 已释放');
   await expect(page.locator('canvas')).toHaveCount(0);
   await invoke('接口目录');
   await page.getByLabel('目录搜索').fill('统一登出');
@@ -1316,6 +1347,7 @@ test('中文目录分组定位、分页查询、同名样例草稿和输出互�
   await entry('query.queryCameras#1').click();
   await expect(output).toContainText('暂无回执');
   await expect(page.getByRole('button', { name: '查看设备' })).toHaveCount(0);
+  await expect(page.getByRole('list', { name: '手动监控步骤' }).locator('[aria-current]')).toContainText('查询摄像头');
   await field.fill('离开视频会议');
   await entry('conf.exitVideoConf#1').click();
   await json.fill('{"cid":"0007"}');
@@ -1344,6 +1376,7 @@ test('离线鉴权拒绝口令、切换时丢弃输入、失败后可重置重�
   await json.fill('{"user":"001099","password":"mock-only"}');
   await submit.click();
   await expect(page.locator('#operation')).toContainText('离线登录无需密码');
+  await expect(page.getByRole('list', { name: '手动监控步骤' }).locator('[aria-current]')).toContainText('登录');
   await expect(feed.getByRole('button')).toHaveCount(0);
   await page.getByRole('button', { name: '监控', exact: true }).click();
   await page.getByRole('button', { name: '去登录', exact: true }).click();
@@ -1376,7 +1409,9 @@ test('窄屏首屏登录、查询后定位设备、选择后回到参数，操�
   ] as const) {
     await page.setViewportSize({ width, height });
     await expect(login).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('list', { name: '手动监控步骤' })).toBeInViewport({ ratio: 1 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    if (width === 320) await page.screenshot({ path: 'dist/reports/' + prefix + 'manual-320.png' });
   }
   await page.screenshot({ path: 'dist/reports/' + prefix + 'manual-mobile.png' });
   await login.click();
@@ -1391,6 +1426,19 @@ test('窄屏首屏登录、查询后定位设备、选择后回到参数，操�
   await expect(page.getByRole('button', { name: '开始监控' })).toBeInViewport({ ratio: 1 });
   await expect(page.locator('canvas')).toHaveCount(0);
   await expect(page.getByTestId('event-feed').locator('[data-phase="request"]')).toHaveCount(2);
+  // 小屏定位到已选格后，吸顶栏不得遮住目标，且不会重复拨号。释放后定位按钮必须消失。
+  await page.getByRole('button', { name: '开始监控' }).click();
+  await expect(page.getByRole('status', { name: '播放进度' })).toContainText('已绘制首帧');
+  const locate = page.getByRole('button', { name: '定位画面' });
+  await locate.click();
+  const windowButton = page.getByRole('button', { name: '选择窗口 1', exact: true });
+  await expect(windowButton).toBeFocused();
+  await expect(windowButton).toBeInViewport({ ratio: 1 });
+  expect((await windowButton.boundingBox())!.y).toBeGreaterThanOrEqual(44);
+  await expect(page.getByTestId('event-feed').locator('[data-phase="request"]')).toHaveCount(3);
+  await page.getByRole('button', { name: '释放窗口 1', exact: true }).click();
+  await expect(locate).toHaveCount(0);
+  await expect(page.locator('canvas')).toHaveCount(0);
 });
 
 /** 用户直接从上方快捷入口操作时，结束动作和播放器的 × 必须走同一个释放服务。 */
@@ -1412,6 +1460,11 @@ test('视频电话和会议有独立结束按钮，切换时保留号码且不�
     await select(tab);
     await expect(page.getByLabel(field)).toHaveValue(value);
     await page.getByRole('button', { name: start, exact: true }).click();
+    // 自行选到其他空格后可以直接找回原来的通话，不能误发第二次点呼或入会。
+    await page.getByLabel('播放窗口').selectOption('3');
+    await page.getByRole('button', { name: '回到窗口 1', exact: true }).click();
+    await expect(page.getByLabel('播放窗口')).toHaveValue('0');
+    await expect(page.getByLabel(field)).toHaveValue(value);
     await page.getByRole('button', { name: stop, exact: true }).click();
     await expect(page.getByTestId('monitor-stage')).toContainText('已释放');
     await expect(feed.locator('[data-phase="request"]').filter({ hasText: method })).toHaveCount(1);

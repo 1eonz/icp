@@ -146,6 +146,8 @@ ICP-React/
 
 [首页](../ICP-React/src/pages/home/index.tsx)分开提供手动 SDK 调试、自动监控演示、独立 UMP 和媒体实验。[工作台](../ICP-React/src/pages/workbench/index.tsx)按旧多窗口 Demo 默认选中统一登录，主动运行演示或已继承登录的次标签页可直接进入监控。PC 左侧查接口或设备，中间按顺序显示接口、输入、执行、输出和监控墙，右侧查日志。窄屏先显示当前表单，通过分区按钮定位目录、画面和记录。使用方式见[操作指南](demo-quick-start.md)。
 
+多窗口离线免插件页的[手动步骤](../ICP-React/src/pages/workbench/components/monitor-steps.tsx)从本次接口、查询编号和页面快照推导。登录回执与共享线程广播分开到达，焦点只在本次操作号匹配、登录状态已更新且旧控件卸载后移交。次标签、自动演示、轮巡和手动 JSON 按各自入口处理。[执行栏进度](../ICP-React/src/pages/workbench/components/media-status.tsx)复用通话的 `status` 和 `firstDraw`，只定位已有窗口，不改变参数、执行顺序、挂载点或分组规则。
+
 [目录](../ICP-React/src/pages/workbench/components/api-menu.tsx)按来源域 `sourceDomain` 还原 10 个分组，中文标题仅供检索和展示。业务始终传原始 `ApiEntry`，跨域查询、调用签名、同名样例编号不变。离线支持 Ctrl+K，非鉴权 JSON 按样例编号在当前文档内保留，切换运行时不继承。真实登录只经原连接表单，手动选项不会启动登录或开流。
 
 [页面会话](../ICP-React/src/session/index.ts)发起时把样例编号对应到本地操作号，随后才做同步拒绝判断或交给运行时。[输出](../ICP-React/src/pages/workbench/read-output.ts)只从现有脱敏日志匹配最新一次调用的回执或错误，不再缓存回调对象。旧调用逆序到达、多次回调和持续通知都能从时间线核对。原 UMP 的监控、释放、登出没有传入单次回调，仅标注请求已记录。清空日志同时清除输出索引，保留通话、请求路由与播放器。

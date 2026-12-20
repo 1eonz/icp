@@ -358,6 +358,105 @@
   min-width: 0;
   background: #fff;
 }
+// 只给手动监控显示四步提示。使用列表和无底色分隔，不与上方的可点击业务标签争夺操作焦点。
+.monitorSteps {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 12px 18px 0;
+  background: white;
+  font-size: 13px;
+  color: @quiet;
+  strong {
+    color: @ink;
+    font-weight: 600;
+  }
+  ol,
+  li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0;
+    margin: 0;
+  }
+  ol {
+    flex-wrap: wrap;
+  }
+  li > span {
+    font-size: 10px;
+    color: @quiet;
+    margin: 0 6px;
+  }
+  b {
+    border: 1px solid @line;
+    border-radius: 50%;
+    min-width: 20px;
+    text-align: center;
+    font-size: 12px;
+    line-height: 18px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  li[aria-current='step'] {
+    color: @accent;
+    font-weight: 650;
+    b {
+      border-color: @accent;
+      color: white;
+      background: @accent;
+    }
+  }
+  // 320px 保留完整动作文字。空间不够时只显示当前步骤编号，首屏登录按钮仍可直接触达。
+  @media (max-width: 1240px) {
+    strong {
+      display: none;
+    }
+  }
+  @media (max-width: 460px) {
+    padding: 8px 12px 0;
+    font-size: 12px;
+    ol {
+      flex: 1;
+      gap: 2px;
+      justify-content: space-between;
+    }
+    li {
+      gap: 3px;
+    }
+    li > span {
+      margin: 0 2px 0 0;
+    }
+    li:not([aria-current]) b {
+      display: none;
+    }
+  }
+}
+// 查询返回后把设备入口移到 JSON 前。长文案先换行，保留 44px 的窄屏点击范围。
+.cameraReady {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: @selected;
+  color: @quiet;
+  font-size: 13px;
+  line-height: 1.6;
+  strong {
+    display: block;
+    font-size: 14px;
+    color: @ink;
+  }
+  button {
+    color: @accent;
+    border-color: @accent;
+    @media (max-width: 760px) {
+      min-height: 44px;
+    }
+  }
+}
 // 业务选择和参数共用一个连续面板，避免切换目录时画面位置跟着列表高度变化。
 .shortcuts {
   display: grid;
@@ -1314,6 +1413,39 @@
     min-height: 36px;
   }
 }
+// 复用执行栏的说明位置，不增加新的横幅。首绘只有一次提示，不随每秒帧率刷新读屏区域。
+.mediaStatus {
+  display: flex;
+  flex: 1 1 160px;
+  gap: 2px 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  line-height: 1.55;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  [data-phase='connected'] {
+    color: #11675c;
+  }
+  [data-phase='failed'] {
+    color: #a33b19;
+  }
+  button {
+    min-height: 32px;
+    padding: 0 4px;
+    color: @accent;
+    background: none;
+    border: 0;
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    @media (max-width: 760px) {
+      min-height: 44px;
+    }
+  }
+  @media (max-width: 760px) {
+    flex-basis: 100%;
+  }
+}
 .logPanel .heading {
   padding-bottom: 3px;
 }
@@ -1732,6 +1864,18 @@
     }
     .account {
       gap: 4px;
+    }
+    // 320 × 568 竖屏把模拟账号和短号码放在同一行。长号码仍可在输入框内滚动，
+    // 不缩小登录按钮、隐藏当前步骤或挤占回放情景的点击范围。
+    @media (max-width: 760px) {
+      .account {
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: center;
+        gap: 8px;
+      }
+      .authHint {
+        margin-top: 4px;
+      }
     }
   }
 }
