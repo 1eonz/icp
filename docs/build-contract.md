@@ -6,7 +6,9 @@
 
 ## 视频建链与登记后失败
 
-多窗口 .090 的独立候选和带 `--flow` 的组合增加 `video-worker-construction` 与 `registered-video-rollback`。构建器 [withVideoSetup](../ICP-React/build/video-setup.ts) 核对建链、等待结束、初始化 1 和 2、挂载与停止的装配位置。锚点缺失、重复或顺序不符会中止构建。只在已验证的多窗口页端装配。插件、单窗口、UMP 和不带 `--flow` 的采集对照组不启用。
+多窗口 .090 的独立候选和带 `--flow` 的组合增加 `video-worker-construction` 与 `registered-video-rollback`。构建器 [withVideoSetup](../ICP-React/build/video-setup.ts) 核对建链、等待结束、初始化 1 和 2、挂载与停止的装配位置。锚点缺失、重复或顺序不符会中止构建。插件、单窗口、UMP 和不带 `--flow` 的采集对照组不启用。
+
+**启动期间挂断。** 新增 `starting-video-port-close`，同时装配页端和 RTP 线程。页端仍先向 RTP、再向解码端投递 101。仅当 RTP 尚未收到解码就绪消息 11 且具备数据通道和本次确认端口时，推迟最后的数据端口关闭。网络、队列和接收回调立即清理。旧页端不会在私有端口反向放行，禁止混用两批文件。详见[实测](validation.md#挂载后立即挂断)和[停止顺序](video-monitor.md#56-已经收到了两个停止确认为什么还要看线程列表)。
 
 先按[独立 SDK 与工作台组合](#独立-sdk-与工作台组合)准备 RTP 复编缓存和依赖。进入 `ICP-React/`，用新 PowerShell 窗口串行运行以下命令。两个测试页面均只使用本机数据。
 
@@ -19,10 +21,10 @@ $options = @('--capture','--transfer','--wasm=rtp','--surface','--speech','--flo
 npm run build:bridge -- @options
 npm run verify:bridge -- @options
 npm test -- tests/unit/frame-flow.test.ts tests/unit/worker-stop.test.ts
-$failures = '建链失败保留旧通知|登记后初始化或挂载失败|初始化出错后不等退出确认'
+$failures = '建链失败保留旧通知|登记后初始化或挂载失败|初始化出错后不等退出确认|成功挂载后立即挂断'
 foreach ($browser in @('chrome', 'firefox')) {
   $env:ICP_BROWSER = $browser
-  npm run test:sdk -- --grep '建链返回前|十六路监控'
+  npm run test:sdk -- --grep '建链返回前|十六路监控|解码启动中先关闭网络'
   npm run test:sdk-bridge -- --grep $failures
   npm run test:bridge -- @options --grep $failures
 }
@@ -31,11 +33,13 @@ Remove-Item Env:ICP_BROWSER
 
 1. [空白宿主](../ICP-React/tests/e2e/sdk-build-failure.ts)用替身记录两只线程的构造、管道创建、两端握手和首次建连。成功送出的命令与抛错时尝试的最后一条命令均计入 `sent`。未返回连接前不能依赖外层挂断查表。
 2. [打包链](../ICP-React/tests/e2e/failed-video.ts)在原打开事件中注入指定异常。先等 800 毫秒，在主动关闭前记录资源，再同号重开并送达旧错误和关闭事件。检查 `dist/reports/video-registered-浏览器-组合-页端摘要前12位.json` 中每行的 `remaining`、`failed`、`reopened` 和 `closed`。若浏览器一直列出线程，另查带 `-failure-时间戳` 的记录。测试不把计数器里的 terminate 当成实际退出。
-3. 立即重开用例在首次异常的拒绝回调中启动下一代。检查两只新线程已经创建时，旧路只投递了解码停止且还未收到确认。收到两次旧确认再重放旧错误，确保新路仍可独立关闭。
+3. 立即重开用例在首次异常的拒绝回调中启动下一代。检查两只新线程已经创建时，旧路已投递两次停止且还没有线程退出。收到两次旧确认再重放旧错误，确保新路仍可独立关闭。
 4. 原生 `DataCloneError` 组使用浏览器自己的两只 Worker 和消息端口。在零、一、两个端点成功转移后，分别让下一条消息包含不能克隆的函数，核对原异常、两次 terminate 和浏览器线程列表。建连命令不能送达。
 5. [十六格混合故障](../ICP-React/tests/e2e/sdk-opening-wall.ts)经原 3003 处理器访问真实 DOM 和消息端口，使用线程替身与空画布。四路解码初始化失败，四路挂载后失败。只重开这八路，回放迟到事件，核对其余八个画布对象与所有宿主按钮均未替换。结束后逐个核对线程和播放器的释放次数。此组不执行十六路解码。
+6. [立即挂断](../ICP-React/tests/e2e/call-probe.ts)保留真实播放器的成功挂载。分别在挂载返回前、微任务和下一次定时任务调用同一关闭入口。打开 `dist/reports/video-mounted-浏览器-组合-页端摘要前12位.json`，逐行核对两次下发、两次确认、两次终止以及 800 毫秒后的 `remaining`。同一组合重跑会更新该文件。
+7. [网络关闭顺序](../ICP-React/tests/e2e/sdk-runtime.spec.ts)使用实际候选的 RTP 线程和本地 WebSocket 替身。人为保留解码端的放行信号，在模拟网络主动关闭后再等 60 毫秒，确保还没有最终端口确认，随后放行并检查确认。这段时间只用于测试，SDK 不增加固定等待。
 
-**回退**时停止本机组合预览，切回锁定站点或整套上一轮候选。不要将单个改件放进原交付目录。失败现象、输入范围和组合清单见[验证记录](validation.md#视频建链与登记后失败)。
+**回退**时停止本机组合预览，切回锁定站点或整套上一轮候选。不要将单个改件放进原交付目录。原始失败、输入范围和上一批组合见[建链验证记录](validation.md#视频建链与登记后失败)。
 
 ## 软件帧上传与同批绘制异常
 
