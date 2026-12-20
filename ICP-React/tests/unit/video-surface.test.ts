@@ -12,11 +12,20 @@ function fixture() {
   const pool = createVideoSurfaces();
   const created: { width: number }[] = [];
   const lost = vi.fn(() => false);
+  const contexts: { imageSmoothingEnabled: boolean; imageSmoothingQuality: string }[] = [];
   vi.stubGlobal('document', {
     createElement() {
+      // 浏览器重置同一张画布时保留上下文对象，只将绘图参数恢复默认值。
+      const context = {
+        isContextLost: lost,
+        drawImage: vi.fn(),
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: 'low',
+      };
+      contexts.push(context);
       const canvas = {
         width: 0,
-        getContext: () => ({ isContextLost: lost, drawImage: vi.fn() }),
+        getContext: () => context,
       };
       created.push(canvas);
       return canvas;
@@ -28,7 +37,7 @@ function fixture() {
     const target = { drawImage: submit } as unknown as CanvasRenderingContext2D;
     pool.draw(player, target, frame, 1920, 1080, 0, 0, 320, 180);
   }
-  return { draw, release: pool.release, created, lost };
+  return { draw, release: pool.release, created, lost, contexts };
 }
 
 test('嵌套绘制与停止同时发生，两张临时画布分别在读完后才被清空', () => {
@@ -67,4 +76,26 @@ test('上下文失效不提交上一格，恢复后可继续绘制，提交异�
     }),
   ).toThrow('目标画布失效');
   expect(created.map((canvas) => canvas.width)).toEqual([0]);
+});
+
+test('共享表面在写入过程中失效时不交付，恢复后沿用原件平滑设置，不额外申请画布', () => {
+  const { draw, release, created, lost, contexts } = fixture();
+  const first = {};
+  const second = {};
+  const submit = vi.fn();
+  draw(first, submit);
+  // 第一次检查可用，第二次检查模拟图像写入时已失效。后续恢复仍使用同一上下文对象。
+  lost.mockReturnValueOnce(false).mockReturnValueOnce(true);
+  expect(() => draw(second, submit)).toThrow('缩放上下文不可用');
+  expect(submit).toHaveBeenCalledOnce();
+  contexts[0]!.imageSmoothingEnabled = false;
+  contexts[0]!.imageSmoothingQuality = 'low';
+  draw(second, submit);
+  expect(submit).toHaveBeenCalledTimes(2);
+  expect(contexts).toHaveLength(1);
+  expect(contexts[0]).toMatchObject({ imageSmoothingEnabled: true, imageSmoothingQuality: 'high' });
+  release(second);
+  expect(created[0]?.width).toBe(1920);
+  release(first);
+  expect(created[0]?.width).toBe(0);
 });

@@ -23,6 +23,7 @@ async function compare({ path, original }: { path: string; original: string }) {
   const after = (await import(path)) as Module;
   const boxes: HTMLElement[] = [];
   const stage = new Set<HTMLCanvasElement>();
+  const originals = new Map<HTMLCanvasElement, HTMLCanvasElement>();
   const oldDraw = CanvasRenderingContext2D.prototype.drawImage;
   let observing = false;
   let different = 0;
@@ -33,7 +34,10 @@ async function compare({ path, original }: { path: string; original: string }) {
   /** 仅统计最终画布本次实际读取的中间表面。测试持有表面直到确认尺寸归零，防止 GC 掩盖泄漏。 */
   CanvasRenderingContext2D.prototype.drawImage = new Proxy(oldDraw, {
     apply(method, target, args) {
-      if (observing && args[0] instanceof HTMLCanvasElement) stage.add(args[0]);
+      if (args[0] instanceof HTMLCanvasElement) {
+        if (observing) stage.add(args[0]);
+        else originals.set(target.canvas, args[0]);
+      }
       return Reflect.apply(method, target, args);
     },
   });
@@ -103,6 +107,25 @@ async function compare({ path, original }: { path: string; original: string }) {
     const controls = Array.from({ length: 16 }, (_, index) => open(before, 1 + index));
     const players = Array.from({ length: 16 }, (_, index) => open(after, 101 + index));
     players.forEach((player, lane) => measure(controls[lane]!, player, lane, 0));
+    // 同宽赋值会清空画布并重置 2D 状态。只在首轮与下一轮之间执行一次，不把它算成真实显卡掉线。
+    // 同步重置对应的原件中间画布，避免读取到不同的旧像素。Firefox 可能没有原生质量属性，单列是否支持。
+    const shared = Array.from(stage)[0]!;
+    const originalStage = originals.get(controls[0]!.canvas)!;
+    const sharedContext = shared.getContext('2d')!;
+    const controlContext = originalStage.getContext('2d')!;
+    const supported = 'imageSmoothingQuality' in CanvasRenderingContext2D.prototype;
+    const beforeReset = sharedContext.imageSmoothingQuality;
+    shared.width = originalStage.width = 640;
+    const reset = sharedContext.imageSmoothingQuality;
+    measure(controls[0]!, players[0]!, 0, 0);
+    const quality = {
+      supported,
+      beforeReset,
+      reset,
+      original: controlContext.imageSmoothingQuality,
+      resumed: sharedContext.imageSmoothingQuality,
+      smooth: sharedContext.imageSmoothingEnabled,
+    };
     // 单独开一格接收第一张透明输入。原件的中间画布从空白开始，候选刚画过第 16 路实色底图。
     const overlay = open(after, 117);
     const blank = open(before, 17);
@@ -138,6 +161,7 @@ async function compare({ path, original }: { path: string; original: string }) {
       comparisons,
       released,
       colors: colors.size,
+      quality,
     };
   } finally {
     CanvasRenderingContext2D.prototype.drawImage = oldDraw;
@@ -162,15 +186,21 @@ if (process.env.ICP_TEST_SURFACE === '1')
     await page.goto(baseURL!);
     const result = await page.evaluate(compare, { path: new URL(playerPath, baseURL!).href, original });
     writeFileSync('dist/reports/surface-' + browserName + '.json', JSON.stringify(result, null, 2) + '\n');
-    expect(result).toEqual({
+    const { quality, ...rendering } = result;
+    expect(quality.beforeReset).toBe('high');
+    if (quality.supported) expect(quality.reset).toBe('low');
+    expect(quality.original).toBe('high');
+    expect(quality.resumed).toBe(quality.original);
+    expect(quality.smooth).toBe(true);
+    expect(rendering).toEqual({
       concurrent: 1,
       beforeLast: 1,
       resized: [1280],
       direct: 0,
       remaining: 0,
       different: 0,
-      comparisons: 36,
-      released: 36,
+      comparisons: 37,
+      released: 37,
       colors: 16,
     });
   });

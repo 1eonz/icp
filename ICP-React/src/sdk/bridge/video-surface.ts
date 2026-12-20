@@ -34,8 +34,6 @@ export function createVideoSurfaces() {
     canvas.height = height;
     const context = canvas.getContext('2d');
     if (!context) throw new Error('无法创建视频缩放画布');
-    context.imageSmoothingEnabled = true;
-    context.imageSmoothingQuality = 'high';
     return { canvas, context, users: 0, busy: false };
   }
 
@@ -71,10 +69,17 @@ export function createVideoSurfaces() {
     try {
       // 有透明通道或浏览器不报告格式时先清空。若丢失上下文禁止把上一位的内容提交到下一路。
       const format = frame.format;
-      if (slot.context.isContextLost?.()) throw new Error('视频缩放上下文不可用');
+      const context = slot.context;
+      if (context.isContextLost?.()) throw new Error('视频缩放上下文不可用');
+      // 画布重置后会丢失平滑参数，即使底层对象和尺寸没有变化。沿用原件每帧设置的时机，
+      // 不另挂事件监听，防止恢复后的第一路和后续共用表面的窗口长期使用默认低质量。
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = 'high';
       if (format !== 'I420' && format !== 'NV12' && format !== 'I422' && format !== 'I444')
-        slot.context.clearRect(0, 0, width, height);
-      slot.context.drawImage(frame, 0, 0, width, height);
+        context.clearRect(0, 0, width, height);
+      context.drawImage(frame, 0, 0, width, height);
+      // 绘制本身也可能让上下文失效。旧像素属于前一个窗口，不应继续向当前目标提交。
+      if (context.isContextLost?.()) throw new Error('视频缩放上下文不可用');
       target.drawImage(slot.canvas, x, y, outWidth, outHeight);
     } finally {
       slot.busy = false;
