@@ -4,6 +4,21 @@
 
 **默认构建只生成独立 React Demo。** 下文 npm 命令、资源输入和输出路径均以 [ICP-React/](../ICP-React/) 为根。旧源码路径相对同级的只读目录 [eSDK_JS/](../eSDK_JS/)。原 SDK、原 Demo 和业务接入文件按入口整套保留。源码恢复、样本复用、重新编译与正式交付分别记录结果。
 
+## 共享缩放画布重置与恢复
+
+按[独立 SDK 与工作台组合](#独立-sdk-与工作台组合)准备好默认候选和 Demo 后，在同一台电脑依次运行以下命令。浏览器试验用合成帧，比对像素和帧句柄，不启动 16 路独立解码。
+
+```powershell
+npm test -- tests/unit/video-surface.test.ts
+foreach ($browser in @('chrome', 'firefox')) {
+  $env:ICP_BROWSER = $browser
+  npm run test:sdk-bridge -- video-surface.spec.ts
+}
+Remove-Item Env:ICP_BROWSER
+```
+
+检查 `dist/reports/surface-chromium.json` 和 `surface-firefox.json`，同名报告会覆盖。对照的播放器从已核验的原件另行加载。先看 `quality.supported`，然后对比 `quality.reset`、`quality.original` 和 `quality.resumed`。同时确认 `different` 与 `remaining` 为 0。这里的主动同宽重置不能代替显卡失效或[独立显示压力测试](#十六路独立显示的资源保护)。回退用独立 SDK 的 `--no-surface` 或工作台去掉 `--surface`，其余选项保持一致。
+
 ## 上行首包内停止和保活重开
 
 独立 SDK 候选和显式 `--capture` 组合的清单包含 `capture-reentry`。它只改变多窗口 .090 播放器的采集与保活。按[独立构建](#独立-sdk-与工作台组合)准备 RTP 组后执行以下命令。一次只运行一个浏览器。原件按[旧反例](validation.md#上行首包内停止和保活重开)验收。

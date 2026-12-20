@@ -477,6 +477,14 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 **自己验证。** 按[复测命令](build-contract.md#上行首包内停止和保活重开)对照 `capture-reentry-*.json`。查看 `mic.oldSamples`、`silent.restart.remaining` 和 `encoded.firstUnits`。用 320 × 180 合成黑帧时，正常重开的 `nextUnits` 依次为 7、8、5，对应序列参数集、图像参数集和可独立解码的 IDR 图像。首包后停止则只应看见 7，中间的语音仍为载荷类型 8。此处是[本机上行重入实验](validation.md#上行首包内停止和保活重开)，不测量下行延迟。
 
+## 52. 画布还是同一个对象，为什么缩放设置会改变
+
+**从一帧看。** 免插件解码线程将画面句柄 `VideoFrame` 交给主线程。播放器把 640 × 360 的画面缩到 160 × 90，大于两倍缩放时借用同尺寸中间画布，再把结果同步画到当前窗口。中间画布可被下一格复用，显示画布各自独立。[draw](../ICP-React/src/sdk/bridge/video-surface.ts) 不排队、不转移帧，也不改时间戳。调用者负责关闭句柄。
+
+**容易忽略的状态。** 即使两次宽度都是 640，再执行一次 `canvas.width = 640` 也会清掉内容并重置 2D 绘制状态。在支持质量属性的本机 Chrome 中，`imageSmoothingQuality` 由 `high` 回到 `low`。只在创建时设置一次，后续共用该画布的窗口就会一直沿用默认值。现在每次绘制都恢复平滑参数，与原版时机相同。浏览器若在写入前或写入后报告上下文失效，本次停止向目标提交，避免把上一格的内容交给当前格。恢复后依靠下一次正常绘制重新检查。
+
+**自己验证。** 按[复测命令](build-contract.md#共享缩放画布重置与恢复)看 `quality`。支持时应看到重置前、重置后、下一帧三个值依次为 `high`、`low`、`high`。不支持时，普通 JavaScript 属性也能记录字符串，不能据此判断浏览器采用了哪种插值。另看 `released` 和 `remaining`，37 组对照都已归还句柄，最后一位退出后没有保留非零宽度的中间画布。[本机结果](validation.md#共享缩放画布重置与恢复)没有模拟真实显卡掉线，也未证明此前读回黑图的原因。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。
