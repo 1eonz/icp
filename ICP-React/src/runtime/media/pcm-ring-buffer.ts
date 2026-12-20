@@ -140,24 +140,52 @@ export class PcmRingBuffer {
     return removed;
   }
 
-  /** 复制最多指定采样帧，并推进媒体时钟。空缓冲返回 undefined，由渲染器按静音欠载处理。 */
+  /** 播放热路径只读取所需数量，避免每次入队、排程都创建完整统计对象。单位为每声道采样帧。 */
+  get availableFrames() {
+    return this.queuedFrames;
+  }
+
+  /** 用于检测两次入队之间是否发生超限或重叠丢弃，不包含已正常取出的声音。 */
+  get discardedFrames() {
+    return this.droppedFrames;
+  }
+
+  /** 当前排队时长，单位毫秒，不含已经交给 Web Audio 的部分。 */
+  get durationMs() {
+    return (this.queuedFrames * 1000) / this.sampleRateHz;
+  }
+
+  /** 复制最多指定采样帧，并推进媒体时钟。调用方独占返回的数组，空缓冲返回 undefined。 */
   take(maxFrames: number): PcmChunk | undefined {
     if (!Number.isInteger(maxFrames) || maxFrames < 1) throw new Error('PCM 取出帧数必须为正整数');
     const frames = Math.min(maxFrames, this.queuedFrames);
     if (!frames) return undefined;
     const samples = new Float32Array(frames * this.channels);
-    for (let frame = 0; frame < frames; frame++) {
-      const origin = ((this.readFrame + frame) % this.capacityFrames) * this.channels;
-      const destination = frame * this.channels;
-      for (let channel = 0; channel < this.channels; channel++)
-        samples[destination + channel] = this.ring[origin + channel]!;
-    }
     const timestampUs = this.headTimestampUs;
-    if (timestampUs !== undefined) this.headTimestampUs = timestampUs + (frames / this.sampleRateHz) * 1_000_000;
+    this.takeInto(samples, frames);
+    return { samples, frames, timestampUs };
+  }
+
+  /**
+   * 将至多 maxFrames 个完整交错帧复制到调用方的工作区开头，返回实际取出的帧数。不会保存工作区引用。
+   * 空队列返回 0，容量不足先拒绝，不挪动读指针。超出本次有效区间的旧数据不会清零，消费方只读返回长度。
+   */
+  takeInto(target: Float32Array, maxFrames: number) {
+    if (!Number.isInteger(maxFrames) || maxFrames < 1) throw new Error('PCM 取出帧数必须为正整数');
+    const frames = Math.min(maxFrames, this.queuedFrames);
+    if (!frames) return 0;
+    const count = frames * this.channels;
+    if (target.length < count) throw new Error('PCM 输出工作区容量不足');
+    // 交错声道在环中连续排列，一次读取至多跨过一次环尾。避免逐个采样取模或每块创建子视图。
+    const offset = this.readFrame * this.channels;
+    const first = Math.min(count, this.ring.length - offset);
+    for (let i = 0; i < first; i++) target[i] = this.ring[offset + i]!;
+    for (let i = first; i < count; i++) target[i] = this.ring[i - first]!;
+    if (this.headTimestampUs !== undefined) this.headTimestampUs += (frames / this.sampleRateHz) * 1_000_000;
     this.readFrame = (this.readFrame + frames) % this.capacityFrames;
     this.queuedFrames -= frames;
     if (!this.queuedFrames) this.headTimestampUs = undefined;
-    return { samples, frames, timestampUs };
+    return frames;
   }
 
   /** 清除本流的排队样本但保留诊断累计数，便于反复开停后的单路核对。 */
@@ -171,7 +199,7 @@ export class PcmRingBuffer {
   /** 把采样帧深度换算成毫秒，分开报告积压时长和硬件/浏览器自身的输出时延。 */
   get stats(): PcmBufferStats {
     return {
-      queuedMs: (this.queuedFrames * 1000) / this.sampleRateHz,
+      queuedMs: this.durationMs,
       queuedFrames: this.queuedFrames,
       droppedFrames: this.droppedFrames,
       resyncs: this.resyncs,

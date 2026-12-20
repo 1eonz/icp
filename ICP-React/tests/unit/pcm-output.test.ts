@@ -91,6 +91,21 @@ test('初始化失败仍清理已绑定的计时器，清理异常不会取代�
   expect(site.flush).not.toHaveBeenCalled();
 });
 
+/** 旧 init 已经开启定时器，随后候选读取输出节点也可能失败。检查原始异常及迟到的定时回调。 */
+test('旧播放器初始化完成后调度器装配失败，仍收回本次定时器和设备', () => {
+  const site = makeOutput();
+  const failure = new Error('合成增益节点读取失败');
+  Object.defineProperty(site.host, 'gainNode', {
+    get() {
+      throw failure;
+    },
+  });
+  expect(() => initPcmOutput(site.host, {})).toThrow(failure);
+  site.tick();
+  expect(site.destroy).toHaveBeenCalledOnce();
+  expect(site.flush).not.toHaveBeenCalled();
+});
+
 test('候选必须精确匹配原摘要与唯一位置，替换内容按字面写入', async () => {
   const transform = await preparePlayerCandidate({ bounded: false, inlineFix: true });
   expect(() => transform('function UI(A){return A.startsWith(Rg)}')).toThrow('仅支持');

@@ -6,6 +6,25 @@ import { expect, test } from 'vitest';
 import { PcmRingBuffer } from '@/runtime/media/pcm-ring-buffer';
 import { MediaTimestampUnwrapper } from '@/runtime/media/media-timestamp';
 
+/** 四个交错帧从环尾读到环头。容量检查须在读指针、时钟和调用方持有的旧快照发生变化前完成。 */
+test('借用工作区跨环尾保持立体声、部分读取的时间戳和独占切片', () => {
+  const queue = new PcmRingBuffer({ sampleRateHz: 1000, channels: 2, maxBufferMs: 5 });
+  queue.push(Float32Array.of(1, -1, 2, -2, 3, -3, 4, -4), 0);
+  const owned = queue.take(3)!;
+  queue.push(Float32Array.of(5, -5, 6, -6, 7, -7), 4000);
+  const target = new Float32Array(8).fill(99);
+  expect(() => queue.takeInto(target.subarray(0, 5), 3)).toThrow('工作区容量不足');
+  expect(() => queue.takeInto(target, 0)).toThrow('正整数');
+  expect(queue.availableFrames).toBe(4);
+  expect(queue.takeInto(target, 3)).toBe(3);
+  expect(target).toEqual(Float32Array.of(4, -4, 5, -5, 6, -6, 99, 99));
+  expect(queue.durationMs).toBe(1);
+  expect(queue.take(1)).toEqual({ samples: Float32Array.of(7, -7), frames: 1, timestampUs: 6000 });
+  expect(queue.takeInto(target, 4)).toBe(0);
+  expect(queue.discardedFrames).toBe(0);
+  expect(owned.samples).toEqual(Float32Array.of(1, -1, 2, -2, 3, -3));
+});
+
 test('旧 PCM 积压越过容量时只保留最新样本并正确推进播放时间', () => {
   const queue = new PcmRingBuffer({ sampleRateHz: 8000, channels: 1, maxBufferMs: 100 });
   queue.push(new Int16Array(1200).fill(16384), 0);

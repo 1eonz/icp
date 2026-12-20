@@ -65,6 +65,9 @@ export class PcmAudioScheduler {
   private readonly fadeFrames: number;
   private needsFadeIn = false;
   private readonly queue: PcmRingBuffer;
+  // 每路按正常块长申请一次浮点工作区，短尾音共用前半段。设备拥有的 AudioBuffer 必须逐块独立。
+  private readonly blockSamples: number;
+  private scratch?: Float32Array;
   private readonly gainNode: GainNode;
   private readonly analyserNode?: AnalyserNode;
   private readonly activeSources = new Set<AudioBufferSourceNode>();
@@ -106,6 +109,7 @@ export class PcmAudioScheduler {
     this.sampleRateHz = sampleRateHz;
     this.channels = channels;
     this.chunkFrames = chunkFrames;
+    this.blockSamples = chunkFrames * channels;
     this.startDelaySeconds = startDelayMs / 1000;
     this.maxScheduleAheadSeconds = maxScheduleAheadMs / 1000;
     this.maxTotalSeconds = maxTotalDelayMs / 1000;
@@ -125,10 +129,20 @@ export class PcmAudioScheduler {
    */
   push(samples: PcmSamples, timestampUs?: number) {
     this.ensureActive();
-    const previousDrops = this.queue.stats.droppedFrames;
+    const previousDrops = this.queue.discardedFrames;
     this.queue.push(samples, timestampUs);
     this.limitPending(this.context.currentTime);
-    if (this.queue.stats.droppedFrames > previousDrops) this.needsFadeIn = true;
+    if (this.queue.discardedFrames > previousDrops) this.needsFadeIn = true;
+  }
+
+  /** 只返回待提交采样帧数，供尾包检测使用，不分配日志快照。 */
+  protected get pendingFrames() {
+    return this.queue.availableFrames;
+  }
+
+  /** 和 stats.totalPendingMs 使用同一设备时钟与毫秒单位。静音检测和周期追赶只需这个值。 */
+  protected get pendingMs() {
+    return this.queue.durationMs + Math.max(0, (this.nextStartTimeSeconds - this.context.currentTime) * 1000);
   }
 
   /**
@@ -151,8 +165,8 @@ export class PcmAudioScheduler {
     this.ensureActive();
     const nowSeconds = this.context.currentTime;
     const leadSeconds = this.limitPending(nowSeconds);
-    const { queuedFrames, queuedMs } = this.queue.stats;
-    if (queuedFrames < this.chunkFrames) return { status: 'buffering', queuedMs };
+    const queuedMs = this.queue.durationMs;
+    if (this.pendingFrames < this.chunkFrames) return { status: 'buffering', queuedMs };
 
     const contiguous = this.nextStartTimeSeconds > nowSeconds;
     const startTimeSeconds = contiguous ? this.nextStartTimeSeconds : nowSeconds + leadSeconds;
@@ -163,18 +177,20 @@ export class PcmAudioScheduler {
       return { status: 'backpressure', queuedMs, projectedAheadMs: projectedAheadSeconds * 1000 };
     }
 
-    const chunk = this.queue.take(this.chunkFrames);
-    if (!chunk) return { status: 'buffering', queuedMs: this.queue.stats.queuedMs };
+    // 读完才把工作区借出。同步重入时后一次排程必须另取工作区，不能覆盖本次尚未复制的声音。
+    const samples = this.scratch ?? new Float32Array(this.blockSamples);
+    const frames = this.queue.takeInto(samples, this.chunkFrames);
+    this.scratch = undefined;
 
     let source: AudioBufferSourceNode | undefined;
     try {
-      const audioBuffer = this.context.createBuffer(this.channels, chunk.frames, this.sampleRateHz);
+      const audioBuffer = this.context.createBuffer(this.channels, frames, this.sampleRateHz);
       const fadeFrames = this.needsFadeIn || !contiguous ? this.fadeFrames : 0;
       for (let channel = 0; channel < this.channels; channel++) {
         const channelData = audioBuffer.getChannelData(channel);
-        for (let frame = 0; frame < chunk.frames; frame++) {
+        for (let frame = 0; frame < frames; frame++) {
           // 淡入只作用于本路的播放副本，避免改动媒体透传或调试保存的 PCM。
-          const sample = chunk.samples[frame * this.channels + channel]!;
+          const sample = samples[frame * this.channels + channel]!;
           channelData[frame] = frame < fadeFrames ? sample * (frame / fadeFrames) : sample;
         }
       }
@@ -185,7 +201,9 @@ export class PcmAudioScheduler {
       createdSource.connect(this.gainNode);
       if (this.analyserNode) createdSource.connect(this.analyserNode);
       createdSource.onended = () => {
-        this.activeSources.delete(createdSource);
+        // 自然结束也要断开回调闭包。已由销毁路径清理的迟到事件不可再次断开同一节点。
+        if (!this.activeSources.delete(createdSource)) return;
+        createdSource.onended = null;
         try {
           createdSource.disconnect();
         } catch {
@@ -199,13 +217,13 @@ export class PcmAudioScheduler {
 
       return {
         status: 'scheduled',
-        frames: chunk.frames,
+        frames,
         startTimeSeconds,
-        queuedMs: this.queue.stats.queuedMs,
+        queuedMs: this.queue.durationMs,
       };
     } catch (error) {
       // 发生 Web Audio 创建或排程异常时当前块已出队，明确计入失败量，防止调用方误以为仍会播放。
-      this.failedScheduleFrames += chunk.frames;
+      this.failedScheduleFrames += frames;
       this.needsFadeIn = true;
       if (source) {
         this.activeSources.delete(source);
@@ -222,6 +240,9 @@ export class PcmAudioScheduler {
         }
       }
       throw error;
+    } finally {
+      // 异常也只归还本路工作区。若外层已经挂断，不能在收尾阶段重新把数组挂回调度器。
+      if (!this.destroyed) this.scratch = samples;
     }
   }
 
@@ -236,6 +257,7 @@ export class PcmAudioScheduler {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.scratch = undefined;
     this.queue.clear();
     this.nextStartTimeSeconds = 0;
     for (const source of this.activeSources) {

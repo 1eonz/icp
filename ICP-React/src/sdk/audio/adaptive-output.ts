@@ -31,6 +31,8 @@ export class PcmAudioScheduler extends SpeechScheduler {
   /** 设备状态发生切换时清掉上一段语音历史和剩余抵扣，保留已排队的声音和诊断累计值。 */
   private readonly resetOverlap = () => {
     this.catchingUp = false;
+    this.resetQuietRun();
+    this.burstUntilSeconds = 0;
     this.remainingQuietPackets = 0;
     this.overlap.reset();
   };
@@ -70,7 +72,7 @@ export class PcmAudioScheduler extends SpeechScheduler {
       samples instanceof Int16Array &&
       samples.length === 160
     ) {
-      const pending = super.stats.totalPendingMs;
+      const pending = this.pendingMs;
       this.catchingUp = this.catchingUp ? pending > 180 : pending >= 350;
       if (this.catchingUp) {
         // 只有积压达到半秒才尝试 97～120 点长周期，避免普通抖动扩大处理范围。
@@ -95,7 +97,7 @@ export class PcmAudioScheduler extends SpeechScheduler {
   override scheduleNext() {
     if (this.disposed || this.device.state !== 'running' || this.device.currentTime - this.lastInputSeconds < 0.06)
       return super.scheduleNext();
-    const remaining = super.stats.queuedFrames;
+    const remaining = this.pendingFrames;
     const normal = this.chunkFrames;
     if (!remaining || remaining >= normal) return super.scheduleNext();
     // 基类同步取样和提交，不跨异步回调保存临时块长。即使设备拒绝新节点也要恢复下一次的正常节拍。

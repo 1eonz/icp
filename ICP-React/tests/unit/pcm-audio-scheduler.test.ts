@@ -2,8 +2,9 @@
  * 用假的 Web Audio 节点验证 PCM 候选调度的排队上限、交错声道转换和资源释放。
  * 这些合成断言不代表浏览器设备的真实扬声器延迟、硬件输出时延或现场通话体验。
  */
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { PcmAudioScheduler } from '@/runtime/media/pcm-audio-scheduler';
+import { PcmRingBuffer } from '@/runtime/media/pcm-ring-buffer';
 
 /** 以采样帧数计算实际秒数，每个声道独立存储，便于核对去交错和淡入。 */
 class FakeAudioBuffer {
@@ -108,10 +109,10 @@ class FakeAudioContext {
 }
 
 /** 每项测试显式设置队列、块长和排程范围，避免把实验值写成现场默认策略。 */
-function createScheduler(context: FakeAudioContext, channels = 1) {
+function createScheduler(context: FakeAudioContext, channels = 1, sampleRateHz = 1000) {
   return new PcmAudioScheduler({
     context: context as unknown as AudioContext,
-    sampleRateHz: 1000,
+    sampleRateHz,
     channels,
     maxBufferMs: 120,
     chunkMs: 40,
@@ -137,6 +138,65 @@ test('待播队列与 AudioContext 预排程分别有界，超前时保留 PCM �
   context.sources[0]!.finish();
   expect(scheduler.stats.activeSources).toBe(2);
   expect(context.sources[0]!.disconnectCount).toBe(1);
+  // 浏览器仍可能暂时保留已结束节点，节点本身不能再经 onended 引用本路调度器。
+  expect(context.sources[0]!.onended).toBeNull();
+  context.sources[0]!.finish();
+  expect(context.sources[0]!.disconnectCount).toBe(1);
+});
+
+/** 区分临时 PCM 和设备必须独占的声道。测试时钟每次推进 40 ms，模拟单路 1 分钟连续播放。 */
+test('1500 次排程复用本路工作区，不反复创建整块副本和诊断快照', () => {
+  const context = new FakeAudioContext();
+  const scheduler = createScheduler(context, 1, 8000);
+  const packet = new Int16Array(160);
+  const snapshot = vi.spyOn(PcmRingBuffer.prototype, 'stats', 'get');
+  const take = vi.spyOn(PcmRingBuffer.prototype, 'take');
+  // 在设备替身的 createBuffer 内标记必需的分配，只计其余 JavaScript 播放块。
+  let allocated = 0;
+  let deviceBuffer = false;
+  const createBuffer = context.createBuffer.bind(context);
+  context.createBuffer = (...args) => {
+    deviceBuffer = true;
+    try {
+      return createBuffer(...args);
+    } finally {
+      deviceBuffer = false;
+    }
+  };
+  vi.stubGlobal(
+    'Float32Array',
+    new Proxy(Float32Array, {
+      construct(target, args) {
+        if (!deviceBuffer && args[0] === 320) allocated++;
+        return Reflect.construct(target, args);
+      },
+    }),
+  );
+  try {
+    for (let block = 0; block < 1500; block++) {
+      context.currentTime = block * 0.04;
+      // 8 kHz 单声道，两个 160 点的整包交付同一个 40 ms 播放块。
+      scheduler.push(packet.fill(block + 1));
+      scheduler.push(packet);
+      scheduler.scheduleNext();
+      context.sources.at(-1)!.finish();
+    }
+    // 分配数只测排程内的临时数组，设备每块仍有独立声道，不能改写早先已经排入的声音。
+    expect({ allocated, takes: take.mock.calls.length, snapshots: snapshot.mock.calls.length }).toEqual({
+      allocated: 1,
+      takes: 0,
+      snapshots: 0,
+    });
+  } finally {
+    vi.unstubAllGlobals();
+    snapshot.mockRestore();
+    take.mockRestore();
+    scheduler.destroy();
+  }
+  expect(context.sources).toHaveLength(1500);
+  expect(context.sources[0]!.buffer!.getChannelData(0)[319]).toBe(1 / 32768);
+  expect(context.sources[1499]!.buffer!.getChannelData(0)[319]).toBe(1500 / 32768);
+  expect(context.sources.every((source) => source.onended === null && source.disconnectCount === 1)).toBe(true);
 });
 
 test('无可验证媒体时钟时仍按样本容量丢弃旧积压并保持立体声顺序', () => {

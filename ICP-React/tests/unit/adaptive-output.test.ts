@@ -127,7 +127,7 @@ test('全包极差 511 保留原件，达到 512 的方波仍可匹配并使用�
 
 /** 正常播放六包数字静音，设备时间轴最后一块结束于 170 ms。返回空队列，供后续断档对照使用。 */
 function afterPause(gapSeconds: number) {
-  const { player, context } = create();
+  const { player, context, events } = create();
   const quiet = new Int16Array(160).fill(-8);
   for (let i = 0; i < 3; i++) {
     context.currentTime = i * 0.04;
@@ -137,8 +137,20 @@ function afterPause(gapSeconds: number) {
   }
   context.currentTime = 0.17 + gapSeconds;
   expect(player.stats.totalPendingMs).toBe(0);
-  return { player, context, quiet };
+  return { player, context, quiet, events };
 }
+
+/** 设备暂停时可能根本收不到音频包，此时不能依赖后续 push 观察到 suspended 才清掉静音历史。 */
+test('设备无收包暂停再恢复，必须重新保留六个静音包，不复用暂停前的抵扣资格', () => {
+  const { player, context, quiet, events } = afterPause(0.3);
+  context.state = 'suspended';
+  events.dispatchEvent(new Event('statechange'));
+  context.state = 'running';
+  events.dispatchEvent(new Event('statechange'));
+  for (let i = 0; i < 6; i++) player.push(quiet);
+  expect(player.stats).toMatchObject({ queuedFrames: 960, skippedQuietFrames: 0, gapQuietFrames: 0 });
+  player.destroy();
+});
 
 test('设备空播后集中补发静音保留起播块，抵扣最多六包，弱音与原输入仍完整', () => {
   const { player, quiet } = afterPause(1.2);

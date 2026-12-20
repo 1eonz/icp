@@ -34,7 +34,11 @@ npm run preview:bridge -- @options
 
 `npm run test:audio -- --grep '排程分项'` 使用已校验的锁定站点，只为当前 Playwright 响应装配带弱引用的播放调度器，核对包内提示音的静音省略、周期重叠、排程失败与硬上限丢弃。结果写入 `dist/reports/audio-speech-probe-*.json`，不作为独立包的摘要或运行证据。完整独立构建原样回放使用 `npm run test:sdk -- --grep '语音提示'`。
 
+复用浮点工作区和节点释放属于已有的 `pcm-output`，适用于接管播放的基础候选及其派生组合。设备状态变化时清空静音抵扣资格属于 `--speech` 的自适应路径。单独移除 `--speech` 仍保留基础排程器及其工作区，完全回退须切回整套锁定原件。旧上级不新增选项。独立包的 `npm run test:sdk -- --grep '设备无收包'` 观察浏览器暂停、恢复、自然结束与挂断，报告为 `dist/reports/sdk-audio-lifecycle-*.json`。
+
 ### 候选的重复开停与稳态测试
+
+在下方组合参数设置完毕后，`ICP_CALL_ROUNDS=8`、`ICP_CALL_COOL_SECONDS=30` 配合 `npm run test:bridge -- @options --grep '交替开停'` 覆盖 24 次监控、视频电话、会议交替，含 12 次提前挂断。仅重复单路监控使用 `ICP_MEDIA_CYCLES` 与 `test:bridge-cycles`。两者报告分别以 `calls-` 和 `cycles-` 开头，不共用轮数。
 
 `test:bridge-cycles` 的 Chromium 报告增加 `logCalibration`。在全部原始样本采完后，单独清理本机模拟器日志，依次观察空容器、等量纯文本行、带 class 的同一批行及再次清空。按本机校准结果解释 `nonLogNodes`，该字段只扣除了 TreeWalker 看得到的节点。Firefox 没有相同的调试协议，保留原始计数能力，不虚填校准数据。
 

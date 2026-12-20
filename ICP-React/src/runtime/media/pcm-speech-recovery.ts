@@ -38,10 +38,15 @@ export class PcmAudioScheduler extends BoundedScheduler {
     return pendingMs >= quietTargetMs;
   }
 
+  /** 设备暂停期间可能没有任何输入。恢复时从头保留语句间隔，累计诊断数字不清零。 */
+  protected resetQuietRun() {
+    this.quietFrames = 0;
+  }
+
   /** 暂停、带时标、块长不符和任何非静音都交给基类。只在实际播放且已有积压时省去多余的静音包。 */
   override push(samples: PcmSamples, timestampUs?: number) {
     if (!this.stopped && this.clock.state === 'running' && timestampUs === undefined && digitalSilence(samples)) {
-      if (this.quietFrames >= keepQuietFrames && this.shouldSkipQuiet(super.stats.totalPendingMs)) {
+      if (this.quietFrames >= keepQuietFrames && this.shouldSkipQuiet(this.pendingMs)) {
         this.skippedQuietFrames += packetFrames;
         return;
       }

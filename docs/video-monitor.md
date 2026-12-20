@@ -374,6 +374,16 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 执行 `npm run test:sdk -- --grep '16 个播放器'`，在 `dist/reports/sdk-wall-*.json` 中用 `worst.batch` 对照 `timeline` 的同号记录。再看 `afterFirst` 去首批与 `steady` 起点满一秒后的两组统计。首次画布提交可能延后几批才影响唤醒，去掉第一批不一定能把它隔开。若首秒后仍有长间隔，分别查同步工作和迟到是否超出 40 ms。两者可在同一批超期，次数不能相加。[三轮对照](validation.md#16-路独立显示的逐批间隔)仅反映页面交付节奏，无法推断物理屏幕刷新、GPU 瓶颈或完整解码链的流畅度。
 
+### 43. 可以复用哪一段播放内存
+
+多窗口 .090 免插件的下行 PCM 在页面主线程进入 `MspPlayer.handleAudioData`。原上级通知先拿到独立的字节，播放器再按原规则把 8 kHz 单声道的 16 位整数采样交给 [initPcmOutput](../ICP-React/src/sdk/audio/pcm-output.ts)。每 20 ms 一包有 160 个点。播放副本在本路的环形队列内变成浮点数，正常凑齐 320 点排一个 40 ms 块。原录音和上级回调都不借用这里的内存。
+
+[takeInto](../ICP-React/src/runtime/media/pcm-ring-buffer.ts) 把队首复制到本路工作区。读到环尾最多分两段复制，按实际取出的完整声道帧推进读指针和已知时标。容量不足先报错，不消耗输入。`take()` 仍返回独占数组。短尾只有一部分有效，消费时必须遵循返回的帧数，否则上一块残余会被重复播放。
+
+[scheduleNext](../ICP-React/src/runtime/media/pcm-audio-scheduler.ts) 在调用浏览器前临时移走工作区引用，同步填好各声道后才归还。排程失败累计失败帧，`finally` 归还工作区。挂断后不再挂回。浏览器按 `AudioContext.currentTime` 在将来播放，每块仍须有独立的 `AudioBuffer`，提前改写可能破坏已经排入的声音。自然播完清掉 `onended` 并断开节点。挂断还要停止未完节点，断开旧定时回调持有的调度器，最后让原播放器关设备。
+
+暂停设备与暂停收包应分开验证。设备暂停时音频时钟可能停走，期间完全没来包就无法靠 `push` 发现。自适应候选在 [resetOverlap](../ICP-React/src/sdk/audio/adaptive-output.ts) 收到设备状态变化时清掉旧静音和周期匹配历史，不清掉已排队的语音。恢复后重新保留六包数字静音，即 120 ms。用 `npm test -- tests/unit/pcm-audio-scheduler.test.ts tests/unit/adaptive-output.test.ts` 观察模拟一分钟内的临时数组次数及恢复后的 960 点。用 `npm run test:sdk -- --grep '设备无收包'` 观察独立包的真实音频节点及上下文状态。这些数只反映本地排程与资源归属，不能换算成扬声器或网络延迟。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。

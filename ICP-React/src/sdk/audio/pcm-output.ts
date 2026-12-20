@@ -41,8 +41,36 @@ export function initPcmOutput(host: PcmOutputHost, options: unknown): PcmAudioSc
     // suspend 时设备时钟停止，保持环内的最新数据，避免唤醒时浏览器还要处理一串旧节点。
     if (host.audioCtx.state === 'running') scheduler.scheduleNext();
   };
+  // 原 init 后才有完整设备配置。把候选装配一起纳入清理范围，防止装配过程中抛错留下已绑定的计时器。
   try {
     host.init(options);
+    const config = host.option;
+    if (
+      config.inputCodec !== 'Int16' ||
+      config.channels !== 1 ||
+      config.sampleRate !== 8000 ||
+      config.flushTime !== 20 ||
+      config.startDelay !== 0.05 ||
+      typeof config.onended === 'function'
+    ) {
+      host.flush = legacyFlush;
+      return undefined;
+    }
+
+    // 350 ms 用于和上游 bb1bd10 的总时长约束对照。首块提前 50 ms，只允许再排两个 40 ms 块。
+    // 设备变更时原播放器会 destroy 旧实例并创建新实例，两路队列、节点和播放时钟互不共享。
+    scheduler = new PcmAudioScheduler({
+      context: host.audioCtx,
+      sampleRateHz: config.sampleRate,
+      channels: config.channels,
+      chunkMs: 40,
+      startDelayMs: config.startDelay * 1000,
+      maxScheduleAheadMs: 130,
+      maxBufferMs: 350,
+      maxTotalDelayMs: 350,
+      fadeInMs: 2,
+      output: { gain: host.gainNode, analyser: host.analyserNode },
+    });
   } catch (error) {
     // 原 init 先建 interval 再校验编码和创建设备。初始化中断时还没有实例能交给上层 stop。
     stopped = true;
@@ -53,46 +81,17 @@ export function initPcmOutput(host: PcmOutputHost, options: unknown): PcmAudioSc
     }
     throw error;
   }
-
-  const config = host.option;
-  if (
-    config.inputCodec !== 'Int16' ||
-    config.channels !== 1 ||
-    config.sampleRate !== 8000 ||
-    config.flushTime !== 20 ||
-    config.startDelay !== 0.05 ||
-    typeof config.onended === 'function'
-  ) {
-    host.flush = legacyFlush;
-    return undefined;
-  }
-
-  // 350 ms 用于和上游 bb1bd10 的总时长约束对照。首块提前 50 ms，只允许再排两个 40 ms 块。
-  // 设备变更时原播放器会 destroy 旧实例并创建新实例，两路队列、节点和播放时钟互不共享。
-  const output = new PcmAudioScheduler({
-    context: host.audioCtx,
-    sampleRateHz: config.sampleRate,
-    channels: config.channels,
-    chunkMs: 40,
-    startDelayMs: config.startDelay * 1000,
-    maxScheduleAheadMs: 130,
-    maxBufferMs: 350,
-    maxTotalDelayMs: 350,
-    fadeInMs: 2,
-    output: { gain: host.gainNode, analyser: host.analyserNode },
-  });
-  scheduler = output;
   const legacyDestroy = host.destroy;
 
   /** MspPlayer.handleAudioData 已将字节转成完整 Int16 数组。只读该块一次，避免每个包重复拼接历史。 */
   host.feed = (data) => {
-    if (stopped) return;
+    if (stopped || !scheduler) return;
     host.isSupported(data);
     if (data instanceof Int16Array && data.byteOffset === 0 && data.byteLength === data.buffer.byteLength) {
-      output.push(data);
+      scheduler.push(data);
     } else {
       // 原实现对其它视图按整个底层缓冲转换。此处保留旧解释与拒绝条件，不自行截断历史调用。
-      output.push(host.getFormattedValue(data));
+      scheduler.push(host.getFormattedValue(data));
     }
   };
 
@@ -100,12 +99,14 @@ export function initPcmOutput(host: PcmOutputHost, options: unknown): PcmAudioSc
   host.destroy = () => {
     if (stopped) return;
     stopped = true;
+    // feed、flush 和 destroy 只共享这一处引用。即使外部暂存了旧播放器，也不经旧函数继续持有环形队列。
+    const output = scheduler;
     scheduler = undefined;
     try {
-      output.destroy();
+      output?.destroy();
     } finally {
       legacyDestroy.call(host);
     }
   };
-  return output;
+  return scheduler;
 }

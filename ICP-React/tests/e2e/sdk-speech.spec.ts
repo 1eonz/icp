@@ -7,6 +7,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { playerBaseline, playerPath, preparePlayerCandidate } from '../../build/player-candidate';
 import { sha256, targets } from '../../build/runtime';
 import { fixtureScript } from './media-fixture';
+import { audioLifecycle } from './sdk-audio-lifecycle';
 import type { PcmAudioScheduler } from '../../src/sdk/audio/adaptive-output';
 
 /** 独立宿主和计数对照使用相同的本机空白页。诊断组另行装配播放器，不能覆盖独立候选的测试响应。 */
@@ -204,6 +205,35 @@ for (const stalled of [false, true]) {
     );
   }
 }
+
+/** 设备暂停期间完全没有输入，恢复时不能沿用暂停前已保留六包的静音抵扣资格。 */
+test('@media-sdk 设备无收包暂停恢复、自然结束和挂断时的语音节点', async ({ page, browserName, browser, baseURL }) => {
+  const player = (JSON.parse(process.env.ICP_TEST_FILES!) as Record<string, string>)[playerPath]!;
+  const original = player === playerBaseline;
+  await openSpeechHost(page, baseURL!);
+  const result = await page.evaluate(audioLifecycle, { url: new URL(playerPath, baseURL!).href, original });
+  mkdirSync('dist/reports', { recursive: true });
+  const filename = 'dist/reports/sdk-audio-lifecycle-' + browserName + '-' + player.slice(0, 12) + '.json';
+  writeFileSync(filename, JSON.stringify({ version: browser.version(), player, ...result }, null, 2) + '\n');
+  expect(result).toMatchObject({
+    beforePause: 960,
+    afterResume: 960,
+    pauses: [true, false],
+    stops: 1,
+    notifications: 18,
+    natural: { nodes: 6, ended: 6 },
+    activeAtStop: 1,
+    nodes: 7,
+    lateNodes: 0,
+    state: 'closed',
+  });
+  // 锁定版由浏览器回收节点。候选要求自然结束和挂断都主动断开连接并清空节点上的回调。
+  if (!original) {
+    expect(result.natural).toMatchObject({ disconnected: 6, callbacks: 0 });
+    expect(result.disconnected).toBe(7);
+    expect(result.callbacks).toBe(0);
+  }
+});
 
 // 诊断组只在 test:audio 改写已核对的锁定响应。原件和完整独立包继续原样加载，分开写报告。
 for (const language of ['cn', 'en']) {
