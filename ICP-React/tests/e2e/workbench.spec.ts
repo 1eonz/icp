@@ -585,6 +585,12 @@ test('十六路同屏、分组、放大、单路补位与整组早停', async ({
   await expect(wall.getByTestId('draw-stats')).toHaveText(Array(16).fill(/fps/));
   const last = await page.locator('#playerDiv16').elementHandle();
   await select('放大监控墙').click();
+  // 放大后工具栏变成深色。组件库的文字按钮悬停色不能把退出图标和文字变成深蓝色。
+  // 先把鼠标移到真实目标再检查最终前景色，避免只验证未交互时的静态样式。
+  const exit = select('退出放大');
+  await exit.hover();
+  await expect(exit).toHaveCSS('color', 'rgb(245, 250, 255)');
+  await expect(exit.getByText('退出放大', { exact: true })).toBeVisible();
   const measured = await page.evaluate(measurePreviewWall, seconds);
   writeFileSync(
     'dist/reports/' + prefix + 'preview-wall-' + seconds + '.json',

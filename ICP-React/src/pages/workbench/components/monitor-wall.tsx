@@ -183,7 +183,7 @@ function MonitorWall({
               size="small"
               type="text"
               aria-label="十六画面"
-              title="同时查看 16 路"
+              title={onFill ? '只切换为 4×4 布局。添加模拟画面请点「补满 16 路演示」' : '同时查看 16 路'}
               aria-pressed={size === 16}
               onClick={() => showGrid(16)}
             >
@@ -200,7 +200,10 @@ function MonitorWall({
               title={expanded ? '退出放大（Esc）' : '放大监控墙'}
               onClick={(event) => onToggle(event.currentTarget)}
               icon={expanded ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-            />
+            >
+              {/* 仅靠对角箭头不容易发现退出入口。桌面显示动作名称，窄屏继续保留图标和无障碍名称。 */}
+              <span className={styles.layoutLabel}>{expanded ? '退出放大' : '放大'}</span>
+            </Button>
           )}
           <Button size="small" type="text" disabled={!active.length} onClick={() => active.forEach(onStop)}>
             全部释放

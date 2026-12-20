@@ -1944,7 +1944,10 @@
     border-color: #425979;
     // 避免组件库从亮底渐变到暗底期间，工具图标和按钮文字短暂失去对比度。
     transition: none;
-    &:hover:not(:disabled) {
+    // 组件库的文字按钮会在悬停时恢复亮色主题的深前景。放大后需要同时指定图标与文字的前景色。
+    &:hover:not(:disabled),
+    &:active:not(:disabled) {
+      color: #f5faff;
       background: #29476d;
     }
     &[aria-pressed='true'] {
