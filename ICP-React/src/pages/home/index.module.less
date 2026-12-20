@@ -80,12 +80,20 @@
     margin-top: 12px;
   }
 }
-.start {
+.choices {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 26px;
+}
+.start,
+.preview {
   width: fit-content;
   justify-content: center;
-  padding: 13px 24px;
+  min-height: 46px;
+  padding: 10px 20px;
   border-radius: 6px;
-  margin-top: 28px;
   color: #fff;
   font-weight: 600;
   background: #2459d3;
@@ -94,7 +102,19 @@
     background: #1949be;
   }
   > span {
-    font-size: 20px;
+    font-size: 14px;
+  }
+}
+// 快速监控是可选的离线操作，入口与按接口手动调试并排，避免把自动登录当成使用前提。
+.preview {
+  color: #2459d3;
+  background: white;
+  border: 1px solid #708bc8;
+  > span {
+    font-size: 18px;
+  }
+  &:hover {
+    background: #f3f7ff;
   }
 }
 
@@ -184,9 +204,20 @@
       font-size: 12px;
     }
   }
-  .start {
+  .choices {
     margin-top: 16px;
-    width: 100%;
+    display: grid;
+    grid-template-columns: 1.1fr 1fr;
+    gap: 8px;
+    a {
+      width: 100%;
+      padding-inline: 6px;
+      gap: 6px;
+      font-size: 14px;
+    }
+    @media (max-width: 360px) {
+      grid-template-columns: 1fr;
+    }
   }
   .demo {
     padding: 12px;

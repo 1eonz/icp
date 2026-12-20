@@ -1,16 +1,17 @@
 /** 选中的接口保留原签名，参数编辑、重置和触发互相独立，展示原样例依据与适用模式。 */
 import { useState } from 'react';
 import { Button, Input, Select } from 'antd';
-import { CaretRightOutlined, CodeOutlined } from '@ant-design/icons';
+import { CaretRightOutlined, CodeOutlined, ReloadOutlined, StopOutlined } from '@ant-design/icons';
 import type { ApiEntry } from '@/contracts/mock';
 import { eventsFor } from '@/contracts/events';
 import type { Action, Fields } from '@/contracts/runtime';
-import type { Snapshot } from '@/session';
+import { isActive, isCameraQuery, type Snapshot } from '@/session';
 import type { Services } from '@/services';
-import { containers, methodOf, monitorInput, parseInput } from '@/services/monitor';
+import { methodOf, monitorHosts, monitorInput, parseInput } from '@/services/monitor';
 import { dispatchDraft, dispatchInput, dispatchKind, type DispatchDraft, type DispatchKind } from '@/services/dispatch';
 import { latestDispatch } from '@/session/dispatch-progress';
 import DispatchFields, { dispatchLabels } from './dispatch-fields';
+import { menuGroups, menuTitle } from '../menu-titles';
 import styles from '../index.module.less';
 
 interface Props {
@@ -27,6 +28,13 @@ interface Props {
   onDraft: (value: string) => void;
   onTarget: (to: string) => void;
   onFormat: (fmt: string) => void;
+  onSlot: (slot: number) => void;
+  onLogin: () => void;
+  onShowDevices: () => void;
+  onNumber: (number: string) => void;
+  number?: string;
+  onAdvanced: (advanced: boolean) => void;
+  advanced: boolean;
   onError: (message: string) => void;
 }
 
@@ -67,11 +75,17 @@ export default function Editor({
   onDraft,
   onTarget,
   onFormat,
+  onSlot,
+  onLogin,
+  onShowDevices,
+  onNumber,
+  number,
+  onAdvanced,
+  advanced,
   onError,
 }: Props) {
   const [scenario, setScenario] = useState<Action['scenario']>('normal');
   const [text, setText] = useState(() => draft ?? JSON.stringify(entry.sample.input, null, 2));
-  const [advanced, setAdvanced] = useState(false);
   const method = methodOf(entry);
   const monitor = method === 'video.monitorVideo';
   const poll = method === 'video.videoPoll';
@@ -80,37 +94,76 @@ export default function Editor({
   const rehearse = mock && state.mode === 'explore_more';
   const phone = rehearse && method === 'video.dialVideo';
   const conference = rehearse && method === 'conf.joinConf';
-  const [number, setNumber] = useState(() => String(entry.sample.input.to ?? entry.sample.input.confId ?? ''));
+  const initialNumber = String(entry.sample.input.to ?? entry.sample.input.confId ?? '');
+  const mediaNumber = number ?? initialNumber;
   const dispatch = mock ? dispatchKind(method) : undefined;
   const progress = dispatch && latestDispatch(state.dispatch, dispatch);
   const values = dispatchValues ?? dispatchDraft(entry);
   const media = monitor || phone || conference;
   const quick = media || !!dispatch;
-  const destination = monitor ? target : number;
-  const isAuth = method === 'auth.unifiedLogin' || method === 'auth.unifiedLogout';
+  const destination = monitor ? target : mediaNumber;
+  const hosts = monitorHosts(state);
+  const occupied = new Map(state.calls.filter(isActive).map((call) => [call.container, call]));
+  const current = occupied.get(hosts[slot]!);
+  const showStop =
+    current &&
+    (monitor ? !current.preview : phone ? current.preview === 'video' : conference && current.preview === 'conference');
+  const cameraQuery = isCameraQuery(method);
+  // 切到另一种查询时仍可看上次的设备列表，但不能把旧数量写成当前表单的返回结果。
+  const hasDevices =
+    cameraQuery &&
+    state.queryStatus === 'complete' &&
+    state.cameras.length > 0 &&
+    state.queryId === state.latestOperations[entry.id];
   const allowed = entry.sample.modes.includes(state.mode);
   const events = eventsFor(entry);
   const simple = quick && !advanced;
   // 短信回放只触发离线样例。真实入口保留原来的 JSON 编辑和明确的调用动作。
-  let executeLabel = mock ? '回放接口' : '调用原接口';
+  let executeLabel = mock ? '发送' : '调用原接口';
   if (simple && dispatch) executeLabel = dispatchLabels[dispatch][1];
   else if (simple) executeLabel = monitor ? '开始监控' : phone ? '发起点呼' : '加入会议';
-  const disabled = state.status !== 'ready' || (!mock && !state.isLoggedIn) || !allowed || (!mock && isAuth) || poll;
+  const disabled = state.status !== 'ready' || (!mock && !state.isLoggedIn) || !allowed || poll;
   /** 首次展开 JSON 时带上用户的窗口和目标，后续切换保留手工参数，重新填充由用户主动触发。 */
   const [hasDraft, setHasDraft] = useState(draft !== undefined);
   function populate() {
     let input = entry.sample.input;
     if (monitor) input = monitorInput(entry, target, slot, state.mode, fmt);
     if (dispatch) input = dispatchInput(entry, values);
-    if (phone || conference) input = services.video.rehearsalInput(phone ? 'video' : 'conference', number, slot, fmt);
+    if (phone || conference)
+      input = services.video.rehearsalInput(phone ? 'video' : 'conference', mediaNumber, slot, fmt);
     const json = JSON.stringify(input, null, 2);
     setText(json);
     onDraft(json);
     setHasDraft(true);
   }
+  /** 重置当前输入，不覆盖另一种编辑方式的草稿。真机监控目标保持空白，不把模拟号带到原版表单。 */
+  function reset() {
+    onError('');
+    setScenario('normal');
+    if (!simple) {
+      const json = JSON.stringify(
+        monitor ? monitorInput(entry, mock ? '8801001' : '', 0, state.mode) : entry.sample.input,
+        null,
+        2,
+      );
+      setText(json);
+      onDraft(json);
+      setHasDraft(true);
+      return;
+    }
+    if (dispatch) onDispatchChange(dispatchDraft(entry));
+    if (media) {
+      onFormat('1080P');
+      onSlot(0);
+      if (monitor) onTarget(mock ? initialNumber : '');
+      else onNumber(initialNumber);
+    }
+  }
+  /** 只在首次打开 JSON 时从快捷表单填充，避免切换时静默丢弃手改内容。 */
   function toggleAdvanced() {
     if (!advanced && !hasDraft) populate();
-    setAdvanced(!advanced);
+    onAdvanced(!advanced);
+    onError('');
   }
   /** 快捷入口才组合业务缺省；手工输入经过语法与关联字段检查后保持原类型。 */
   function execute() {
@@ -118,10 +171,9 @@ export default function Editor({
       onError('');
       if (simple && dispatch) services.invoke(entry, dispatchInput(entry, values), scenario);
       else if (simple && monitor) services.video.monitor(target.trim(), slot, fmt, scenario);
-      else if (simple) services.video.rehearse(phone ? 'video' : 'conference', number.trim(), slot, fmt, scenario);
+      else if (simple) services.video.rehearse(phone ? 'video' : 'conference', mediaNumber.trim(), slot, fmt, scenario);
       else {
         const input: Fields = parseInput(text);
-        if (mock && isAuth && input.password) throw new Error('离线回放不需要密码，请留空。');
         services.invoke(entry, input, scenario);
       }
     } catch (error) {
@@ -132,16 +184,18 @@ export default function Editor({
   return (
     <section className={styles.editor} aria-label="接口参数">
       <div className={styles.heading}>
-        <h2>{simple ? '调用参数' : '接口参数'}</h2>
+        <h2 className={styles.methodTitle}>
+          <span>{menuGroups[entry.sourceDomain]} /</span> {menuTitle(entry)}
+        </h2>
         <div className={styles.actions}>
           {quick && (
             <Button size="small" type="text" icon={<CodeOutlined aria-hidden="true" />} onClick={toggleAdvanced}>
               {advanced ? '快捷参数' : '编辑 JSON'}
             </Button>
           )}
-          {!simple && (
+          {quick && !simple && (
             <Button size="small" type="text" onClick={populate}>
-              {quick ? '按快捷参数重填' : '恢复样例'}
+              按快捷参数重填
             </Button>
           )}
         </div>
@@ -150,6 +204,17 @@ export default function Editor({
         <code>{state.profile === 'ump' && !mock && monitor ? 'ump.monitor.dial(…)' : entry.call}</code>
         <span>{entry.sample.toWorker ? 'ID ' + entry.sample.toWorker.operateId : '页面处理'}</span>
       </div>
+      <div className={styles.inputBar}>
+        <h3>输入{simple ? '' : ' · JSON'}</h3>
+        {monitor && simple && (
+          <Button type="link" size="small" onClick={onShowDevices}>
+            从设备目录选择
+          </Button>
+        )}
+        <Button size="small" type="text" icon={<ReloadOutlined aria-hidden="true" />} onClick={reset}>
+          重置
+        </Button>
+      </div>
       {monitor && advanced && (
         <p className={styles.info}>本次以 JSON 中的号码和容器为准。更换设备后可点击「按快捷参数重填」。</p>
       )}
@@ -157,7 +222,9 @@ export default function Editor({
         <p className={styles.info}>
           {advanced
             ? '手工 JSON 仅回放接口样例。切回快捷参数可演练接通与释放。'
-            : '离线演练使用校准图，不访问麦克风和摄像头。请先释放其他通话。'}
+            : phone
+              ? '发起后约 6 秒接通，可随时挂断。离线演练不使用麦克风和摄像头。'
+              : '加入后约 2 秒接通，离会只退出本端。离线演练不使用麦克风和摄像头。'}
         </p>
       )}
       {!mock && state.profile === 'ump' && monitor && (
@@ -197,8 +264,8 @@ export default function Editor({
             <Input
               aria-label={conference ? '会议号码' : '目标号码'}
               value={destination}
-              onChange={(e) => (monitor ? onTarget(e.target.value) : setNumber(e.target.value))}
-              placeholder="选择设备或输入号码"
+              onChange={(e) => (monitor ? onTarget(e.target.value) : onNumber(e.target.value))}
+              placeholder={monitor ? '选择设备或输入号码' : '输入模拟号码'}
             />
           </label>
           <label>
@@ -214,13 +281,30 @@ export default function Editor({
             />
           </label>
           <label>
-            播放容器
-            <Input aria-label="播放容器" value={containers[slot]} readOnly />
+            播放窗口
+            <select
+              className={styles.windowSelect}
+              aria-label="播放窗口"
+              value={slot}
+              onChange={(event) => onSlot(Number(event.target.value))}
+            >
+              {hosts.map((host, index) => (
+                <option key={host} value={index}>
+                  窗口 {index + 1} · {occupied.has(host) ? '使用中' : '空闲'} · {host}
+                </option>
+              ))}
+            </select>
           </label>
         </div>
       ) : (
         <>
-          <p className={styles.info}>{entry.sample.summary}</p>
+          {!quick && (
+            <p className={styles.info} title={entry.sample.summary}>
+              {method === 'query.queryCameras'
+                ? '按旧版方式一次查询可见设备。需要分批读取时，选择「查询摄像头（分页）」。'
+                : entry.sample.summary}
+            </p>
+          )}
           <Input.TextArea
             value={text}
             onChange={(e) => {
@@ -229,11 +313,29 @@ export default function Editor({
             }}
             aria-label="接口参数 JSON"
             spellCheck={false}
-            rows={6}
+            rows={cameraQuery ? 4 : 8}
             className={styles.json}
           />
         </>
       )}
+      {!state.isLoggedIn && (
+        <div className={styles.loginPrompt}>
+          {state.pageRole === 'secondary' ? (
+            '请在主标签页登录。'
+          ) : (
+            <>
+              登录后即可使用业务功能。
+              <Button type="link" size="small" onClick={onLogin}>
+                去登录
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+      {simple && (phone || conference) && !showStop && (occupied.size > 0 || state.poll.phase !== 'idle') && (
+        <p className={styles.warning}>请先停止轮巡、释放当前画面或结束通话，再开始演练。</p>
+      )}
+      {poll && <p className={styles.warning}>视频轮巡仅在多窗口 SDK 的免插件模式 explore_more 中可用。</p>}
       <div className={styles.execute}>
         {mock && (
           <Select
@@ -244,6 +346,16 @@ export default function Editor({
           />
         )}
         <span title={entry.sample.source.join(' · ')}>{allowed ? entry.sample.source[0] : '此模式不可用'}</span>
+        {simple && showStop && current && (
+          <Button
+            danger
+            icon={<StopOutlined aria-hidden="true" />}
+            disabled={current.stopRequested}
+            onClick={() => services.video.stop(current)}
+          >
+            {conference ? '离开会议' : phone ? '挂断点呼' : '停止监控'}
+          </Button>
+        )}
         <Button
           type="primary"
           icon={<CaretRightOutlined aria-hidden="true" />}
@@ -253,13 +365,20 @@ export default function Editor({
           {executeLabel}
         </Button>
       </div>
-      {!mock && isAuth && <p className={styles.info}>请在上方使用专用登录或登出操作。</p>}
+      {hasDevices && (
+        <div className={styles.loginPrompt}>
+          已载入 {state.cameras.length} 台摄像头，选择设备后即可开始监控。
+          <Button type="link" size="small" onClick={onShowDevices}>
+            查看设备
+          </Button>
+        </div>
+      )}
       {events.length > 0 && (
         <details className={styles.conditions}>
           <summary>相关事件（{events.length}）</summary>
           <p>
             {mock
-              ? '以下是原接口可能产生的事件。离线样例只回放已记录的通知，实际顺序见调试记录。'
+              ? '以下是原接口可能产生的事件。离线样例只回放已记录的通知，实际顺序见事件日志。'
               : '调用前登记当前入口支持的事件。接口回执和后续通知分别记录。'}
           </p>
           <ol>

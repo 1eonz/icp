@@ -117,7 +117,13 @@ ICP-React/
 
 ### 怎样选择入口、编辑和切换画面
 
-[首页](../ICP-React/src/pages/home/index.tsx)按 SDK、UMP 和媒体实验区分入口，可直接启动离线监控。[工作台](../ICP-React/src/pages/workbench/index.tsx)顶部选择模式与登录，左侧查询设备或接口，中间先选业务、编辑参数并执行，再看监控墙，右侧按请求、回执、事件和错误查看详情。离线目录支持 Ctrl+K，非认证 JSON 按记录编号在当前文档内保留，切换运行时不继承。窗口保持稳定的 ID，筛选与清日志不影响活动通话。放大单路时只暂停不可见的离线测试源并归还其画布缓冲，不销毁挂载点，不干预真实播放器。
+[首页](../ICP-React/src/pages/home/index.tsx)分开提供手动 SDK 调试、自动监控演示、独立 UMP 和媒体实验。[工作台](../ICP-React/src/pages/workbench/index.tsx)按旧多窗口 Demo 默认选中统一登录，主动运行演示或已继承登录的次标签页可直接进入监控。PC 左侧查接口或设备，中间按顺序显示接口、输入、执行、输出和监控墙，右侧查日志。窄屏先显示当前表单，通过分区按钮定位目录、画面和记录。使用方式见[操作指南](demo-quick-start.md)。
+
+[目录](../ICP-React/src/pages/workbench/components/api-menu.tsx)按来源域 `sourceDomain` 还原 10 个分组，中文标题仅供检索和展示。业务始终传原始 `ApiEntry`，跨域查询、调用签名、同名样例编号不变。离线支持 Ctrl+K，非鉴权 JSON 按样例编号在当前文档内保留，切换运行时不继承。真实登录只经原连接表单，手动选项不会启动登录或开流。
+
+[页面会话](../ICP-React/src/session/index.ts)发起时把样例编号对应到本地操作号，随后才做同步拒绝判断或交给运行时。[输出](../ICP-React/src/pages/workbench/read-output.ts)只从现有脱敏日志匹配最新一次调用的回执或错误，不再缓存回调对象。旧调用逆序到达、多次回调和持续通知都能从时间线核对。原 UMP 的监控、释放、登出没有传入单次回调，仅标注请求已记录。清空日志同时清除输出索引，保留通话、请求路由与播放器。
+
+`query.queryCameras` 和 `query.queryCamerasV1` 各自保留参数、回执与操作号。设备列表只采用最后发起的查询，分页接口在缺少 `_listTotal` 时可读取 `totalNum`，均只用 `list` 的实际明细。[自动演示](../ICP-React/src/hooks/use-demo.ts)只接受本次查询的结果，手动新查询或登出后不再代为打开第一路。
 
 [监控墙](../ICP-React/src/pages/workbench/components/monitor-wall.tsx)将离线画布和本轮播放分开管理。`Sample` 随通话保留画布，`PreviewRun` 只在窗口可见时持有测试源和帧率统计。切回多画面后重新采样，页面会话仍保留首次接通和首绘时间。`explore_more` 多窗口 SDK 可在 16 个稳定挂载点之间选择 1、4 或 16 个同时显示，插件与 UMP 保留原范围。补满按钮仅在离线且没有轮巡或演练占用时使用。一个页面共用一份校准图和编码器，各窗口独立解码、绘制和释放，最后一个订阅退出才销毁源。
 

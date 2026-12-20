@@ -1,9 +1,9 @@
 /** 查询结果与接口目录共用侧栏，筛选只改变列表，不干扰通话与消息订阅。 */
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Input, Select, type InputRef } from 'antd';
+import { useEffect, useRef, useState } from 'react';
+import { Button, Input, type InputRef } from 'antd';
 import { SearchOutlined, VideoCameraOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons';
 import type { ApiEntry } from '@/contracts/mock';
-import { filterCatalog, findDuplicates } from '@/runtime/mock/catalog';
+import ApiMenu from './api-menu';
 import type { Snapshot } from '@/session';
 import { containers } from '@/services/monitor';
 import styles from '../index.module.less';
@@ -11,30 +11,31 @@ import styles from '../index.module.less';
 interface Props {
   state: Snapshot;
   catalog: ApiEntry[];
-  selected: string;
+  selected?: ApiEntry;
+  /** 一键演示和手动查询成功后可直接转到设备，其余情况保持操作者选择的目录。 */
+  api: boolean;
+  onChange: (api: boolean) => void;
   onSelect: (entry: ApiEntry) => void;
   onTarget: (target: string) => void;
   onQuery: () => void;
   target: string;
 }
-const domains: Record<string, string> = {
-  auth: '认证',
-  query: '查询',
-  video: '视频',
-  voice: '语音',
-  conf: '会议',
-  group: '群组',
-  device: '设备',
-  sms: '短信',
-  gis: '定位',
-  ai: 'AI',
-};
-
-/** 目录按真实 dispatch 域筛选。不可调用的样例保留可读，方便核对模式差异和原页面功能。 */
-export default function Directory({ state, catalog, selected, onSelect, onTarget, onQuery, target }: Props) {
-  const [api, setApi] = useState(false);
-  const [search, setSearch] = useState('');
-  const [domain, setDomain] = useState('');
+/** 两个目录分别保存关键字，查询摄像头时不能误用方法名把全部设备过滤掉。 */
+export default function Directory({
+  state,
+  catalog,
+  selected,
+  api,
+  onChange,
+  onSelect,
+  onTarget,
+  onQuery,
+  target,
+}: Props) {
+  const [apiSearch, setApiSearch] = useState('');
+  const [deviceSearch, setDeviceSearch] = useState('');
+  const search = api ? apiSearch : deviceSearch;
+  const setSearch = api ? setApiSearch : setDeviceSearch;
   const searchRef = useRef<InputRef>(null);
   // 使用带修饰键的组合，避免输入中文、编辑 JSON 或操作原 UMP 组件时被单字符快捷键抢焦点。
   useEffect(() => {
@@ -50,11 +51,6 @@ export default function Directory({ state, catalog, selected, onSelect, onTarget
     document.addEventListener('keydown', focusSearch);
     return () => document.removeEventListener('keydown', focusSearch);
   }, [state.source]);
-  const rows = useMemo(() => {
-    const matches = filterCatalog(catalog, search);
-    return domain ? matches.filter((row) => row.domain === domain) : matches;
-  }, [catalog, search, domain]);
-  const matches = useMemo(() => findDuplicates(catalog), [catalog]);
   const cameras = state.cameras.filter((row) => row.name.includes(search) || row.target.includes(search));
   // 只标记本页普通监控的接通窗口。不能用设备列表推断在线状态，也不能把视频电话和轮巡算进来。
   const watching = new Map<string, number>();
@@ -65,23 +61,11 @@ export default function Directory({ state, catalog, selected, onSelect, onTarget
   return (
     <aside id="device-directory" tabIndex={-1} className={styles.directory} aria-label="目录">
       <div className={styles.tabs}>
-        <button
-          aria-pressed={!api}
-          onClick={() => {
-            setApi(false);
-            setSearch('');
-          }}
-        >
-          设备目录
-        </button>
-        <button
-          aria-pressed={api}
-          onClick={() => {
-            setApi(true);
-            setSearch('');
-          }}
-        >
+        <button type="button" aria-pressed={api} onClick={() => onChange(true)}>
           接口目录
+        </button>
+        <button type="button" aria-pressed={!api} onClick={() => onChange(false)}>
+          设备目录
         </button>
       </div>
       <div className={styles.search}>
@@ -91,67 +75,24 @@ export default function Directory({ state, catalog, selected, onSelect, onTarget
           aria-keyshortcuts={state.source === 'mock' ? 'Control+k Meta+k' : undefined}
           suffix={state.source === 'mock' ? <kbd>Ctrl K</kbd> : undefined}
           prefix={<SearchOutlined />}
-          placeholder={api ? '方法名、用途' : '名称、号码'}
+          placeholder={api ? '接口名称或方法' : '设备名称或号码'}
           allowClear
           value={search}
           onChange={(e) => setSearch(e.target.value)}
         />
       </div>
       {api ? (
-        <>
-          <div className={styles.directoryMeta}>
-            <Select
-              aria-label="业务域"
-              size="small"
-              value={domain}
-              onChange={setDomain}
-              options={[
-                { label: '全部业务', value: '' },
-                ...Object.entries(domains).map(([value, label]) => ({ label, value })),
-              ]}
-            />
-            <span>
-              {rows.length} / {catalog.length} 条
-            </span>
-          </div>
-          <div className={styles.directoryRows} data-testid="api-list">
-            {rows.map((row) => {
-              const count = matches.get(row.domain + '.' + row.method)?.length;
-              return (
-                <button
-                  key={row.id}
-                  data-testid={'api-' + row.id}
-                  aria-pressed={selected === row.id}
-                  onClick={() => onSelect(row)}
-                >
-                  <span>
-                    <b>{row.method}</b>
-                    <small>
-                      {domains[row.domain] ?? row.domain} {count ? row.occurrence + '/' + count : ''}
-                      {row.method === 'videoPoll'
-                        ? ' · 页面功能'
-                        : !row.sample.modes.includes(state.mode)
-                          ? ' · 模式不适用'
-                          : ''}
-                    </small>
-                  </span>
-                  <RightOutlined />
-                </button>
-              );
-            })}
-            {!rows.length && <p className={styles.empty}>没有匹配的接口</p>}
-          </div>
-        </>
+        <ApiMenu catalog={catalog} selected={selected} mode={state.mode} search={search} onSelect={onSelect} />
       ) : (
         <>
           <div className={styles.directoryMeta}>
             <span>{state.cameras.length ? '明细 ' + state.cameras.length + ' / 总数 ' + state.total : '摄像头'}</span>
             <Button
-              icon={<ReloadOutlined />}
+              icon={<ReloadOutlined aria-hidden="true" />}
               size="small"
               type="link"
               loading={state.queryStatus === 'loading'}
-              disabled={!state.isLoggedIn}
+              disabled={!state.isLoggedIn || state.authBusy}
               onClick={onQuery}
             >
               查询摄像头
@@ -182,16 +123,20 @@ export default function Directory({ state, catalog, selected, onSelect, onTarget
                   ? '登录后可查询摄像头。'
                   : search
                     ? '没有匹配的设备'
-                    : state.queryStatus === 'complete'
-                      ? '本次查询没有返回摄像头。'
-                      : '点击「查询摄像头」加载设备。'}
+                    : state.queryStatus === 'loading'
+                      ? '正在查询摄像头…'
+                      : state.queryStatus === 'failed'
+                        ? '查询失败，请检查日志后重新查询。'
+                        : state.queryStatus === 'complete'
+                          ? '本次查询没有返回摄像头。'
+                          : '点击「查询摄像头」加载设备。'}
               </p>
             )}
           </div>
         </>
       )}
       <p className={styles.directoryFoot}>
-        {state.source === 'mock' ? '样例已使用虚构的账号和设备名。' : '仅在已授权环境中执行真实调用。'}
+        {api ? '选择接口，编辑参数后发送。' : '选择摄像头后，点「开始监控」打开画面。'}
       </p>
     </aside>
   );

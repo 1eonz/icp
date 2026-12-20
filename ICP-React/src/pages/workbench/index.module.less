@@ -134,7 +134,7 @@
 }
 .bar {
   gap: 18px;
-  padding: 8px 20px;
+  padding: 7px 20px;
   color: @quiet;
   background: white;
   border-bottom: 1px solid @line;
@@ -177,6 +177,12 @@
   color: #31546b;
   background: #e0edf6;
   border-bottom-color: #d0e1ed;
+  line-height: 1.7;
+  a {
+    display: inline-block;
+    font-weight: 600;
+    margin-inline-start: 4px;
+  }
 }
 // 提示放在真实登录表单内，窄屏会独占一行，避免把说明挤到提交按钮之后。
 .loginWarning {
@@ -199,6 +205,9 @@
   flex-direction: column;
   gap: 12px;
   padding: 14px 18px;
+  > div {
+    min-width: 0;
+  }
 }
 .wall,
 .directory,
@@ -247,6 +256,20 @@
 }
 .wall {
   border-radius: 8px;
+  // 文字根据监控墙本身的空间收放。放大时仍用同一批 DOM，列宽不受外部侧栏影响。
+  container-type: inline-size;
+  .actions {
+    flex-wrap: wrap;
+    min-width: 0;
+    button {
+      gap: 4px;
+    }
+  }
+  @container (max-width: 740px) {
+    .layoutLabel {
+      display: none;
+    }
+  }
 }
 .heading,
 .directoryMeta,
@@ -279,7 +302,7 @@
   top: 0;
   display: flex;
   flex-direction: column;
-  height: calc(100dvh - 101px);
+  height: calc(100dvh - 105px);
   min-height: 530px;
   overflow: hidden;
 }
@@ -412,6 +435,119 @@
     }
   }
 }
+
+// 菜单层级沿用旧版业务组。窄栏中文优先，下一行始终可核对真正的英文方法，长名称自然换行。
+.apiList {
+  overflow: auto;
+  overscroll-behavior: contain;
+  flex: 1;
+  min-height: 0;
+  padding: 0 10px 12px;
+}
+.menuGroup {
+  h3,
+  button {
+    margin: 0;
+    width: 100%;
+    border: 0;
+    text-align: left;
+    background: transparent;
+    color: @ink;
+    border-radius: 5px;
+  }
+  button:hover {
+    background: #f4f7fc;
+  }
+  button:focus-visible {
+    outline: 2px solid @accent;
+    outline-offset: -2px;
+  }
+  h3,
+  .groupTitle {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 41px;
+    font-size: 14px;
+    font-weight: 600;
+    padding: 8px 12px;
+    > span {
+      color: @quiet;
+      font-size: 11px;
+    }
+    small {
+      margin-left: auto;
+      color: @quiet;
+      font-size: 12px;
+      font-weight: 400;
+    }
+    &[aria-expanded='true'] > span {
+      transform: rotate(90deg);
+    }
+  }
+  &[data-current='true'] .groupTitle {
+    color: @accent;
+  }
+  h3 {
+    color: @quiet;
+    font-size: 12px;
+    min-height: 32px;
+  }
+  .menuItem {
+    position: relative;
+    min-height: 48px;
+    padding: 8px 10px 8px 33px;
+    line-height: 1.45;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    small {
+      display: block;
+      margin-top: 2px;
+      font:
+        12px/1.4 Consolas,
+        'Microsoft YaHei',
+        monospace;
+      color: @quiet;
+    }
+    em {
+      font-size: 12px;
+      color: @quiet;
+      font-style: normal;
+    }
+    &[aria-pressed='true'] {
+      background: @selected;
+      color: @accent;
+      font-weight: 600;
+      &::before {
+        content: '';
+        position: absolute;
+        left: 12px;
+        top: 12px;
+        bottom: 12px;
+        width: 3px;
+        border-radius: 2px;
+        background: @accent;
+      }
+    }
+  }
+}
+.directoryMeta > button,
+.logFilter button,
+.responseBar button {
+  min-height: 30px;
+  padding: 2px 4px;
+  background: transparent;
+  border: 0;
+  color: @accent;
+  font-size: 13px;
+  &:hover {
+    text-decoration: underline;
+  }
+}
+.directoryMeta > button:disabled {
+  color: @quiet;
+}
+
 .empty {
   padding: 32px 15px;
   color: @quiet;
@@ -696,9 +832,12 @@
 /* 请求示例与回执各自滚动，超长 JSON 可换行复制，播放过程中不会扩展父级宽度。 */
 .editor {
   padding: 0 18px 12px;
-  border-radius: 0 0 8px 8px;
+  .actions {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
   .heading {
-    padding: 8px 0;
+    padding: 12px 0 10px;
     min-height: 40px;
   }
 }
@@ -718,6 +857,176 @@
     white-space: nowrap;
   }
 }
+
+// 左侧选接口，中间先输入后输出。输入框和“发送”共用当前接口上下文，改参数时不移动右侧日志。
+.editor .heading .methodTitle {
+  display: flex;
+  gap: 7px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  min-width: 0;
+  font-size: 17px;
+  line-height: 1.45;
+  > span {
+    margin: 0;
+    font-size: 13px;
+    color: @quiet;
+  }
+}
+.editor .inputBar,
+.logFilter,
+.responseBar,
+.nextStep,
+.loginPrompt {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.editor .inputBar {
+  margin-top: 10px;
+  min-height: 34px;
+  h3 {
+    font-size: 14px;
+    margin: 0 auto 0 0;
+    font-weight: 650;
+  }
+  button {
+    min-height: 30px;
+    padding-inline: 6px;
+  }
+}
+.account {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 400px;
+  color: @quiet;
+  margin-top: 8px;
+  font-size: 13px;
+  gap: 8px;
+}
+.editor .authHint,
+.nextStep p,
+.editor .warning,
+.loginPrompt {
+  font-size: 13px;
+  line-height: 1.65;
+  color: @quiet;
+  margin-top: 8px;
+  overflow-wrap: anywhere;
+}
+.loginPrompt {
+  padding: 8px 12px;
+  gap: 4px;
+  color: #314e7b;
+  background: #f3f7ff;
+  button {
+    min-height: 28px;
+  }
+}
+.editor .warning {
+  color: #943a18;
+}
+.nextStep {
+  justify-content: space-between;
+  padding-block: 20px 8px;
+  strong {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: #11675c;
+  }
+  p {
+    margin-top: 4px;
+  }
+}
+.windowSelect {
+  min-width: 0;
+  width: 100%;
+  min-height: 34px;
+  border: 1px solid #a6b5cb;
+  border-radius: 5px;
+  background: white;
+  color: @ink;
+  padding-inline: 8px;
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+// 输出只显示当前编号的脱敏回执。JSON 独立滚动，避免摄像头明细把正在显示的监控墙推到多屏之后。
+.response {
+  border-top: 1px solid @line;
+  background: white;
+  border-radius: 0 0 8px 8px;
+  padding: 5px 18px 7px;
+  > div > p {
+    padding: 8px 0 12px;
+    font-size: 13px;
+    color: @quiet;
+    line-height: 1.6;
+  }
+  pre {
+    margin: 4px 0 8px;
+    padding: 12px;
+    max-height: clamp(160px, 30vh, 340px);
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: #254068;
+    background: #f5f7fc;
+    border-radius: 5px;
+    font:
+      13px/1.6 Consolas,
+      'Microsoft YaHei',
+      monospace;
+  }
+}
+.responseBar {
+  min-height: 32px;
+  gap: 4px 12px;
+  button:first-child {
+    display: flex;
+    gap: 7px;
+    align-items: center;
+    font-size: 14px;
+    font-weight: 650;
+    padding-left: 0;
+    color: @ink;
+    > span {
+      font-size: 11px;
+    }
+    &[aria-expanded='false'] > span {
+      transform: rotate(-90deg);
+    }
+  }
+  > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-right: auto;
+    font-size: 12px;
+    color: @quiet;
+    &[data-outcome='received'] {
+      color: #11675c;
+    }
+    &[data-outcome='failed'] {
+      color: #a43032;
+    }
+    code {
+      color: @quiet;
+      font:
+        12px Consolas,
+        monospace;
+    }
+  }
+}
+.logFilter {
+  justify-content: space-between;
+  background: @selected;
+  padding: 3px 14px;
+  color: #254068;
+  font-size: 13px;
+}
+
 // 调度表单和编辑器共用字号。计数紧邻正文标签，窄屏允许折行，避免和号码抢占输入宽度。
 // 状态和关联表单使用同一行，窄屏可换行。结果只占用参数区，不挪动播放器挂载点。
 .followUp {
@@ -784,9 +1093,9 @@
 }
 .parameters {
   display: grid;
-  grid-template-columns: 1.4fr 1fr 1fr;
+  grid-template-columns: 1.25fr 0.85fr 1.25fr;
   gap: 12px;
-  margin-top: 11px;
+  margin-top: 5px;
   label {
     min-width: 0;
     font-size: 12px;
@@ -802,6 +1111,7 @@
   color: @quiet;
   line-height: 1.65;
   padding: 10px 0;
+  overflow-wrap: anywhere;
 }
 .json {
   font:
@@ -834,8 +1144,11 @@
   gap: 10px;
   font-size: 12px;
   color: @quiet;
-  > button {
+  > button:first-of-type {
     margin-left: auto;
+  }
+  > button {
+    min-height: 36px;
   }
 }
 .logPanel .heading {
@@ -930,7 +1243,7 @@
     monospace;
 }
 
-/* 中等宽度把诊断放在下一行。窄屏保留目录、参数、画面、记录的顺序，避免隐藏真实挂载点。 */
+/* 中等宽度把诊断放在下一行。窄屏优先显示当前操作，目录由吸顶栏直接跳转，挂载点不移出原树。 */
 @media (max-width: 1100px) {
   .layout {
     grid-template-columns: 240px minmax(0, 1fr);
@@ -950,13 +1263,24 @@
   .bar {
     gap: 10px;
     flex-wrap: wrap;
+    // 平板横屏为说明文字留两行宽度，不把最后一个入口挤到下一行。
+    @media (min-width: 761px) {
+      > span:nth-child(2) {
+        flex: 1 1 140px;
+        line-height: 1.5;
+      }
+      .spacer {
+        display: none;
+      }
+    }
   }
 }
 @media (max-width: 760px) {
   // 手机竖排时画面和日志常在两屏之外。分区栏随页面滚动吸顶，定位时为它保留可见高度。
   .jump {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     position: sticky;
     top: 0;
     z-index: 8;
@@ -1035,19 +1359,30 @@
   .bar .spacer {
     display: none;
   }
-  // 将模式和演示放在第一行，另两项保留足够触控面积，避免链接只剩一项换行。
+  // 模式单独占行，另外三个动作共用一行。保留原枚举和真实联调警告，避免首屏只有导航。
   .bar {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: auto repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding-block: 6px;
+    &:not(:has(> a + a)) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
     > a {
-      min-height: 34px;
+      min-height: 38px;
+      gap: 3px;
       justify-content: center;
     }
     .mode {
+      grid-column: 1/-1;
       min-height: 34px;
+      width: 100%;
+      min-width: 0;
+      text-overflow: ellipsis;
     }
     > button {
-      min-height: 34px;
+      min-height: 38px;
+      padding-inline: 9px;
     }
   }
   .bar > span:nth-child(2) {
@@ -1057,50 +1392,38 @@
   }
   .layout {
     grid-template-columns: minmax(0, 1fr);
+    // 支持 reading-flow 的浏览器按可见行导航；其它浏览器仍可用分区按钮聚焦各区域。
+    reading-flow: grid-rows;
     gap: 10px;
     padding: 10px;
   }
   .center {
+    order: -1;
     padding: 0;
   }
   .shortcuts {
-    grid-auto-flow: row;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    // 七项用四列再三列，避免最后一项单独一行。三字以上按钮在小窗口只显示文字。
-    &:has(button:nth-child(7)):not(:has(button:nth-child(8))) {
-      grid-template-columns: repeat(12, minmax(0, 1fr));
-      button {
-        grid-column: span 3;
-      }
-      button:nth-child(n + 5) {
-        grid-column: span 4;
-      }
-      button:nth-child(3) span,
-      button:nth-child(4) span {
-        display: none;
-      }
-    }
-    // 离线九项为三行三列，八项为两行四列。不要让第九项单独占一行。
-    &:has(button:nth-child(8)):not(:has(button:nth-child(9))) {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      button span {
-        display: none;
-      }
-    }
+    // 常用入口沿用桌面顺序。横向滑动或 Tab 可到其余快捷项，完整业务始终可在目录内检索。
+    grid-auto-columns: minmax(max-content, 1fr);
+    overflow-x: auto;
+    scrollbar-width: thin;
     padding: 0 4px;
     button {
-      min-height: 38px;
-      gap: 5px;
+      min-height: 44px;
+      padding-inline: 7px;
+      gap: 4px;
+      white-space: nowrap;
     }
   }
   .directory {
     position: static;
     min-height: 0;
     height: auto;
-    max-height: 355px;
+    // 竖屏一次看清五条离线明细。较小设备限制列表本身的高度，分区导航和搜索框仍在视口内。
+    max-height: min(80svh, 580px);
   }
-  .directoryRows {
-    max-height: 178px;
+  .directoryRows,
+  .apiList {
+    max-height: clamp(190px, 44svh, 410px);
     flex: auto;
   }
   .directoryFoot {
@@ -1171,6 +1494,32 @@
   .editor {
     padding: 0 12px 12px;
   }
+  .response {
+    padding-inline: 12px;
+  }
+  .menuGroup .groupTitle,
+  .execute > button,
+  .nextStep > button {
+    min-height: 44px;
+  }
+  .editor .inputBar {
+    gap: 4px;
+  }
+  .editor .heading .methodTitle {
+    font-size: 16px;
+  }
+  .editor .account {
+    max-width: none;
+  }
+  .actions .fillDemo {
+    order: 5;
+  }
+  .page .wall .actions {
+    gap: 2px;
+  }
+  .page .wall .actions > button {
+    padding-inline: 5px;
+  }
   .signature {
     gap: 4px;
     code {
@@ -1185,6 +1534,30 @@
   }
   .connect {
     padding: 12px;
+  }
+}
+// 小手机与横屏面板压缩空隙，保留全部字段和按钮字号，确保首次进入能直接看到登录动作。
+@media (max-width: 1100px) and (max-height: 650px) {
+  .top {
+    min-height: 46px;
+    padding-block: 5px;
+  }
+  .layout,
+  .center {
+    padding-block: 4px;
+  }
+  .editor {
+    .heading {
+      padding-block: 4px;
+    }
+    .inputBar,
+    .account,
+    .execute {
+      margin-top: 4px;
+    }
+    .account {
+      gap: 4px;
+    }
   }
 }
 // 离线放大仅改变当前文档内布局。保留原宿主和画布节点，不使用会重置画布的门户或窗口重建。
@@ -1247,6 +1620,8 @@
   .actions button,
   .channelPicker button {
     color: #e4edfb;
+    // 放大时清除补满按钮的亮色底，避免浅色文字在深色工具栏中变成白底白字。
+    background: transparent;
     border-color: #425979;
     // 避免组件库从亮底渐变到暗底期间，工具图标和按钮文字短暂失去对比度。
     transition: none;
@@ -1328,4 +1703,17 @@
 .page .screen button:focus-visible {
   outline: 2px solid #bde7ff;
   outline-offset: -3px;
+}
+// 深色标题栏和浅底分区各自保留明确的键盘焦点，避免吸顶栏或滚动容器将焦点边框裁掉。
+.page .top :is(a, button):focus-visible {
+  outline-color: #bde7ff;
+}
+.page .layout :is(aside, [role='region']):focus-visible {
+  outline: 2px solid @accent;
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .page :is(.bar, .directory, .shortcuts, .editor, .logPanel, .actions) :is(button, a, input, textarea) {
+    transition: none;
+  }
 }

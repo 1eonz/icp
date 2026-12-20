@@ -14,29 +14,47 @@ const kinds: Record<string, string> = {
   info: '提示',
 };
 
-export default function LogPanel({ logs, onClear }: { logs: LogEntry[]; onClear: () => void }) {
+interface Props {
+  logs: LogEntry[];
+  operation?: string;
+  onShowAll: () => void;
+  onClear: () => void;
+}
+
+/** 默认保留全部事件。按操作号查看时只筛选本地已有的关联记录，不为原 SDK 的全局事件补造编号。 */
+export default function LogPanel({ logs, operation, onShowAll, onClear }: Props) {
   const [kind, setKind] = useState('all');
   const [pinned, setPinned] = useState<number>();
-  const list = logs.filter((row) => kind === 'all' || row.phase === kind);
+  const scoped = operation ? logs.filter((row) => row.id === operation) : logs;
+  const list = scoped.filter((row) => kind === 'all' || row.phase === kind);
   const current = list.find((row) => row.key === pinned) ?? list[0];
   return (
-    <aside id="debug-log" tabIndex={-1} className={styles.logPanel} aria-label="调试记录">
+    <aside id="debug-log" tabIndex={-1} className={styles.logPanel} aria-label="事件日志">
       <div className={styles.heading}>
         <h2>
-          调试记录 <span>{logs.length}</span>
+          事件日志 <span>{scoped.length}</span>
         </h2>
         <Button
           type="text"
           size="small"
-          icon={<ClearOutlined />}
+          icon={<ClearOutlined aria-hidden="true" />}
           onClick={() => {
             setPinned(undefined);
+            onShowAll();
             onClear();
           }}
         >
           清空
         </Button>
       </div>
+      {operation && (
+        <div className={styles.logFilter}>
+          <span>仅看 {operation}</span>
+          <button type="button" onClick={onShowAll}>
+            显示全部记录
+          </button>
+        </div>
+      )}
       <div className={styles.tabs}>
         {['all', 'request', 'callback', 'event', 'error'].map((tab) => (
           <button
@@ -65,7 +83,15 @@ export default function LogPanel({ logs, onClear }: { logs: LogEntry[]; onClear:
             <b>{row.title}</b>
           </button>
         ))}
-        {!list.length && <p className={styles.empty}>暂无{kind === 'all' ? '调试' : kinds[kind]}记录</p>}
+        {!list.length && (
+          <p className={styles.empty}>
+            {operation && !scoped.length
+              ? '该操作已超出日志保留范围。'
+              : kind === 'all'
+                ? '发起调用后，这里会按时间列出请求、回执和事件。'
+                : '暂无' + kinds[kind] + '记录'}
+          </p>
+        )}
       </div>
       <div className={styles.detailHeader}>
         <span>

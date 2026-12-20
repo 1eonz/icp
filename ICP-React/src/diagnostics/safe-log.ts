@@ -9,6 +9,8 @@ export interface LogEntry {
   key: number;
   id: string;
   phase: string;
+  /** 仅用于输出区区分拒绝和普通回执。与会话的错误判断保持一致，不留存原始返回对象。 */
+  rejected?: boolean;
   title: string;
   content: string;
   time: string;

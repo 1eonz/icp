@@ -17,6 +17,8 @@ import styles from '../index.module.less';
 
 interface Props {
   state: Snapshot;
+  /** 只在离线、无活动普通通话且当前业务无需画面时隐藏。仍保留全部播放器宿主。 */
+  hidden: boolean;
   /** 仅改变离线播放墙的展示区域。原组件管理的播放器不额外覆盖尺寸、快捷键或指针事件。 */
   expanded: boolean;
   onToggle?: (button: HTMLElement) => void;
@@ -98,7 +100,7 @@ function channel(slot: number) {
 }
 
 /** 窗口顺序固定。单路放大时保留挂载点和 SDK 子节点，隐藏的离线源单独停止生产。 */
-function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded, onToggle, onFill }: Props) {
+function MonitorWall({ state, hidden, selected, onSelect, onStop, onFirstDraw, expanded, onToggle, onFill }: Props) {
   const [single, setSingle] = useState(false);
   // 单画面只暂时覆盖当前布局，双击返回时恢复原四格或十六格。四格跟随选择所在的连续分组。
   const [grid, setGrid] = useState<4 | 16>(4);
@@ -118,7 +120,7 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
   const flow = original && state.profile === 'sdk' && state.mode === 'wssflow';
   const windowMode = original && state.mode === 'window';
   return (
-    <section id="monitor-wall" tabIndex={-1} className={styles.wall} aria-label="视频监控">
+    <section id="monitor-wall" hidden={hidden} tabIndex={-1} className={styles.wall} aria-label="视频监控">
       <div className={styles.heading}>
         <h2>
           视频监控{' '}
@@ -127,6 +129,20 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
           </span>
         </h2>
         <div className={styles.actions}>
+          {/* 补位与切换布局是两件事。普通布局也给出明确入口，只有点击此按钮才提交空窗口的模拟请求。 */}
+          {wide && onFill && (
+            <Button
+              size="small"
+              className={styles.fillDemo}
+              onClick={() => {
+                showGrid(16);
+                onFill();
+              }}
+              title="切换至 4×4，并用本地模拟号码填入空闲窗口"
+            >
+              补满 16 路演示
+            </Button>
+          )}
           <Button
             size="small"
             type="text"
@@ -135,7 +151,9 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
             aria-pressed={single}
             onClick={() => setSingle(true)}
             icon={<BorderOutlined />}
-          />
+          >
+            <span className={styles.layoutLabel}>单画面</span>
+          </Button>
           <Button
             size="small"
             type="text"
@@ -144,7 +162,9 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
             aria-pressed={size === 4}
             onClick={() => showGrid(4)}
             icon={<AppstoreOutlined />}
-          />
+          >
+            <span className={styles.layoutLabel}>四画面</span>
+          </Button>
           {wide && (
             <Button
               size="small"
@@ -154,7 +174,7 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
               aria-pressed={size === 16}
               onClick={() => showGrid(16)}
             >
-              4×4
+              4×4<span className={styles.layoutLabel}>十六画面</span>
             </Button>
           )}
           {onToggle && (
@@ -241,7 +261,8 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
                   onClick={() => onStop(call)}
                   disabled={call.stopRequested}
                 >
-                  <CloseOutlined /> <span>释放</span>
+                  <CloseOutlined />{' '}
+                  <span>{call.preview === 'conference' ? '离会' : call.preview === 'video' ? '挂断' : '释放'}</span>
                 </button>
               )}
             </div>
@@ -270,11 +291,6 @@ function MonitorWall({ state, selected, onSelect, onStop, onFirstDraw, expanded,
               </option>
             ))}
           </select>
-        )}
-        {wide && size === 16 && onFill && (
-          <Button size="small" className={styles.fillDemo} onClick={onFill} title="用本地模拟号码填入空闲窗口">
-            补满 16 路演示
-          </Button>
         )}
         {single && !original ? (
           <div className={styles.channelPicker} role="group" aria-label="单画面选路">

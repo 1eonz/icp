@@ -24,7 +24,7 @@ import {
 } from '@ant-design/icons';
 import Brand from '@/components/brand';
 import type { Runtime } from '@/contracts/runtime';
-import { profileModes, type ApiEntry } from '@/contracts/mock';
+import { profileModes, type ApiEntry, type MultiMode } from '@/contracts/mock';
 import { useWorkbench } from '@/hooks/use-workbench';
 import { useDemo } from '@/hooks/use-demo';
 import { isActive, type PageSession } from '@/session';
@@ -36,6 +36,8 @@ import MonitorWall from './components/monitor-wall';
 import PollPanel from './components/poll-panel';
 import LogPanel from './components/log-panel';
 import Editor from './components/editor';
+import ResponsePanel from './components/response-panel';
+import SessionForm from './components/session-form';
 import styles from './index.module.less';
 
 interface Props {
@@ -43,6 +45,13 @@ interface Props {
   runtime: Runtime;
   demo: boolean;
 }
+
+/** 文案说明模式差别，select 的 value 仍为 SDK 原枚举，不能把中文标签写到参数里。 */
+const modeNames: Record<MultiMode, string> = {
+  explore_more: '免插件多窗口',
+  window: '插件弹窗',
+  wssflow: '插件取流',
+};
 
 /** 常用操作指向原目录的精确方法。点击仅选择，必须再次确认执行，不会因切换标签自动呼叫。 */
 const shortcuts = [
@@ -76,6 +85,9 @@ function revealSection(id: string) {
 export default function Workbench({ session, runtime, demo }: Props) {
   const { state, catalog, services, error, retry } = useWorkbench(session);
   const mock = state.source === 'mock';
+  // 按旧版默认先打开鉴权。唯有主动进入的一键演示和已继承登录的页面直接打开监控。
+  const [apiDirectory, setApiDirectory] = useState(!demo);
+  const [operation, setOperation] = useState<string>();
   const [selected, setSelected] = useState('');
   const [target, setTarget] = useState(mock ? '8801001' : '');
   const [fmt, setFmt] = useState('1080P');
@@ -89,9 +101,25 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   // 快捷参数和手改 JSON 按接口独立保存，页面退出后不保留正文。
   const [dispatchDrafts, setDispatchDrafts] = useState<Record<string, DispatchDraft>>({});
+  // 离线点呼和会议号码分开保存，切换业务时不能把会议号填入点呼。选择设备时回到可见的快捷字段。
+  const [numbers, setNumbers] = useState<Record<string, string>>({});
+  const [advanced, setAdvanced] = useState(false);
   const { running, begin } = useDemo(state, services, demo);
   const monitor = catalog.find((entry) => methodOf(entry) === 'video.monitorVideo');
-  const entry = catalog.find((row) => row.id === selected) ?? monitor;
+  const login = catalog.find((item) => methodOf(item) === 'auth.unifiedLogin');
+  // 继承主标签登录只决定初次选中项。将它固定为普通选择，避免接任主标签时切回鉴权、丢失编辑焦点。
+  if (!selected && monitor && state.isLoggedIn && state.pageRole === 'secondary') setSelected(monitor.id);
+  const entry = catalog.find((row) => row.id === selected) ?? (demo ? monitor : login);
+  const method = entry ? methodOf(entry) : '';
+  const isLogin = method === 'auth.unifiedLogin';
+  const isLogout = method === 'auth.unifiedLogout';
+  const mediaEntry = ['video.monitorVideo', 'video.dialVideo', 'conf.joinConf'].includes(method);
+  // 空画面不挤占登录和非视频业务空间。真实宿主和活动通话始终保留在原 DOM 位置。
+  const showWall =
+    !mock ||
+    mediaEntry ||
+    expanded ||
+    state.calls.some((call) => isActive(call) && monitorHosts(state).includes(call.container));
   const showPoll = entry?.method === 'videoPoll' && state.profile === 'sdk' && state.mode === 'explore_more';
   const polling = state.poll.phase !== 'idle';
   const role = { main: '主标签页', secondary: '次标签页', sdk: 'SDK 管理' }[state.pageRole];
@@ -127,20 +155,117 @@ export default function Workbench({ session, runtime, demo }: Props) {
 
   /** 仅改变当前编辑的接口，保留监控窗口及事件记录。 */
   function selectApi(item: ApiEntry, reveal = true) {
+    if (item.id !== entry?.id) setAdvanced(false);
     setSelected(item.id);
     setIssue('');
-    if (reveal) document.getElementById('operation')?.scrollIntoView({ block: 'nearest' });
+    if (reveal) {
+      const region = document.getElementById('operation');
+      if (window.matchMedia('(max-width: 760px)').matches) revealSection('operation');
+      else if (region && region.getBoundingClientRect().top < 0) region.scrollIntoView({ block: 'start' });
+    }
   }
+  /** 按原菜单选择，不拼接脚本表达式。查询、呼叫和登录仍要经过独立的执行动作。 */
+  function chooseMethod(method: string) {
+    const item = catalog.find((row) => methodOf(row) === method);
+    if (item) selectApi(item, false);
+  }
+
+  /** 从登录结果或设备目录查询走历史 queryCameras。仅用户主动查询时切换到列表，不代为打开视频。 */
+  function queryDevices() {
+    if (!services || !state.isLoggedIn || state.queryStatus === 'loading') return;
+    setApiDirectory(false);
+    if (isLogin || isLogout) chooseMethod('query.queryCameras');
+    services.query.cameras();
+    // 先等待登录表单换为查询表单。窄屏的设备目录在其下方，过早滚动会定位在旧高度上。
+    if (window.matchMedia('(max-width: 760px)').matches) requestAnimationFrame(() => revealSection('device-directory'));
+  }
+
+  /** 点击演示明确切回监控参数，保证示例首路与表单窗口一致。手填 JSON 继续独立保存。 */
+  function startDemo() {
+    setAdvanced(false);
+    setApiDirectory(false);
+    setSlot(0);
+    setTarget('8801001');
+    setFmt('1080P');
+    chooseMethod('video.monitorVideo');
+    begin();
+  }
+
+  /** 只有明确点击输出旁的按钮才改变日志范围。移动端把焦点交给记录区，保留当前播放器。 */
+  function inspect(id: string) {
+    setOperation(id);
+    requestAnimationFrame(() => revealSection('debug-log'));
+  }
+
+  /** 切到设备目录后选择目标即可回到监控。窄屏下将查询结果滚入视口。 */
+  function showDevices() {
+    setApiDirectory(false);
+    revealSection('device-directory');
+  }
+
   /** 优先分配空窗口，避免选择第二个设备时覆盖已接通的第一路。 */
   function chooseDevice(to: string) {
+    setAdvanced(false);
     setTarget(to);
-    setSelected(monitor?.id || '');
+    if (monitor) selectApi(monitor);
     const free = (name: string) => !state.calls.some((call) => isActive(call) && call.container === name);
     const containers = monitorHosts(state);
     if (!free(containers[slot]!)) {
       const available = containers.findIndex(free);
       if (available >= 0) setSlot(available);
     }
+  }
+
+  /** 轮巡有独立表单。普通表单以样例 ID 隔离输入，鉴权再按登录状态重建以丢弃认证草稿。 */
+  function renderParameters() {
+    if (showPoll) return null;
+    if (!entry || !services)
+      return <p className={styles.empty}>{error ? '请在上方重试加载目录。' : '正在读取接口样例…'}</p>;
+    if (isLogin || isLogout) {
+      return (
+        <SessionForm
+          key={entry.id + (state.isLoggedIn ? '-ready' : '-guest')}
+          entry={entry}
+          state={state}
+          services={services}
+          onLogin={() => chooseMethod('auth.unifiedLogin')}
+          onQuery={apiDirectory ? queryDevices : undefined}
+          onError={setIssue}
+        />
+      );
+    }
+    return (
+      <Editor
+        key={entry.id}
+        entry={entry}
+        services={services}
+        state={state}
+        slot={slot}
+        target={target}
+        fmt={fmt}
+        number={numbers[entry.id]}
+        onNumber={(value) => setNumbers((previous) => ({ ...previous, [entry.id]: value }))}
+        advanced={advanced}
+        onAdvanced={setAdvanced}
+        draft={drafts[entry.id]}
+        dispatchValues={dispatchDrafts[entry.id]}
+        onRelated={(kind) => {
+          // 仅切换表单。保留独立草稿，挂断、退出及取消订阅仍须用户明确执行。
+          const next = catalog.find((item) => methodOf(item) === dispatchMethods[kind]);
+          if (next) selectApi(next, false);
+        }}
+        onDispatchChange={(next) => setDispatchDrafts((previous) => ({ ...previous, [entry.id]: next }))}
+        onDraft={(text) => {
+          if (entry.domain !== 'auth' && mock) setDrafts((previous) => ({ ...previous, [entry.id]: text }));
+        }}
+        onFormat={setFmt}
+        onTarget={setTarget}
+        onSlot={setSlot}
+        onLogin={() => chooseMethod('auth.unifiedLogin')}
+        onShowDevices={showDevices}
+        onError={setIssue}
+      />
+    );
   }
 
   return (
@@ -152,7 +277,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
         </a>
         <strong>{title}</strong>
         <span className={styles.source} data-real={!mock}>
-          {mock ? '离线 Mock' : '原运行时'}
+          {mock ? '离线演示' : '原运行时'}
         </span>
         <div className={styles.spacer} />
         <span className={styles.role} data-testid="page-role">
@@ -167,13 +292,15 @@ export default function Workbench({ session, runtime, demo }: Props) {
             登出
           </Button>
         ) : (
-          mock && (
+          login &&
+          !isLogin &&
+          !error && (
             <Button
-              type="primary"
-              onClick={() => services?.auth.login('8800001', '')}
-              disabled={!services || state.pageRole !== 'main' || state.authBusy}
+              onClick={() => (mock ? services?.auth.login('8800001', '') : selectApi(login))}
+              disabled={!services || state.authBusy || (mock && state.pageRole !== 'main')}
+              title={mock ? '使用默认模拟账号登录，保留当前参数' : '返回原版连接和登录表单'}
             >
-              Mock 登录
+              {mock ? '离线登录' : '返回登录'}
             </Button>
           )
         )}
@@ -189,21 +316,23 @@ export default function Workbench({ session, runtime, demo }: Props) {
           >
             {profileModes[state.profile].map((mode) => (
               <option key={mode} value={mode}>
-                {mode}
+                {modeNames[mode]} · {mode}
               </option>
             ))}
           </select>
         ) : (
           <span>{state.mode}</span>
         )}
-        <span>{mock ? '本地测试源 · 不连接 MSP，切换模式将重新进入' : '原脚本可能连接真实业务环境。'}</span>
+        <span>
+          {mock ? '本地样例，不连接服务器或 MSP。切换模式将刷新。' : '原版联调可能连接真实服务，仅使用获准的测试环境。'}
+        </span>
         <div className={styles.spacer} />
         {mock && (
           <Button
-            type="primary"
+            type="default"
             icon={<PlayCircleOutlined aria-hidden="true" />}
-            size="small"
-            onClick={begin}
+            onClick={startDemo}
+            loading={running}
             disabled={
               running ||
               polling ||
@@ -223,45 +352,51 @@ export default function Workbench({ session, runtime, demo }: Props) {
         )}
         <a href={mock ? './index.html?runtime=original' : './index.html'}>
           <SwapOutlined />
-          {mock ? '原版联调' : '返回 Mock'}
+          {mock ? '原版联调' : '返回离线演示'}
         </a>
       </div>
-      {!mock && <Connection state={state} services={services} runtime={runtime} />}
       {mock && state.profile === 'ump' && (
-        <div className={styles.note}>当前回放 ICPSDK 底层样例。切换到「原版联调」可加载 UMPSDK 及其独立组件。</div>
+        <div className={styles.note}>
+          此页回放 UMP 底层接口样例。要按旧版 Multi-Window 操作或查看 16 路监控，请进入
+          <a href="../../sdk/multi/index.html" target="_blank" rel="noreferrer">
+            多窗口 SDK ↗
+          </a>
+          。
+        </div>
       )}
       {error && <Alert type="error" title={error} action={<Button onClick={retry}>重试</Button>} />}
-      {(state.error || issue) && (
+      {state.error && !issue && (
         <Alert
           showIcon
           type="warning"
-          title={issue || state.error}
+          title={state.error}
           closable
-          onClose={() => {
-            session.dismiss();
-            setIssue('');
-          }}
+          onClose={session.dismiss}
           action={
             mock && state.status === 'failed' ? <Button onClick={() => location.reload()}>重新进入</Button> : undefined
           }
         />
       )}
       <nav className={styles.jump} aria-label="工作台分区">
-        {destinations.map(([id, text, Icon]) => (
-          <button key={id} type="button" aria-controls={id} onClick={() => revealSection(id)}>
-            <Icon aria-hidden="true" />
-            {text}
-          </button>
-        ))}
+        {destinations
+          .filter(([id]) => id !== 'monitor-wall' || showWall)
+          .map(([id, text, Icon]) => (
+            <button key={id} type="button" aria-controls={id} onClick={() => revealSection(id)}>
+              <Icon aria-hidden="true" />
+              {text}
+            </button>
+          ))}
       </nav>
       <div className={styles.layout}>
         <Directory
           state={state}
           catalog={catalog}
-          selected={entry?.id ?? ''}
+          selected={entry}
+          api={apiDirectory}
+          onChange={setApiDirectory}
           onSelect={selectApi}
           onTarget={chooseDevice}
-          onQuery={() => services?.query.cameras()}
+          onQuery={queryDevices}
           target={target}
         />
         <div className={styles.center}>
@@ -285,32 +420,23 @@ export default function Workbench({ session, runtime, demo }: Props) {
                 );
               })}
             </nav>
-            {showPoll ? null : entry && services ? (
-              <Editor
-                key={entry.id}
-                entry={entry}
-                services={services}
+            {/* 原配置表单单独持有输入内容，浏览接口时只隐藏，避免丢失服务器配置或重建 SDK。 */}
+            {!mock && !state.isLoggedIn && (
+              <div hidden={!isLogin && state.status !== 'failed'}>
+                <Connection state={state} services={services} runtime={runtime} />
+              </div>
+            )}
+            {/* JSON 语法和字段错误放在当前操作旁，避免窄屏跳转后只能在页首查找原因。 */}
+            {issue && <Alert showIcon type="warning" title={issue} closable onClose={() => setIssue('')} />}
+            {renderParameters()}
+            {entry && !showPoll && (
+              <ResponsePanel
+                key={'response-' + entry.id + (advanced ? '-json' : '')}
                 state={state}
-                slot={slot}
-                target={target}
-                fmt={fmt}
-                draft={drafts[entry.id]}
-                dispatchValues={dispatchDrafts[entry.id]}
-                onRelated={(kind) => {
-                  // 仅切换表单。保留独立草稿，挂断、退出及取消订阅仍须用户明确执行。
-                  const next = catalog.find((item) => methodOf(item) === dispatchMethods[kind]);
-                  if (next) selectApi(next, false);
-                }}
-                onDispatchChange={(next) => setDispatchDrafts((previous) => ({ ...previous, [entry.id]: next }))}
-                onDraft={(text) => {
-                  if (entry.domain !== 'auth' && mock) setDrafts((previous) => ({ ...previous, [entry.id]: text }));
-                }}
-                onFormat={setFmt}
-                onTarget={setTarget}
-                onError={setIssue}
+                entry={entry}
+                compact={mediaEntry && !advanced}
+                onInspect={inspect}
               />
-            ) : (
-              <p className={styles.empty}>正在读取接口样例…</p>
             )}
           </div>
           {/* 切换到其他接口时保留所有轮巡宿主和停止入口。关闭轮巡并确认释放后才可以卸载。 */}
@@ -318,6 +444,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
             <PollPanel state={state} services={services} onFirstDraw={session.noteFirstDraw} />
           )}
           <MonitorWall
+            hidden={!showWall}
             state={state}
             expanded={expanded}
             onToggle={mock && !polling ? toggleWall : undefined}
@@ -328,7 +455,13 @@ export default function Workbench({ session, runtime, demo }: Props) {
             onFirstDraw={session.noteFirstDraw}
           />
         </div>
-        <LogPanel logs={state.logs} onClear={session.clear} />
+        <LogPanel
+          key={operation ?? 'all'}
+          logs={state.logs}
+          operation={operation}
+          onShowAll={() => setOperation(undefined)}
+          onClear={session.clear}
+        />
       </div>
     </main>
   );

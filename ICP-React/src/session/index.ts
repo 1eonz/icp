@@ -48,8 +48,12 @@ export interface Snapshot extends RuntimeState {
   dispatch: DispatchProgress;
   poll: PollState;
   logs: LogEntry[];
+  /** 每条目录记录仅保留最近一次发起的本页操作号，不缓存账号、参数、返回对象或持续通知。 */
+  latestOperations: Readonly<Record<string, string>>;
   cameras: Camera[];
   total: number;
+  /** 旧版和分页查询共用一个设备目录。仅记录正在加载或最近完成的查询编号，登出时一并撤销。 */
+  queryId?: string;
   /** 刷新时列表仍可查看，但自动演示必须等这一轮查询真正结束。 */
   queryStatus: 'idle' | 'loading' | 'complete' | 'failed';
   calls: Monitor[];
@@ -58,6 +62,11 @@ export interface Snapshot extends RuntimeState {
 }
 export const isActive = (call: Monitor) => call.status !== 'released' && call.status !== 'failed';
 
+/** 只把旧版的两种摄像头查询关联到设备目录，其余含 list 的回执仅在输出和日志展示。 */
+export function isCameraQuery(method: string) {
+  return method === 'query.queryCameras' || method === 'query.queryCamerasV1';
+}
+
 /** 服务通过一次操作描述调用运行时，事件与回执各自保留原始到达次序。 */
 export class PageSession {
   private snapshot: Snapshot;
@@ -65,7 +74,6 @@ export class PageSession {
   private readonly listeners = new Set<() => void>();
   private nextId = 0;
   private sequence = 0;
-  private queryId = '';
   private authTimer?: ReturnType<typeof setTimeout>;
   private authId = '';
   private disposed = false;
@@ -88,6 +96,7 @@ export class PageSession {
       dispatch: {},
       poll: idlePoll,
       logs: [],
+      latestOperations: {},
       cameras: [],
       total: 0,
       queryStatus: 'idle',
@@ -127,7 +136,6 @@ export class PageSession {
       const ended = this.snapshot.isLoggedIn && !message.state.isLoggedIn;
       if (ended) {
         this.polling.reset();
-        this.queryId = '';
         this.pendingStops.clear();
         this.routing.clear();
         clearTimeout(this.authTimer);
@@ -143,6 +151,7 @@ export class PageSession {
               calls: [],
               dispatch: {},
               authBusy: false,
+              queryId: undefined,
               queryStatus: 'idle' as const,
             }
           : {}),
@@ -153,20 +162,23 @@ export class PageSession {
     const title = eventName ?? method;
     const real = this.snapshot.source === 'original';
     const content = stringifyForDisplay(data, real && phase !== 'error');
-    const logs = appendLog(this.snapshot.logs, { key: ++this.sequence, id, phase, title, content });
+    // 拒绝可能以普通回执同步到达。输出区和原业务分支共用判断，事件里的非零通知码不代表失败。
+    const reply = fields(data);
+    const bad =
+      phase === 'error' ||
+      (phase === 'callback' &&
+        ((reply.rsp !== undefined && String(reply.rsp) !== '0') || Number(reply.httpStatus) >= 400));
+    const logs = appendLog(this.snapshot.logs, { key: ++this.sequence, id, phase, title, content, rejected: bad });
     const dispatch = real ? this.snapshot.dispatch : advanceDispatch(this.snapshot.dispatch, message);
     this.update({ logs, dispatch });
     if (phase === 'callback' || phase === 'error') {
       // 过期请求仍可在时间线检查，不能覆盖最新的设备明细或把旧失败显示为当前错误。
-      const cameraQuery = method === 'query.queryCameras';
-      if (cameraQuery && id !== this.queryId) return;
+      const cameraQuery = isCameraQuery(method);
+      if (cameraQuery && id !== this.snapshot.queryId) return;
       if (this.authId === id) {
         clearTimeout(this.authTimer);
         this.update({ authBusy: false });
       }
-      const reply = fields(data);
-      const bad =
-        phase === 'error' || (reply.rsp !== undefined && String(reply.rsp) !== '0') || Number(reply.httpStatus) >= 400;
       if (bad) {
         if (cameraQuery) this.update({ queryStatus: 'failed' });
         this.pendingStops.delete(id);
@@ -193,7 +205,7 @@ export class PageSession {
         });
         return;
       }
-      if (cameraQuery) this.setCameras(reply);
+      if (cameraQuery) this.setCameras(reply, method === 'query.queryCamerasV1');
       if (method === 'video.monitorVideo' || method === 'video.dialVideo' || method === 'conf.joinConf')
         this.mapCalls((call) =>
           call.id === id && isActive(call)
@@ -204,8 +216,8 @@ export class PageSession {
     if (phase === 'event') this.applyEvent(message);
   };
 
-  /** list 是本次真正返回的明细。_listTotal 是服务端总量，不能拿它生成不存在的设备。 */
-  private setCameras(reply: Fields) {
+  /** 设备只取本次 list 的明细。分页接口有时只携带 totalNum，旧版仍只识别 _listTotal。 */
+  private setCameras(reply: Fields, paged: boolean) {
     const cameras: Camera[] = [];
     if (Array.isArray(reply.list)) {
       for (const item of reply.list) {
@@ -214,7 +226,8 @@ export class PageSession {
         cameras.push({ target: String(row.isdn), name: String(row.name || row.alias || '未命名设备') });
       }
     }
-    this.update({ cameras, total: Number(reply._listTotal) || cameras.length, queryStatus: 'complete' });
+    const total = Number(reply._listTotal) || (paged && Number(reply.totalNum)) || cameras.length;
+    this.update({ cameras, total, queryStatus: 'complete' });
   }
 
   /** 只在有匹配通话发生变化时通知 UI，跳过其他标签、语音或已结束呼叫。 */
@@ -303,11 +316,17 @@ export class PageSession {
       (this.snapshot.source !== 'mock' || method !== (preview === 'video' ? 'video.dialVideo' : 'conf.joinConf'))
     )
       throw new Error('当前入口不支持该离线演练');
+    const auth = method === 'auth.unifiedLogin' || method === 'auth.unifiedLogout';
+    if (auth && this.snapshot.authBusy) return;
     const id = 'op-' + ++this.nextId;
     const kind = this.snapshot.source === 'mock' && dispatchKind(method);
-    this.update({ error: '', ...(kind ? { dispatch: beginDispatch(this.snapshot.dispatch, kind, id) } : {}) });
-    if (method === 'auth.unifiedLogin' || method === 'auth.unifiedLogout') {
-      if (this.snapshot.authBusy) return;
+    // 先登记，再允许同步拒绝。按完整目录 ID 区分两条同名的 exitVideoConf，旧回执不能覆盖新调用。
+    this.update({
+      error: '',
+      latestOperations: { ...this.snapshot.latestOperations, [entry.id]: id },
+      ...(kind ? { dispatch: beginDispatch(this.snapshot.dispatch, kind, id) } : {}),
+    });
+    if (auth) {
       this.authId = id;
       this.update({ authBusy: true });
       this.authTimer = setTimeout(
@@ -315,10 +334,8 @@ export class PageSession {
         65000,
       );
     }
-    if (method === 'query.queryCameras') {
-      this.queryId = id;
-      this.update({ queryStatus: 'loading' });
-    }
+    // 旧菜单中的查询与分页查询都把本次明细送到设备目录。两者仍按各自方法和参数发送，不合并分页。
+    if (isCameraQuery(method)) this.update({ queryId: id, queryStatus: 'loading' });
     if (method === 'video.monitorVideo' || preview) {
       const container = String(input.playerContainerID ?? '');
       const conflict = this.snapshot.calls.some((c) => c.container === container && isActive(c));
@@ -376,7 +393,8 @@ export class PageSession {
     }
     return id;
   }
-  clear = () => this.update({ logs: [], error: '' });
+  /** 清空只影响可见日志和输出索引。保留活动通话、请求路由及订阅，后续通知仍写入时间线。 */
+  clear = () => this.update({ logs: [], latestOperations: {}, error: '' });
   dismiss = () => this.update({ error: '' });
   /** 反复关闭无副作用。页面离开只释放本页资源，不向其他标签广播登出。 */
   close() {

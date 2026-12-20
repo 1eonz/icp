@@ -13,14 +13,14 @@ import styles from './index.module.less';
 const entries = [
   {
     name: '多窗口 SDK',
-    detail: '设备查询、视频电话与会议调试',
+    detail: '按旧版 Multi-Window 菜单调试接口',
     url: './sdk/multi/index.html',
     icon: ApiOutlined,
     label: '进入 SDK',
   },
   {
     name: '独立 UMP',
-    detail: '回放接口样例，按需加载原版组件',
+    detail: '单独调试 UMP 组件，支持四个监控窗口',
     url: './ump/standalone/index.html',
     icon: LayoutOutlined,
     label: '进入 UMP',
@@ -76,7 +76,7 @@ function TestChart() {
   );
 }
 
-/** 先提供一键离线演示，再列出三个独立入口。预览是静态示意，点击后才由目标页创建会话。 */
+/** 默认先进入熟悉的多窗口接口目录。直接演示是独立选项，首页不会初始化或登录 SDK。 */
 function HomePage() {
   return (
     <main className={styles.page}>
@@ -90,12 +90,18 @@ function HomePage() {
       <section className={styles.hero} aria-labelledby="home-title">
         <div>
           <h1 id="home-title">接口与视频调试</h1>
-          <p>从一路监控开始。演示会自动登录离线账号、查询摄像头并打开画面，你可以逐条查看请求、回执和接通事件。</p>
-          <a className={styles.start} href={entries[0]!.url + '?demo=1'}>
-            <PlayCircleFilled aria-hidden="true" />
-            运行监控演示
-          </a>
-          <small>演示只使用本地测试源，不连接服务器或 MSP。</small>
+          <p>进入多窗口 SDK 后，点「离线登录」。在接口目录选择业务，编辑参数并发送，再查看输出和事件日志。</p>
+          <div className={styles.choices}>
+            <a className={styles.start} href={entries[0]!.url}>
+              进入多窗口 SDK
+              <RightOutlined aria-hidden="true" />
+            </a>
+            <a className={styles.preview} href={entries[0]!.url + '?demo=1'}>
+              <PlayCircleFilled aria-hidden="true" />
+              运行监控演示
+            </a>
+          </div>
+          <small>监控演示自动登录并打开一路本地测试画面，可补满 16 路。无需真实账号。</small>
         </div>
         <figure className={styles.demo}>
           <TestChart />

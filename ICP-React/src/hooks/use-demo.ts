@@ -8,6 +8,8 @@ import type { Services } from '@/services';
 
 export function useDemo(state: Snapshot, services: Services | undefined, auto: boolean) {
   const phase = useRef(auto ? 'start' : 'idle');
+  // 一键演示只能使用它自己发起的那次查询。用户改查分页、登出或改换会话后不得代为打开新设备。
+  const demoQuery = useRef<string | undefined>(undefined);
   const [running, setRunning] = useState(auto);
   useEffect(() => {
     if (!running || !services || state.source !== 'mock' || state.status !== 'ready') return;
@@ -25,13 +27,16 @@ export function useDemo(state: Snapshot, services: Services | undefined, auto: b
     }
     if (phase.current === 'login' && state.isLoggedIn) {
       phase.current = 'query';
-      services.query.cameras();
+      demoQuery.current = services.query.cameras();
       return;
     }
-    if (phase.current === 'query' && state.isLoggedIn && state.queryStatus === 'complete') {
+    if (phase.current === 'query') {
+      const current = state.isLoggedIn && !!demoQuery.current && state.queryId === demoQuery.current;
+      if (current && state.queryStatus === 'loading') return;
       phase.current = 'idle';
-      if (state.cameras[0]) services.video.monitor(state.cameras[0].target, 0, '1080P', 'normal');
-      setRunning(false);
+      if (current && state.queryStatus === 'complete' && state.cameras[0]) {
+        services.video.monitor(state.cameras[0].target, 0, '1080P', 'normal');
+      }
     }
     if (state.error || phase.current === 'idle') setRunning(false);
   }, [services, running, state]);
