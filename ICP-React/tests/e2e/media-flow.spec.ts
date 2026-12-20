@@ -1062,6 +1062,11 @@ for (const group of builtBridge ? [bridgeLabel] : ['baseline', 'guard', 'confirm
     const processSession = browserName === 'chromium' ? await browser.newBrowserCDPSession() : undefined;
     const memory = async () => ({
       freeBytes: freemem(),
+      // 本机媒体页可能尚未收到空闲预热回调，缺失时留空。单独记录共享页端长度，不能把它按 Worker 数量相乘。
+      pageHeapBytes: await page.evaluate(() => {
+        const host = window as Window & { MSP_GLOBAL_WASM_INSTANCE?: { HEAP8: Int8Array } };
+        return host.MSP_GLOBAL_WASM_INSTANCE?.HEAP8.byteLength ?? null;
+      }),
       processes: processSession ? await sampleProcesses(processSession) : null,
     });
     const config = {

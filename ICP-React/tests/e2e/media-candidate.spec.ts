@@ -46,6 +46,8 @@ test('@media-candidate 只允许多窗口清单响应变化，保留旧入口与
   test.setTimeout(90_000);
   const selected = workerBuild(process.env.ICP_TEST_WASM || 'original');
   const pair = workerSignatures(selected);
+  // 独立 SDK 会提供完整 37 项，组合只提供改件。两类服务器都应返回本次选定的真实字节。
+  const expected = JSON.parse(process.env.ICP_TEST_FILES!) as Record<string, string>;
   const changed = new Set([playerPath]);
   if (process.env.ICP_TEST_BRIDGE === '1') {
     for (const { path } of Object.values(bridgeFiles)) changed.add(path);
@@ -66,6 +68,7 @@ test('@media-candidate 只允许多窗口清单响应变化，保留旧入口与
     const response = await request.get(name + '?v=probe');
     expect(response.ok()).toBe(true);
     const bytes = await response.body();
+    if (expected[name]) expect(sha256(bytes), name).toBe(expected[name]);
     if (pair.has(name)) {
       // 两个响应分别重算摘要，既要防止混用，还要确认普通组合未依赖本机缓存。
       expect(sha256(bytes)).toBe(pair.get(name));
@@ -96,6 +99,12 @@ test('@media-candidate 不带诊断钩子的隔离播放器能解码、限排程
   test.setTimeout(90_000);
   const streamingUrls = await loadAudioPlayer(page, baseURL!, false, false);
   expect(streamingUrls).toEqual([]);
+  // 直接读取真实播放器在本页预热的实例。Worker 初始内存即使相同，也不能代替这个值。
+  const initial = await page.evaluate(() => {
+    const host = window as Window & { MSP_GLOBAL_WASM_INSTANCE?: { HEAP8: Int8Array } };
+    return host.MSP_GLOBAL_WASM_INSTANCE?.HEAP8.byteLength;
+  });
+  expect(initial).toBe((process.env.ICP_TEST_PAGE_COMPACT === '1' ? 64 : 512) * 1024 ** 2);
   const workerUrl = new URL('sdk/multi/js/worker/video.play.worker.js', baseURL!).href;
   for (const fromWorker of [false, true]) {
     const result = await page.evaluate(exerciseAudio, {

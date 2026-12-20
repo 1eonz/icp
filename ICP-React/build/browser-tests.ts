@@ -8,48 +8,64 @@ import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createServer } from 'vite';
 import { createPreview } from './preview.ts';
-import { project, sha256 } from './runtime.ts';
+import { output, project, sha256, verifyOutput } from './runtime.ts';
+import { verifyDemoReceipt } from './inventory.ts';
 import { verifiedWorker, workerOption } from './wasm-pair.ts';
 import { suiteFilter } from './suite-filter.ts';
 import { nativeCameraMode } from './native-camera.ts';
 
 const [kind, ...options] = process.argv.slice(2);
 // 独立 SDK 不依赖调试台。原件组和候选组各自从已校验的独立目录生成响应表。
-const standalone = kind === 'sdk';
-// 仅在明确选择独立页端复编时才运行带计量的模块对照，不让可选编译缓存成为常规测试的前提。
-const codec = nativeCameraMode(options.includes('--camera'), options.includes('--page-codec'));
-if (codec && !standalone) throw new Error('--camera 和 --page-codec 仅用于 test:sdk');
-const original = standalone && options.includes('--original');
+const codec = nativeCameraMode(
+  options.includes('--camera'),
+  options.includes('--page-codec'),
+  options.includes('--page-codec-64'),
+);
+// 分段测量页端预热时读取同一份独立 SDK，不能叠加普通单播放器候选或将其计入 Demo 内存。
+const pageMemory = kind === 'memory' && (codec === 'page' || codec === 'page64');
+if (pageMemory && options.includes('--player')) throw new Error('单播放器候选与页端复编的内存测量必须分开');
+const standalone = kind === 'sdk' || pageMemory;
+// 真实打包入口的合成通话套件。直接读取已校验的独立 SDK，不创建新的长期站点或改写预览目录。
+const sdkBridge = kind === 'sdk-bridge';
+const useSdk = standalone || sdkBridge;
+if (codec && !useSdk) throw new Error('页端复编仅用于 test:sdk、test:sdk-bridge，完整编解码另支持 test:memory');
+const original = useSdk && options.includes('--original');
 // 单独验证使用逐路画布的 SDK。不得与组合站点开关混用，防止同一份报告标错绘制路径。
-const noSurface = standalone && options.includes('--no-surface');
+const noSurface = useSdk && options.includes('--no-surface');
+if (sdkBridge && (original || noSurface))
+  throw new Error('test:sdk-bridge 只比较完整独立候选，原件与逐路画布请用 test:sdk');
 // 显式选择另一份组合清单。专用参数由入口消费，其余参数仍交给 Playwright。
-const transfer = options.includes('--transfer');
-const capture = options.includes('--capture');
-const surface = options.includes('--surface');
-const speech = options.includes('--speech');
+const transfer = sdkBridge || options.includes('--transfer');
+const capture = sdkBridge || options.includes('--capture');
+const surface = sdkBridge || options.includes('--surface');
+const speech = sdkBridge || options.includes('--speech');
 // 变速会改变音调。只让完整的组合媒体对照加载，其他套件不得误用或把结果标成普通候选。
 const weakPace = options.includes('--weak-pace');
 if (weakPace && kind !== 'bridge') throw new Error('--weak-pace 只用于 test:bridge 的弱音速率实验');
-const flow = options.includes('--flow');
+const flow = sdkBridge || options.includes('--flow');
 // 内存分段测试可复用单播放器候选，避免把工作台、采集和多线程装配混入模块预热成本。
 const memoryPlayer = kind === 'memory' && options.includes('--player');
 // 组合站点只认整份候选清单。单项离线测试和稳态采样则仅替换对应的胶水与二进制。
 // bridge-cycles / bridge-stability 只把原本的长稳与开停套件换成候选组合，默认 cycles/stability 仍测原件。
 const bridge =
+  sdkBridge ||
   kind === 'bridge' ||
   kind === 'bridge-ui' ||
   kind === 'bridge-ladder' ||
   kind === 'bridge-cycles' ||
   kind === 'bridge-stability';
-const wasm = workerOption(options, bridge || kind === 'wasm' || kind === 'stability');
+// 独立 SDK 已固定使用 RTP 组，额外传入 --wasm 时直接报错，防止误标测试条件。
+const selectedWorker = workerOption(options, (!sdkBridge && bridge) || kind === 'wasm' || kind === 'stability');
+const wasm = sdkBridge ? 'rtp' : selectedWorker;
 if (kind === 'wasm' && !wasm) throw new Error('请给出 --wasm=original、--wasm=512、--wasm=64 或 --wasm=rtp');
 const args = options.filter(
   (option) =>
     !option.startsWith('--wasm=') &&
-    !(standalone && option === '--original') &&
-    !(standalone && option === '--camera') &&
-    !(standalone && option === '--page-codec') &&
-    !(standalone && option === '--no-surface') &&
+    !(useSdk && option === '--original') &&
+    !(useSdk && option === '--camera') &&
+    !(useSdk && option === '--page-codec') &&
+    !(useSdk && option === '--page-codec-64') &&
+    !(useSdk && option === '--no-surface') &&
     option !== '--surface' &&
     option !== '--speech' &&
     option !== '--weak-pace' &&
@@ -83,7 +99,12 @@ async function openServer() {
     return { server: vite.httpServer, close: () => vite.close() };
   }
   // 候选测试只使用重算摘要后通过的独立产物，其它套件仍直接读取锁定 Demo。
-  const candidates = standalone
+  if (sdkBridge) {
+    // 宿主只提供已核对的模拟器 HTML、合成源与辅助脚本。37 份 SDK 资源仍优先取独立组的原始字节。
+    verifyDemoReceipt(output);
+    verifyOutput();
+  }
+  const candidates = useSdk
     ? await (await import('./sdk-runtime.ts')).sdkRuntime(false, original, noSurface, codec)
     : candidate
       ? await (
@@ -112,6 +133,7 @@ try {
     sdk: '@media-sdk',
     // 组合候选覆盖原播放器回归和独立建链测试。bridge-ui 走下方非媒体套件，复核工作台及插件模式。
     bridge: '@media-(?:candidate|bridge)',
+    'sdk-bridge': '@media-(?:candidate|bridge)',
     // 使用隔离文档观察 101 分支，不能与运行时是否已经退出混为一个指标。
     stop: '@media-stop',
     retire: '@media-retire',
@@ -150,14 +172,16 @@ try {
         ICP_TEST_CAPTURE: capture ? '1' : '0',
         ICP_TEST_SURFACE: surface ? '1' : '0',
         ICP_TEST_CAMERA: codec ? '1' : '0',
-        ICP_TEST_PAGE_CODEC: codec === 'page' ? '1' : '0',
+        ICP_TEST_PAGE_CODEC: codec === 'page' || codec === 'page64' ? '1' : '0',
+        // 页端与解码 Worker 分别按实际编译声明判断，不能根据 --wasm 推断页端初值。
+        ICP_TEST_PAGE_COMPACT: codec === 'page64' ? '1' : '0',
         ICP_SDK_NO_SURFACE: noSurface ? '1' : '0',
         ICP_TEST_SPEECH: speech ? '1' : '0',
         ICP_TEST_WEAK_PACE: weakPace ? '1' : '0',
         ICP_TEST_FLOW: flow ? '1' : '0',
         // 每个统计文件独立标明构建条件。普通、转移、采集与两者并用的结果不能互相覆盖。
         ICP_TEST_VARIANT:
-          'bridge' +
+          (sdkBridge ? 'sdk-' + (codec ?? 'default') : 'bridge') +
           (transfer ? '-transfer' : '') +
           (capture ? '-capture' : '') +
           (wasm && wasm !== 'original' ? '-worker-' + wasm : '') +

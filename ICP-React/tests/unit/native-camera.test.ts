@@ -115,7 +115,10 @@ test('原件、逐路画布与上行复编互斥，播放器工厂边界漂移�
   expect(nativeCameraMode(true)).toBe('camera');
   expect(nativeCameraMode(false, true)).toBe('page');
   expect(() => nativeCameraMode(true, true)).toThrow('分开对照');
-  for (const mode of ['camera', 'page'] as const) {
+  expect(nativeCameraMode(false, false, true)).toBe('page64');
+  expect(() => nativeCameraMode(false, true, true)).toThrow('分开对照');
+  expect(() => nativeCameraMode(true, false, true)).toThrow('分开对照');
+  for (const mode of ['camera', 'page', 'page64'] as const) {
     await expect(sdkRuntime(false, true, false, mode)).rejects.toThrow('--camera');
     await expect(sdkRuntime(false, false, true, mode)).rejects.toThrow('--page-codec');
   }

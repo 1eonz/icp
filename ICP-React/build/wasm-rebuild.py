@@ -226,12 +226,19 @@ def adapt_page_decoder(source: Path) -> None:
     shutil.copyfile(PROJECT / 'src/sdk/wasm/page-decoder.h', source / 'page-decoder.h')
 
 
-def compile_camera(source: Path, compiler: list[str], env: dict[str, str], output: Path, page: bool) -> None:
+def compile_camera(source: Path, compiler: list[str], env: dict[str, str], output: Path,
+                   page: bool, compact: bool = False) -> None:
     """仅构建指定的页端对照。上行组逐步替换编码器，完整页端组在相同编码器上继续处理解码生命周期。"""
     if page:
         adapt_camera(source)
         adapt_page_decoder(source)
-    for name in (['measured', 'page'] if page else ['before', 'after', 'camera']):
+    # 小内存组与完整页端组的 C++ 实现相同，只缩小初始值。独立名称避免混入 512 MiB 的整对缓存。
+    groups = ['measured', 'page'] if page else ['before', 'after', 'camera']
+    if compact:
+        if not page:
+            raise ValueError('64 MiB 页端对照只能使用完整编解码组合')
+        groups = ['measured64', 'page64']
+    for name in groups:
         if name == 'after':
             adapt_camera(source)
         exports = list(EXPORTS)
@@ -239,8 +246,8 @@ def compile_camera(source: Path, compiler: list[str], env: dict[str, str], outpu
             exports.append('_RetireCameraEncoder')
         if page:
             exports.append('_RetirePageDecoder')
-        args = arguments(512)
-        if name not in ('camera', 'page'):
+        args = arguments(64 if compact else 512)
+        if name not in ('camera', 'page', 'page64'):
             exports.append('_CameraAllocatedBytes')
             shutil.copyfile(PROJECT / 'src/sdk/wasm/camera-heap.h', source / 'camera-heap.cpp')
             args.insert(0, 'camera-heap.cpp')
@@ -254,7 +261,7 @@ def compile_camera(source: Path, compiler: list[str], env: dict[str, str], outpu
             print(f'{name} {filename} {digest(group / filename)}', flush=True)
 
 
-def build(root: Path, node: str, rtp: bool, camera: bool, page: bool) -> None:
+def build(root: Path, node: str, rtp: bool, camera: bool, page: bool, compact: bool = False) -> None:
     """从相同路径依次编译，只有完整成对的结果才能进入隔离缓存。失败时不碰先前已核验的输出。"""
     source = root / 'source'
     source.mkdir()
@@ -273,10 +280,13 @@ def build(root: Path, node: str, rtp: bool, camera: bool, page: bool) -> None:
     output = root / 'pair'
     output.mkdir()
     if camera or page:
-        compile_camera(source, compiler, env, output, page)
-        check = [node, str(PROJECT / 'build/camera-pair.ts')] + (['--page-codec'] if page else [])
+        compile_camera(source, compiler, env, output, page, compact)
+        check = [node, str(PROJECT / 'build/camera-pair.ts')]
+        destination = CACHE / 'camera-encoder-v1'
+        if page:
+            check.append('--page-codec-64' if compact else '--page-codec')
+            destination = CACHE / ('page-codec-64-v1' if compact else 'page-codec-v1')
         subprocess.run(check + ['--staging', str(output)], cwd=PROJECT, check=True)
-        destination = CACHE / ('page-codec-v1' if page else 'camera-encoder-v1')
         if destination.exists():
             subprocess.run(check, cwd=PROJECT, check=True)
         else:
@@ -316,9 +326,10 @@ def main() -> None:
         root = Path(folder).resolve()
         if root.parent != CACHE or not root.name.startswith('wasm-build-'):
             raise ValueError('编译临时目录不在本项目缓存内')
-        if sys.argv[1:] not in ([], ['--rtp'], ['--camera'], ['--page-codec']):
-            raise ValueError('复编只允许单独给出 --rtp、--camera 或 --page-codec')
-        build(root, node, '--rtp' in sys.argv, '--camera' in sys.argv, '--page-codec' in sys.argv)
+        if sys.argv[1:] not in ([], ['--rtp'], ['--camera'], ['--page-codec'], ['--page-codec-64']):
+            raise ValueError('复编只允许单独给出 --rtp、--camera、--page-codec 或 --page-codec-64')
+        compact = '--page-codec-64' in sys.argv
+        build(root, node, '--rtp' in sys.argv, '--camera' in sys.argv, '--page-codec' in sys.argv or compact, compact)
 
 
 if __name__ == '__main__':

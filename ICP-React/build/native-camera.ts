@@ -6,16 +6,21 @@ import { createNativeCamera } from '../src/sdk/bridge/native-camera.ts';
 import { cameraPair, originalCameraBinary } from './camera-pair.ts';
 import { replaceOnce } from './replace-once.ts';
 
-/** 页端编码与完整编解码实验各自对应整套二进制和 JS，禁止一轮中选择两套。 */
-export function nativeCameraMode(camera = false, page = false) {
-  if (camera && page) throw new Error('--camera 和 --page-codec 必须分开对照');
+/** 对照组的名字同时用于查找已验证的胶水和二进制。计量组只可独立测试，永不进入 SDK。 */
+export type NativeCameraMode = 'camera' | 'page' | 'page64';
+
+/** 页端编码与两种容量的完整编解码实验各自对应整套二进制和 JS，禁止一轮中选择两套。 */
+export function nativeCameraMode(camera = false, page = false, compact = false): NativeCameraMode | undefined {
+  if ([camera, page, compact].filter(Boolean).length > 1)
+    throw new Error('--camera、--page-codec 与 --page-codec-64 必须分开对照');
+  if (compact) return 'page64';
   if (page) return 'page';
   if (camera) return 'camera';
   return undefined;
 }
 
 /** 候选先按原规则核验锁定播放器及采集装配，额外替换之前必须核对其内联二进制。 */
-export function withNativeCamera(source: string, group: 'camera' | 'page' = 'camera') {
+export function withNativeCamera(source: string, group: NativeCameraMode = 'camera') {
   const first = 'var pB=(()=>{var U=import.meta.url;';
   const last = 'return rI(),I.ready}})();';
   const start = source.indexOf(first);
@@ -49,7 +54,7 @@ export function withNativeCamera(source: string, group: 'camera' | 'page' = 'cam
     'return (address, bytes) => slot.send?.(address, bytes);',
     'return (address,bytes)=>icpNativeCamera.forward(slot,address,bytes);',
   );
-  if (group === 'page') {
+  if (group === 'page' || group === 'page64') {
     // 页端解码器原本就在同一模块中按当前消费者分发。在原上级同步异常冒泡之前，必须让 FFmpeg 完成收尾。
     for (const [handler, args] of [
       ['handleYUVData', 'a, b, c, d, e, f'],

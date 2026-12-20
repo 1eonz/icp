@@ -17,7 +17,8 @@ test(
     // 单项退回只改变中间画布的持有方式，记录为第三组，不能覆盖完整候选和原件的显示开销。
     const noSurface = process.env.ICP_SDK_NO_SURFACE === '1';
     const group = original ? 'original' : noSurface ? 'per-player' : 'candidate';
-    const experiment = process.env.ICP_TEST_PAGE_CODEC === '1' ? 'page' : 'camera';
+    const pageGroup = process.env.ICP_TEST_PAGE_COMPACT === '1' ? 'page64' : 'page';
+    const experiment = process.env.ICP_TEST_PAGE_CODEC === '1' ? pageGroup : 'camera';
     const label = process.env.ICP_TEST_CAMERA === '1' ? experiment : group;
     const reason = await measureDisplay({
       page,

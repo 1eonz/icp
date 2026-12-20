@@ -7,7 +7,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { parseArgs } from 'node:util';
 import { compareTree } from './inventory.ts';
 import { bridgeFiles, compileMedia } from './media-candidate.ts';
-import { nativeCameraMode, withNativeCamera } from './native-camera.ts';
+import { nativeCameraMode, withNativeCamera, type NativeCameraMode } from './native-camera.ts';
 import { playerPath } from './player-candidate.ts';
 import { verifyDispatchContract } from './api-coverage.ts';
 import { project, sha256, targets, verifyResource, within } from './runtime.ts';
@@ -36,9 +36,10 @@ function folder(parent: string, name: string, create: boolean) {
  * 原件组不依赖复编缓存。候选组仅更换已经单项核验的六个文件。
  * 校验从源码与锁重算，不读取输出清单作为信任依据。返回通过核验的文件副本，供独立子路径测试。
  */
-export async function sdkRuntime(create = false, original = false, noSurface = false, codec?: 'camera' | 'page') {
+export async function sdkRuntime(create = false, original = false, noSurface = false, codec?: NativeCameraMode) {
   // 每次只对照页端内联整对模块，禁止在锁定原件或其它专项上再叠加。
-  if (codec && (original || noSurface)) throw new Error('--camera 或 --page-codec 只允许单独对照完整独立候选');
+  if (codec && (original || noSurface))
+    throw new Error('--camera、--page-codec 或 --page-codec-64 只允许单独对照完整独立候选');
   // Firefox 显示短测曾出现回落，允许保持其它五个改件及音频逻辑一致，单独退回每路缩放画布。
   if (original && noSurface) throw new Error('原件组已使用每路独立画布，不可叠加候选选项');
   const { files, changes } = original
@@ -57,7 +58,13 @@ export async function sdkRuntime(create = false, original = false, noSurface = f
     if (!player) throw new Error('上行复编缺少播放器候选');
     const data = Buffer.from(withNativeCamera(player.data.toString('utf8'), codec));
     Object.assign(player, { data, bytes: data.byteLength, sha256: sha256(data) });
-    changes.push(codec === 'page' ? 'experimental-page-codec' : 'experimental-camera-encoder');
+    // 64 MiB 与 512 MiB 页端实验不得共用清单标签。Worker 的 RTP 组合和其余 36 个文件完全相同。
+    const experiment = {
+      camera: 'experimental-camera-encoder',
+      page: 'experimental-page-codec',
+      page64: 'experimental-page-codec-64',
+    };
+    changes.push(experiment[codec]);
   }
   const overrides = new Map(files.map((item) => [item.path, item]));
   if (overrides.size !== (original ? 0 : 6)) throw new Error('多窗口 SDK 改动清单不完整');
@@ -120,8 +127,9 @@ if (import.meta.main) {
       'no-surface': { type: 'boolean' },
       camera: { type: 'boolean' },
       'page-codec': { type: 'boolean' },
+      'page-codec-64': { type: 'boolean' },
     },
   });
-  const codec = nativeCameraMode(values.camera, values['page-codec']);
+  const codec = nativeCameraMode(values.camera, values['page-codec'], values['page-codec-64']);
   await sdkRuntime(!values.verify, values.original, values['no-surface'], codec);
 }

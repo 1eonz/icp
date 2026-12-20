@@ -9,6 +9,8 @@ import { installCameraProbe, type CameraProbeWindow } from './camera-probe';
 
 type Decoder = {
   HEAP8: Int8Array;
+  _malloc: (bytes: number) => number;
+  _free: (ptr: number) => void;
   addFunction: (callback: (...args: number[]) => void, signature: string) => number;
   _InitDecoder: (mode: number, video: number, audio: number, demux: number) => void;
 };
@@ -196,8 +198,12 @@ async function runDecoderCycles({ url, rounds }: { url: string; rounds: number }
  * 退出旧栈之前要完成第一位输出。旧错误仍以同一对象返回，随后再开同号也必须可收音。
  */
 async function nestedDecoder(url: string) {
-  const { MspPlayer } = await import(url);
+  const { MspPlayer, loadWasm } = await import(url);
+  const wasm: Decoder = await loadWasm();
   const order: string[] = [];
+  const heap = wasm.HEAP8;
+  const initial = heap.byteLength;
+  let verified = 0;
   const failure = new Error('上级同步中断');
   const players = new Set<Player>();
   const contexts: AudioContext[] = [];
@@ -236,6 +242,16 @@ async function nestedDecoder(url: string) {
     contexts.push(player.pcmPlayer.audioCtx);
     player.setMediaMode({ value: { cid: id } }, ({ value }) => {
       if (value.cid !== id || value.format !== 'PCM' || value.data.length !== 320) throw new Error('同步交付串路');
+      // 在第二路 PCM 回调中强制触发小容量组增长，检查当前透传的副本、下一路同步重入和之后重开。
+      // 两组申请相同空间但不写满，不能把申请大小当作工作集增加量。
+      if (notify) {
+        const temporary = wasm._malloc(64 * 1024 ** 2);
+        if (!temporary) throw new Error('同步回调内申请扩容测试空间失败');
+        wasm._free(temporary);
+      }
+      if (value.data.length !== 320 || value.data.some((item, i) => item !== (i % 2 === 0 ? 8 : 0)))
+        throw new Error('解码器内存变化影响已交付的 PCM');
+      verified++;
       order.push(label);
       notify?.();
     });
@@ -263,7 +279,12 @@ async function nestedDecoder(url: string) {
     const deadline = performance.now() + 2000;
     while (contexts.some((item) => item.state !== 'closed') && performance.now() < deadline)
       await new Promise((done) => setTimeout(done, 5));
-    return { order, closed: contexts.filter((item) => item.state === 'closed').length };
+    return {
+      order,
+      verified,
+      closed: contexts.filter((item) => item.state === 'closed').length,
+      growth: { initial, after: wasm.HEAP8.byteLength, detached: heap.byteLength === 0 },
+    };
   } finally {
     for (const player of players) stop(player);
   }
@@ -322,7 +343,19 @@ test('@media-sdk 纯语音重开、解码回调复用和透传中同步挂断', 
   // 每轮第 2 个窗口退出时恢复第 1 个窗口，只有第 3 个窗口最后离开才走释放。末尾另有回调内挂断和重开。
   if (native) {
     expect(probe).toEqual({ initialized: rounds * 4 + 2, retired: rounds + 2, ignored: 0, privateVisible: false });
-    expect(nested).toEqual({ order: ['第二路', '第一路', '同步捕获', '第一路', '同号重开'], closed: 3 });
+    expect(nested).toMatchObject({
+      order: ['第二路', '第一路', '同步捕获', '第一路', '同号重开'],
+      verified: 4,
+      closed: 3,
+    });
+    const compact = process.env.ICP_TEST_PAGE_COMPACT === '1';
+    const initial = (compact ? 64 : 512) * 1024 ** 2;
+    expect(result.heapBefore).toBe(initial);
+    expect(result.heapAfter).toBe(initial);
+    expect(nested!.growth.initial).toBe(initial);
+    expect(nested!.growth.detached).toBe(compact);
+    if (compact) expect(nested!.growth.after).toBeGreaterThan(initial);
+    else expect(nested!.growth.after).toBe(initial);
   }
   expect(result).toMatchObject({
     opened: rounds * 3 + 3,

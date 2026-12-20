@@ -1,5 +1,5 @@
 /**
- * 离线编码器比较。只在显式选择页端复编的独立 SDK 套件执行，三个对照模块逐次退出后再测下一组。
+ * 离线编码器比较。只在显式选择页端复编的独立 SDK 套件执行，四个对照模块逐次退出后再测下一组。
  * 既核对真实包序与正文，又区分线性内存和分配器已占用空间。测试服务器不暴露缓存目录。
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -37,8 +37,11 @@ if (process.env.ICP_TEST_CAMERA === '1') {
     const loop: Record<string, CodecResult> = {};
     const decoder: Record<string, Awaited<ReturnType<typeof inspectDecoderHeap>>> = {};
     const pageCodec = process.env.ICP_TEST_PAGE_CODEC === '1';
-    const measured = pageCodec ? 'measured' : 'after';
-    const runtime = pageCodec ? 'page' : 'camera';
+    const compact = process.env.ICP_TEST_PAGE_COMPACT === '1';
+    const pageMeasured = compact ? 'measured64' : 'measured';
+    const pageRuntime = compact ? 'page64' : 'page';
+    const measured = pageCodec ? pageMeasured : 'after';
+    const runtime = pageCodec ? pageRuntime : 'camera';
     for (const name of ['original', 'before', measured, runtime] as const) {
       const { glue, binary } = name === 'original' ? original() : cameraPair(name);
       versions[name] = { script: sha256(glue), binary: sha256(binary) };
@@ -87,7 +90,8 @@ if (process.env.ICP_TEST_CAMERA === '1') {
       expect(value.wrong, name).toBe(0);
       expect(value.retired).toBe(retired ? 20 : 0);
       expect(value.interrupted).toBe(retired ? 4 : 0);
-      expect(value.beforeHeap).toBe(512 * 1024 ** 2);
+      // 旧件和旧逻辑计量始终保留 512 MiB。普通 640×360 轮次不应意外扩容，小容量也单独断言。
+      expect(value.beforeHeap).toBe((compact && retired ? 64 : 512) * 1024 ** 2);
       expect(value.afterHeap).toBe(value.beforeHeap);
       expect(value.rows).toHaveLength(16);
       expect(value.content).toEqual(results.original!.content);
@@ -95,12 +99,18 @@ if (process.env.ICP_TEST_CAMERA === '1') {
     const reference = loop.original!;
     expect(reference.audio).toBe(48);
     expect(reference.video).toBeGreaterThan(8);
-    for (const run of Object.values(loop)) {
+    for (const [name, run] of Object.entries(loop)) {
       expect(run.invalid).toBe(0);
       expect(run.output).toEqual(reference.output);
       expect(run.times).toEqual(reference.times);
       expect(run.released).toEqual(reference.released);
-      expect(run.growth).toEqual({ from: 512 * 1024 ** 2, to: 512 * 1024 ** 2, detached: false });
+      // 两段真实回环之间额外申请 64 MiB。仅小容量组会触发扩容，旧 JS 视图应失效，后续回调须读新堆。
+      const grows = compact && name === runtime;
+      expect(run.initial).toBe((grows ? 64 : 512) * 1024 ** 2);
+      expect(run.growth.from).toBe(run.initial);
+      expect(run.growth.detached).toBe(grows);
+      if (grows) expect(run.growth.to).toBeGreaterThan(run.growth.from);
+      else expect(run.growth.to).toBe(run.growth.from);
     }
     for (const run of Object.values(decoder)) {
       expect(run.pcm).toBe(32);

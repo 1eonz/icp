@@ -5,11 +5,12 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { project, sha256, within } from './runtime.ts';
-import { inspectMemory, verifiedWorker } from './wasm-pair.ts';
+import { compareWorkerMemory, inspectMemory, verifiedWorker } from './wasm-pair.ts';
 
 const cache = within(project, '.cache');
 const folder = within(cache, 'camera-encoder-v1');
 const pageFolder = within(cache, 'page-codec-v1');
+const compactFolder = within(cache, 'page-codec-64-v1');
 const signatures = {
   before: [
     '3a8fdeb6ccd2c72c9ff9eca487091e2237fbc7ec9d172748b5e4325dab6c2d83',
@@ -31,6 +32,15 @@ const signatures = {
     'b1493299a73cada586304d3450c4ff95a0b5dd2b77988afd51bb41ca987ed7cd',
     '219448253087c12c6b12b09df8a91346f67074b129da1cb94de0622df554103e',
   ],
+  // 两份低初值模块分别与同名 512 MiB 对照共享胶水摘要，二进制仍需逐个核验并比较内存声明以外的字节。
+  measured64: [
+    '1439269a32486b5e544cfd3572114d6bd5962dfd88f6fcb6ae1f4c221d031ea3',
+    '20619b2b20ce0c4a6175db36804d130f97cff30747a7f97872436ce09e35bd92',
+  ],
+  page64: [
+    'b1493299a73cada586304d3450c4ff95a0b5dd2b77988afd51bb41ca987ed7cd',
+    '42d230965c2f04e547752230e9b6e9a1ec14205e496b327f717decf6f56ab6ba',
+  ],
 } as const;
 export type CameraBuild = keyof typeof signatures;
 const headers = {
@@ -39,9 +49,14 @@ const headers = {
 };
 
 /** 固定导出集和页数。保留原业务函数，禁止计量入口进入任一候选，不能把配对摘要各取一半使用。 */
-export function cameraPair(build: CameraBuild, staging?: string) {
-  const page = build === 'measured' || build === 'page';
-  const root = staging ?? (page ? pageFolder : folder);
+export function cameraPair(
+  build: CameraBuild,
+  staging?: string,
+): { glue: Buffer<ArrayBuffer>; binary: Buffer<ArrayBuffer> } {
+  const compact = build === 'measured64' || build === 'page64';
+  const page = compact || build === 'measured' || build === 'page';
+  const pageRoot = compact ? compactFolder : pageFolder;
+  const root = staging ?? (page ? pageRoot : folder);
   if (within(cache, root) !== root || realpathSync(root) !== root || !lstatSync(root).isDirectory())
     throw new Error('页端复编只允许本机缓存目录');
   const files: Record<string, string> = { ...headers };
@@ -61,7 +76,14 @@ export function cameraPair(build: CameraBuild, staging?: string) {
   const glue = read(0);
   const binary = read(1);
   const memory = inspectMemory(binary);
-  if (memory.minimum !== 8192 || memory.maximum !== 32768) throw new Error('页端模块须保留原 512 MiB 和 2 GiB 声明');
+  if (memory.minimum !== (compact ? 1024 : 8192) || memory.maximum !== 32768)
+    throw new Error('页端初始容量与分组不符或未保留 2 GiB 上限');
+  if (compact) {
+    // 初始页数以外的函数、数据和导入导出表都须完全相同。先独立核对大容量缓存，禁止两组互相替代。
+    const base = cameraPair(build === 'page64' ? 'page' : 'measured');
+    if (!glue.equals(base.glue)) throw new Error('页端两种初始容量必须使用同一份 JS 胶水');
+    compareWorkerMemory(base.binary, binary);
+  }
   const names = WebAssembly.Module.exports(new WebAssembly.Module(binary))
     .filter((item) => item.kind === 'function')
     .map((item) => item.name);
@@ -82,7 +104,7 @@ export function cameraPair(build: CameraBuild, staging?: string) {
   ];
   if (
     !functions.every((key) => names.includes(key)) ||
-    names.includes('CameraAllocatedBytes') !== (build !== 'camera' && build !== 'page') ||
+    names.includes('CameraAllocatedBytes') !== ['before', 'after', 'measured', 'measured64'].includes(build) ||
     names.includes('RetirePageDecoder') !== page ||
     names.includes('RetireCameraEncoder') !== (build !== 'before')
   )
@@ -97,10 +119,16 @@ export function originalCameraBinary() {
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  const page = args[0] === '--page-codec';
+  const compact = args[0] === '--page-codec-64';
+  const page = compact || args[0] === '--page-codec';
   if (page) args.shift();
   if (args.length && (args.length !== 2 || args[0] !== '--staging')) throw new Error('请指定单个复编目录');
-  const groups: CameraBuild[] = page ? ['measured', 'page'] : ['before', 'after', 'camera'];
+  const pageGroups: CameraBuild[] = compact ? ['measured64', 'page64'] : ['measured', 'page'];
+  const groups: CameraBuild[] = page ? pageGroups : ['before', 'after', 'camera'];
   for (const key of groups) cameraPair(key, args.length ? resolve(args[1]!) : undefined);
-  console.log('页端复编核验通过', groups.join('、'), '均为 512 MiB');
+  console.log(
+    '页端复编核验通过',
+    groups.join('、'),
+    compact ? '均为 64 MiB，与 512 MiB 仅初始页数不同' : '均为 512 MiB',
+  );
 }

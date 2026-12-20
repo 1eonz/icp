@@ -94,8 +94,6 @@ if (!Number.isInteger(repeats) || repeats < 1 || repeats > 10 || (repeats !== 1 
   throw new Error('仅组合分档可重复最高档，轮数为 1 至 10');
 if (bridge && (guard || trace || scale !== 'off' || process.env.ICP_LADDER_CLOCK === 'original' || maximum > 16))
   throw new Error('完整组合仅支持校时、原始解码和绘制，最高 16 路');
-if (bridge && Object.keys(files).length !== (build === 'original' ? 4 : 6))
-  throw new Error('组合分档缺少已校验文件清单');
 
 /** 在采样结束后读取每路可见区域与彩条。用页面宿主定位，避免截取原模拟页隐藏的空白 canvas。 */
 function wallTargets() {
@@ -218,6 +216,10 @@ async function prepare(page: Page, baseURL: string, height: number) {
 
 /** 每个分辨率独立冷启动。阶段一旦未完成即保留报告，资源不足为保护性停止，崩溃或指标不符则测试失败。 */
 export async function runLadder(page: Page, baseURL: string, height: number, metadata: object) {
+  // Playwright 收集通话用例时也会加载本文件。四或六份改件的限制只适用于分档入口，
+  // 在准备页面和申请媒体资源前严格检查，避免把独立 SDK 的 37 项清单误判为分档清单。
+  if (bridge && Object.keys(files).length !== (build === 'original' ? 4 : 6))
+    throw new Error('组合分档缺少已校验文件清单');
   const browser = page.context().browser()!;
   const engine = browser.browserType().name();
   const variant = videoOnly ? '-video-only' : light ? '-light' : guard ? '-guard' : '';

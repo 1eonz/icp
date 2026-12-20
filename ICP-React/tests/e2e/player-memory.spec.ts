@@ -8,11 +8,18 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as wait } from 'node:timers/promises';
 import { expect, test } from '@playwright/test';
 import { sampleProcesses } from './process-memory';
+import { playerBaseline, playerPath } from '../../build/player-candidate';
 
 type Wasm = { HEAP8: Int8Array };
 type Player = { loadWasm: () => Promise<Wasm> };
 type Host = Window & { MSP_GLOBAL_WASM_INSTANCE?: Wasm; resumeWarmup?: () => Promise<void> };
-const label = process.env.ICP_TEST_CANDIDATE === '1' ? 'player' : 'original';
+// 普通预览、单项播放器与两种完整独立 SDK 的测量必须分开落盘，默认仍用锁定版。
+const compact = process.env.ICP_TEST_PAGE_COMPACT === '1';
+const pageCodec = process.env.ICP_TEST_PAGE_CODEC === '1';
+const pageLabel = compact ? 'page64' : 'page';
+const playerLabel = process.env.ICP_TEST_CANDIDATE === '1' ? 'player' : 'original';
+const label = pageCodec ? pageLabel : playerLabel;
+const initialBytes = (compact ? 64 : 512) * 2 ** 20;
 const idleSeconds = Number(process.env.ICP_MEMORY_IDLE_SECONDS ?? 10);
 const preload = process.env.ICP_MEMORY_PRELOAD ?? 'auto';
 
@@ -22,7 +29,9 @@ test('@media-memory 播放器导入、预热、复用及关页内存 ' + label, 
     throw new Error('ICP_MEMORY_IDLE_SECONDS 应为 1 至 180 秒');
   if (preload !== 'auto' && preload !== 'hold') throw new Error('ICP_MEMORY_PRELOAD 应为 auto 或 hold');
   test.setTimeout(120000 + idleSeconds * 6000);
-  const path = new URL('sdk/multi/js/msp-plugin.js', baseURL!).href;
+  const path = new URL(playerPath, baseURL!).href;
+  const hash = label === 'original' ? playerBaseline : JSON.parse(process.env.ICP_TEST_FILES!)[playerPath];
+  expect(hash).toMatch(/^[a-f0-9]{64}$/);
   const shell = new URL('test-memory.html', baseURL!).href;
   const issues: string[] = [];
   let requests = 0;
@@ -87,6 +96,8 @@ test('@media-memory 播放器导入、预热、复用及关页内存 ' + label, 
     rows.push(row);
     const report = {
       label,
+      hash,
+      at: new Date().toISOString(),
       preload,
       scheduled,
       idleSeconds,
@@ -149,14 +160,14 @@ test('@media-memory 播放器导入、预热、复用及关页内存 ' + label, 
     if (preload === 'auto') await page.waitForFunction(() => !!(window as Host).MSP_GLOBAL_WASM_INSTANCE);
     await wait(idleSeconds * 1000);
     const imported = await record('import-idle');
-    expect(imported.instanceBytes).toBe(preload === 'hold' ? 0 : 512 * 2 ** 20);
+    expect(imported.instanceBytes).toBe(preload === 'hold' ? 0 : initialBytes);
     // 与上级同一导出和全局缓存。在同一文档中二次调用时必须得到同一实例且模块没有二次网络请求。
     await page.evaluate(async (path) => {
       const module = (await import(path)) as Player;
       (window as Host).MSP_GLOBAL_WASM_INSTANCE = await module.loadWasm();
     }, path);
     const warmed = await record('ready');
-    expect(warmed.instanceBytes).toBe(512 * 2 ** 20);
+    expect(warmed.instanceBytes).toBe(initialBytes);
     const reused = await page.evaluate(async (path) => {
       const module = (await import(path)) as Player;
       const instance = (window as Host).MSP_GLOBAL_WASM_INSTANCE;
