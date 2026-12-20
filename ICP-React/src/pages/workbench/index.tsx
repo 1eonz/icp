@@ -38,6 +38,7 @@ import LogPanel from './components/log-panel';
 import Editor from './components/editor';
 import ResponsePanel from './components/response-panel';
 import SessionForm from './components/session-form';
+import { selectCameraWindow } from './monitor-selection';
 import styles from './index.module.less';
 
 interface Props {
@@ -92,6 +93,8 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const [target, setTarget] = useState(mock ? '8801001' : '');
   const [fmt, setFmt] = useState('1080P');
   const [selectedSlot, setSlot] = useState(0);
+  // 仅引用选中的 React 选窗按钮，不读取或替换 SDK 托管的子节点。
+  const selectedButton = useRef<HTMLButtonElement>(null);
   // 连接前允许切换运行模式。若先选了第 16 路再连接插件，参数和宿主必须同时退回可用窗口。
   const slot = monitorHosts(state)[selectedSlot] ? selectedSlot : 0;
   const [expanded, setExpanded] = useState(false);
@@ -203,17 +206,19 @@ export default function Workbench({ session, runtime, demo }: Props) {
     revealSection('device-directory');
   }
 
-  /** 优先分配空窗口，避免选择第二个设备时覆盖已接通的第一路。 */
-  function chooseDevice(to: string) {
+  /** 从目录选择设备只更新监控表单与选框。重复点击可回到原路，不自动发起或释放业务。 */
+  function chooseDevice(to: string, revealWindow: boolean) {
     setAdvanced(false);
     setTarget(to);
-    if (monitor) selectApi(monitor);
-    const free = (name: string) => !state.calls.some((call) => isActive(call) && call.container === name);
-    const containers = monitorHosts(state);
-    if (!free(containers[slot]!)) {
-      const available = containers.findIndex(free);
-      if (available >= 0) setSlot(available);
-    }
+    if (monitor) selectApi(monitor, !revealWindow);
+    setSlot(selectCameraWindow(state, slot, to));
+    // 跨组选择时旧格子仍可能隐藏。等 React 更新选中按钮后滚到整格，不让窄屏只露出窗口号。
+    if (revealWindow)
+      requestAnimationFrame(() => {
+        const button = selectedButton.current;
+        button?.focus({ preventScroll: true });
+        button?.parentElement?.scrollIntoView({ block: 'nearest' });
+      });
   }
 
   /** 轮巡有独立表单。普通表单以样例 ID 隔离输入，鉴权再按登录状态重建以丢弃认证草稿。 */
@@ -450,6 +455,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
             onToggle={mock && !polling ? toggleWall : undefined}
             onFill={services && !running && demoSlots(state).length ? () => services.video.fillDemo(fmt) : undefined}
             selected={slot}
+            selectedButton={selectedButton}
             onSelect={setSlot}
             onStop={(call) => services?.video.stop(call)}
             onFirstDraw={session.noteFirstDraw}

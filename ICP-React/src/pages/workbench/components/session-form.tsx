@@ -150,7 +150,7 @@ function SessionForm({ entry, state, services, onQuery, onLogin, onError }: Prop
               : !owner
                 ? '请在主标签页操作。此页与主标签页共享登录状态。'
                 : login
-                  ? '用预填账号登录，无需真实账号或密码。'
+                  ? '用预填账号免密登录，再点「查询摄像头」。'
                   : ''}
           </p>
           <div className={styles.execute}>

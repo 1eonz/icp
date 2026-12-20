@@ -6,6 +6,7 @@ import type { ApiEntry } from '@/contracts/mock';
 import ApiMenu from './api-menu';
 import type { Snapshot } from '@/session';
 import { containers } from '@/services/monitor';
+import { canLocateCamera } from '../monitor-selection';
 import styles from '../index.module.less';
 
 interface Props {
@@ -16,7 +17,8 @@ interface Props {
   api: boolean;
   onChange: (api: boolean) => void;
   onSelect: (entry: ApiEntry) => void;
-  onTarget: (target: string) => void;
+  /** 已接通且可定位时把焦点送到画面。其它设备仍回参数区，由用户确认后再发起监控。 */
+  onTarget: (target: string, revealWindow: boolean) => void;
   onQuery: () => void;
   target: string;
 }
@@ -52,6 +54,9 @@ export default function Directory({
     return () => document.removeEventListener('keydown', focusSearch);
   }, [state.source]);
   const cameras = state.cameras.filter((row) => row.name.includes(search) || row.target.includes(search));
+  // 查询后的默认号码还没有被用户选作监控目标，避免让第一行看起来像已经选中或已经在播。
+  const choosingCamera = selected?.domain === 'video' && selected.method === 'monitorVideo';
+  const locate = canLocateCamera(state);
   // 只标记本页普通监控的接通窗口。不能用设备列表推断在线状态，也不能把视频电话和轮巡算进来。
   const watching = new Map<string, number>();
   for (const call of state.calls) {
@@ -102,8 +107,9 @@ export default function Directory({
             {cameras.map((device, i) => (
               <button
                 key={device.target + '-' + i}
-                aria-pressed={device.target === target}
-                onClick={() => onTarget(device.target)}
+                aria-pressed={choosingCamera && device.target === target}
+                title={locate && watching.has(device.target) ? '定位到窗口 ' + watching.get(device.target) : undefined}
+                onClick={() => onTarget(device.target, locate && watching.has(device.target))}
               >
                 <VideoCameraOutlined />
                 <span>
@@ -136,7 +142,8 @@ export default function Directory({
         </>
       )}
       <p className={styles.directoryFoot}>
-        {api ? '选择接口，编辑参数后发送。' : '选择摄像头后，点「开始监控」打开画面。'}
+        {api ? '选择接口，编辑参数后发送。' : '选设备后点「开始监控」。'}
+        {!api && locate && watching.size > 0 && '点已接通的设备可回到对应窗口。'}
       </p>
     </aside>
   );

@@ -927,6 +927,25 @@
 .editor .warning {
   color: #943a18;
 }
+// 目标和选中画面的设备不同时，紧邻停止按钮解释作用范围。窄屏允许操作换行，保留完整设备名。
+.windowNotice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 10px;
+  padding: 6px 10px;
+  color: #823c12;
+  background: #fff7e8;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  button {
+    min-height: 32px;
+    padding-inline: 0;
+  }
+}
 .nextStep {
   justify-content: space-between;
   padding-block: 20px 8px;
@@ -1439,6 +1458,8 @@
     }
   }
   .screen {
+    // 从设备目录返回已接通的格子时，留出顶部跳转栏，避免遮住选中设备名和释放按钮。
+    scroll-margin-top: 54px;
     aspect-ratio: 1.38;
     > canvas {
       object-fit: contain;

@@ -12,6 +12,7 @@ import { dispatchDraft, dispatchInput, dispatchKind, type DispatchDraft, type Di
 import { latestDispatch } from '@/session/dispatch-progress';
 import DispatchFields, { dispatchLabels } from './dispatch-fields';
 import { menuGroups, menuTitle } from '../menu-titles';
+import { canLocateCamera } from '../monitor-selection';
 import styles from '../index.module.less';
 
 interface Props {
@@ -118,6 +119,10 @@ export default function Editor({
   const allowed = entry.sample.modes.includes(state.mode);
   const events = eventsFor(entry);
   const simple = quick && !advanced;
+  // 目标号码可以手改，停止只认当前窗口。满屏时尤其要说明将关闭哪一路，避免误停别的摄像头。
+  const differentCamera =
+    simple && monitor && canLocateCamera(state) && current && !current.preview && current.target !== target.trim();
+  const availableSlot = differentCamera ? hosts.findIndex((host) => !occupied.has(host)) : -1;
   // 短信回放只触发离线样例。真实入口保留原来的 JSON 编辑和明确的调用动作。
   let executeLabel = mock ? '发送' : '调用原接口';
   if (simple && dispatch) executeLabel = dispatchLabels[dispatch][1];
@@ -332,6 +337,20 @@ export default function Editor({
           )}
         </div>
       )}
+      {differentCamera && (
+        <div id="monitor-occupant" className={styles.windowNotice} role="status">
+          <span>
+            窗口 {slot + 1} 已被占用。「停止监控」会关闭
+            {state.cameras.find((camera) => camera.target === current.target)?.name || '当前画面'}。
+            {availableSlot < 0 && '暂无空闲窗口，请先释放一路。'}
+          </span>
+          {availableSlot >= 0 && (
+            <Button size="small" type="link" onClick={() => onSlot(availableSlot)}>
+              切到空闲窗口 {availableSlot + 1}
+            </Button>
+          )}
+        </div>
+      )}
       {simple && (phone || conference) && !showStop && (occupied.size > 0 || state.poll.phase !== 'idle') && (
         <p className={styles.warning}>请先停止轮巡、释放当前画面或结束通话，再开始演练。</p>
       )}
@@ -350,6 +369,7 @@ export default function Editor({
           <Button
             danger
             icon={<StopOutlined aria-hidden="true" />}
+            aria-describedby={differentCamera ? 'monitor-occupant' : undefined}
             disabled={current.stopRequested}
             onClick={() => services.video.stop(current)}
           >

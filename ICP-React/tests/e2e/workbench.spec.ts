@@ -639,6 +639,62 @@ test('十六路同屏、分组、放大、单路补位与整组早停', async ({
   expect(await read()).toMatchObject({ encoders: 0, decoders: 0 });
 });
 
+/**
+ * 设备目录的窗口号必须和表单、选框及释放目标一致。跨组选中一个已接通设备或切到空位时
+ * 只改变当前视图，核对没有新请求、原容器未重建。满屏时不代替用户决定要停哪一路。
+ */
+test('从设备目录定位已有画面，换到空位和满屏提示都不会误停其他窗口', async ({ page }) => {
+  await start(page);
+  const directory = page.getByTestId('camera-list');
+  const slot = page.getByLabel('播放窗口');
+  const target = page.getByLabel('目标号码');
+  const requests = page.getByTestId('event-feed').locator('[data-phase="request"]');
+  const locate = (name: string) => directory.getByRole('button', { name: new RegExp(name) }).click();
+  const first = await page.locator('#playerDiv1').elementHandle();
+  const initial = await requests.count();
+  await locate('园区大道');
+  await expect(slot).toHaveValue('1');
+  await slot.selectOption('15');
+  await page.getByRole('button', { name: '开始监控' }).click();
+  await expect(page.getByTestId('window-15').getByTestId('draw-stats')).toContainText('fps');
+  await expect(requests).toHaveCount(initial + 1);
+  await locate('东门入口');
+  await expect(slot).toHaveValue('0');
+  await expect(page.getByRole('button', { name: '选择窗口 1', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await locate('园区大道');
+  await expect(slot).toHaveValue('15');
+  await expect(page.getByLabel('监控窗口组')).toHaveValue('12');
+  await expect(target).toHaveValue('8801002');
+  await target.fill('8801003');
+  const stop = page.getByRole('button', { name: '停止监控', exact: true });
+  await expect(stop).toHaveAccessibleDescription(/窗口 16.*关闭园区大道/);
+  await page.getByRole('button', { name: '切到空闲窗口 2', exact: true }).click();
+  await expect(slot).toHaveValue('1');
+  await expect(target).toHaveValue('8801003');
+  await expect(stop).toHaveCount(0);
+  await expect(requests).toHaveCount(initial + 1);
+  await page.getByRole('button', { name: '补满 16 路演示' }).click();
+  const wall = page.getByRole('region', { name: '视频监控', exact: true });
+  await expect(wall.locator('canvas')).toHaveCount(16);
+  await locate('园区大道');
+  await expect(page.getByRole('button', { name: '选择窗口 16', exact: true })).toBeFocused();
+  await expect(page.getByTestId('window-15')).toBeInViewport({ ratio: 0.98 });
+  await locate('南门出口');
+  await expect(slot).toHaveValue('15');
+  await expect(stop).toHaveAccessibleDescription(/关闭园区大道.*暂无空闲窗口/);
+  await expect(page.getByRole('button', { name: /切到空闲窗口/ })).toHaveCount(0);
+  await expect(wall.locator('canvas')).toHaveCount(16);
+  expect(await first?.evaluate((node) => node.isConnected)).toBe(true);
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'monitor-occupied.png' });
+  await locate('东门入口');
+  await expect(page.locator('#monitor-occupant')).toHaveCount(0);
+  await stop.click();
+  await expect(page.getByTestId('window-0')).toContainText('已释放');
+  await expect(page.getByTestId('window-15').locator('canvas')).toHaveCount(1);
+  await wall.getByRole('button', { name: '全部释放' }).click();
+  await expect(wall.locator('canvas')).toHaveCount(0);
+});
+
 /** 同时开启四路，单画面暂停隐藏的测试源并保留挂载点。主标签登出后所有本地画布都必须释放。 */
 test('四路监控各自首绘，切换视图后主标签登出会释放全部画布', async ({ page }) => {
   await start(page);

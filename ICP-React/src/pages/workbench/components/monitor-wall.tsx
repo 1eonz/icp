@@ -25,6 +25,8 @@ interface Props {
   /** 只能由可补位的多窗口离线页提供，真实环境与轮巡不显示这个入口。 */
   onFill?: () => void;
   selected: number;
+  /** 与选中格一同切换，供设备目录显式定位画面，不能挂在原 SDK 或 UMP 的容器上。 */
+  selectedButton: RefObject<HTMLButtonElement | null>;
   onSelect: (slot: number) => void;
   onStop: (call: Monitor) => void;
   onFirstDraw: (id: string, now: number) => void;
@@ -100,7 +102,18 @@ function channel(slot: number) {
 }
 
 /** 窗口顺序固定。单路放大时保留挂载点和 SDK 子节点，隐藏的离线源单独停止生产。 */
-function MonitorWall({ state, hidden, selected, onSelect, onStop, onFirstDraw, expanded, onToggle, onFill }: Props) {
+function MonitorWall({
+  state,
+  hidden,
+  selected,
+  selectedButton,
+  onSelect,
+  onStop,
+  onFirstDraw,
+  expanded,
+  onToggle,
+  onFill,
+}: Props) {
   const [single, setSingle] = useState(false);
   // 单画面只暂时覆盖当前布局，双击返回时恢复原四格或十六格。四格跟随选择所在的连续分组。
   const [grid, setGrid] = useState<4 | 16>(4);
@@ -216,6 +229,7 @@ function MonitorWall({ state, hidden, selected, onSelect, onStop, onFirstDraw, e
               data-testid={'window-' + i}
             >
               <button
+                ref={selected === i ? selectedButton : undefined}
                 className={styles.selectWindow}
                 type="button"
                 data-connected={call?.status === 'connected'}
