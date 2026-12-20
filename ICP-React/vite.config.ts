@@ -55,6 +55,9 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    // Windows 编辑器先清空文件再写回时，紧邻的两次变更可能只触发一次通知。此时热更新会缓存空模块，
+    // 后续刷新仍找不到具名导出。等正在写入的文件大小稳定后再失效缓存，不影响构建和原 SDK 资源。
+    watch: { awaitWriteFinish: { stabilityThreshold: 175, pollInterval: 25 } },
     fs: { allow: [root, resolve(project, 'src'), resolve(project, 'node_modules'), resolve(project, '.cache/vite')] },
   },
   build: {
