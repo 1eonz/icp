@@ -17,8 +17,8 @@ type Microphone = {
 };
 type Module = { VideoCapture: new (options: object) => Microphone };
 
-/** 同一 VideoCapture 在两次完整停止之间重复建录音器。首包按标志位计数，避免保存或回传声音正文。 */
-export async function exerciseMicResume(path: string) {
+/** interrupt 在第一包编码栈内调用真实 stop，普通组仍在整批送完后停止。两组均不回传声音正文。 */
+export async function exerciseMicResume({ path, interrupt = false }: { path: string; interrupt?: boolean }) {
   const { VideoCapture } = (await import(path)) as Module;
   const source = new AudioContext();
   const device = new VideoCapture({ showToast: false, audioSourceType: 'mic', audioOutputFormat: 8, ssrcAudio: 51 });
@@ -28,6 +28,7 @@ export async function exerciseMicResume(path: string) {
   const closing: Promise<void>[] = [];
   let allocations = 0;
   let released = 0;
+  let stopped: Promise<void> | undefined;
   device.wasmInstance = {
     HEAP8: heap,
     _malloc(length: number) {
@@ -42,6 +43,8 @@ export async function exerciseMicResume(path: string) {
     _EncodePcm(ptr: number, length: number, ssrc: number, format: number) {
       if (ssrc !== 51 || format !== 8) throw new Error('编码参数与申请不符');
       samples.push(new Int16Array(heap.buffer, ptr, length / 2).slice());
+      // 模拟同步上行通知中挂断。测试替身仍接受后续输入，以便单独记录不应送交编码器的旧包。
+      if (interrupt && samples.length === 1) stopped = device.stop();
     },
   };
 
@@ -76,12 +79,15 @@ export async function exerciseMicResume(path: string) {
 
   try {
     const first = await begin();
-    // 第一代输入为一个完整包与 159 个标记。完整包应该立即编码，尾部只属于本次采集。
-    first.onProcess([new Int16Array(319).fill(2718)], 1, 40, 8000, 0);
-    await device.stop();
+    // 普通组一整包，中途挂断组两整包，二者均剩 159 个样本。后者的第二包和尾部均不允许交给下一次。
+    first.onProcess([new Int16Array(interrupt ? 479 : 319).fill(2718)], 1, interrupt ? 60 : 40, 8000, 0);
+    if (interrupt && !stopped) throw new Error('没有在首个上行包同步挂断');
+    await (stopped ?? device.stop());
     const firstCount = samples.length;
     const next = await begin();
     const start = samples.length;
+    // 重开后直接回放旧录音器已取走的回调，验证它不能认领新录音器。普通对照只检查前一轮的尾部。
+    if (interrupt) first.onProcess([new Int16Array(160).fill(2718)], 1, 20, 8000, 1);
     next.onProcess([new Int16Array(160).fill(-3141)], 1, 20, 8000, 0);
     await device.stop();
     await Promise.all(closing);

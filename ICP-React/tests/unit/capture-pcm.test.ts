@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { expect, test } from 'vitest';
 import { createCaptureDuration, sendCapturePcm } from '@/sdk/audio/capture-pcm';
 import { withCapturePcm } from '../../build/capture-pcm';
+import { withCaptureLifecycle } from '../../build/capture-lifecycle';
 
 const source = readFileSync('vendor/sdk/js/msp-plugin.js', 'utf8');
 type Capture = Parameters<typeof sendCapturePcm>[0];
@@ -111,6 +112,40 @@ test('同步编码抛错也必须归还地址，并保留上次调用完成后�
   expect(next.capture._pcmRemainder).toStrictEqual(prefix);
 });
 
+test('首包同步挂断后只归还原地址，不再编码第二包或改写重开后的尾部', () => {
+  const { capture, operations, packets } = recorder();
+  const previous = capture.wasmInstance;
+  const encode = previous._EncodePcm.bind(previous);
+  const fresh = recorder();
+  const nextTail = new Int16Array([-123]);
+  let current = true;
+  previous._EncodePcm = (...args) => {
+    encode(...args);
+    // 模拟首包通知内调用 stop 并重开。即使换了模块，旧地址也必须交还给申请它的那个模块。
+    current = false;
+    capture.wasmInstance = fresh.capture.wasmInstance;
+    capture._pcmRemainder = nextTail;
+  };
+  sendCapturePcm(capture, new Int16Array(479).fill(888), () => current);
+  expect(operations).toEqual(['申请 320', '编码 40 320 531 114', '归还 40']);
+  expect(packets).toHaveLength(1);
+  expect(fresh.operations).toEqual([]);
+  expect(capture._pcmRemainder).toBe(nextTail);
+});
+
+test('分配失败时保留原尾包，堆起点、编码器和释放接口均不受影响', () => {
+  const { capture, operations } = recorder();
+  const tail = new Int16Array([22]);
+  capture._pcmRemainder = tail;
+  const memory = new Int8Array(512).fill(11);
+  capture.wasmInstance.HEAP8 = memory;
+  capture.wasmInstance._malloc = () => 0;
+  expect(() => sendCapturePcm(capture, new Int16Array(159))).toThrow('麦克风编码输入分配失败');
+  expect(memory.every((value) => value === 11)).toBe(true);
+  expect(capture._pcmRemainder).toBe(tail);
+  expect(operations).toHaveLength(0);
+});
+
 test('按完整采样数换算毫秒，交替录音、清空广播、替换历史及块长不等时仍与原计算相同', () => {
   const timing = createCaptureDuration();
   const one: Int16Array[] = [];
@@ -147,17 +182,19 @@ test('一小时历史后追加下一块只读常数个块，原完整录音不�
   expect(history).toHaveLength(chunks + 1);
 });
 
-test('候选只改三个回调、麦克风分包和停麦清尾，外部导出与直接读取历史方法均保持原文', () => {
-  const output = withCapturePcm(source);
+test('麦克风分包依赖采集生命周期，直接读取历史方法保持原文', () => {
+  expect(() => withCapturePcm(source)).toThrow('缺少采集生命周期');
+  const guarded = withCaptureLifecycle(source);
+  const output = withCapturePcm(guarded);
   expect(output.split('icpCaptureDuration(this.pcmBuffer,this.config.sampleRate)')).toHaveLength(4);
-  expect(output).toContain('sendCapturePcm(this,J)');
+  expect(output).toContain('sendCapturePcm(this,J,icpInput)');
   expect(output.split('this._pcmRemainder=undefined;')).toHaveLength(2);
-  expect(output).toContain('async stop(){var I;this._pcmRemainder=undefined;this.showTips(');
-  const original = source.slice(source.indexOf('_calculateDuration(){'), source.indexOf('var zB=typeof globalThis'));
+  expect(output).toContain('icpCaptureGuard.release(this);this._pcmRemainder=undefined;this.showTips(');
+  const original = guarded.slice(guarded.indexOf('_calculateDuration(){'), guarded.indexOf('var zB=typeof globalThis'));
   expect(original).toContain('getRecordData()');
   expect(output).toContain(original);
   expect(() => withCapturePcm(output)).toThrow('重复装配');
   expect(() =>
-    withCapturePcm(source.replace('const t=160,u=this._pcmRemainder', 'const t=80,u=this._pcmRemainder')),
+    withCapturePcm(guarded.replace('const t=160,u=this._pcmRemainder', 'const t=80,u=this._pcmRemainder')),
   ).toThrow('不唯一');
 });

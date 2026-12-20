@@ -163,7 +163,9 @@ export async function compileMedia({
     changes.push('opening-release', 'frame-owner', 'worker-stop', 'software-frame');
     // 单独内容地址。启用转移后仍只改变原四个候选文件，随时可回退到不带转移的同一组合。
     if (transfer) changes.push('decoder-transfer');
-    if (capture) changes.push('capture-lifecycle', 'device-switch', 'voice-ownership', 'capture-pcm');
+    // 保活与采集同属播放器改件。在清单中区分已处理同步停止的候选，便于逐次核对反例和回退。
+    if (capture)
+      changes.push('capture-lifecycle', 'device-switch', 'voice-ownership', 'capture-pcm', 'capture-reentry');
   }
   if (wasm !== 'original') {
     // 先同时验证原件、同源复编 512 与 64。新胶水和二进制与四份脚本共用一份内容清单，

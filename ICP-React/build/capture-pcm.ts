@@ -8,6 +8,8 @@ import { replaceOnce } from './replace-once.ts';
 /** 固定原算法的输入输出边界。新的打包变量、不同分包长度或重复装配都应触发人工复核。 */
 export function withCapturePcm(source: string) {
   if (source.includes('icpCaptureDuration')) throw new Error('重复装配上行 PCM 计算');
+  // 分包函数要沿用 processAudioStream 创建的本代判定，不允许单独注入一个没有来源的 icpInput。
+  if (!source.includes('const icpInput=icpCaptureGuard.input(this);')) throw new Error('上行 PCM 缺少采集生命周期');
   const recorder = 'class zI{constructor(B={})';
   const adapter =
     'const icpCaptureDuration=(' + createCaptureDuration.toString() + ')();\n' + sendCapturePcm.toString() + '\n';
@@ -32,7 +34,7 @@ export function withCapturePcm(source: string) {
     'try{this.wasmInstance.HEAP8.set(V,_),this.wasmInstance._EncodePcm(_,t*2,this.ssrcAudio,this.audioOutputFormat)}',
     'finally{this.wasmInstance._free(_)}Z+=t}this._pcmRemainder=x.slice(Z)',
   ].join('');
-  output = replaceOnce(output, packet, 'sendCapturePcm(this,J)');
+  output = replaceOnce(output, packet, 'sendCapturePcm(this,J,icpInput)');
   // 同一采集器可在 2045 重新开麦。只在明确 stop 时撤掉未编码的旧尾部，不刷新补零包，
   // 不截断本代录音或影响持续采集中的分包、换设备和静默切换。
   const stop = 'this.showTips(e.MESSAGES[this.lang].STOP_RECORDING';

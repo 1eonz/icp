@@ -5,6 +5,7 @@
 import { expect, test, vi } from 'vitest';
 import { createCaptureLifecycle } from '@/sdk/bridge/capture-lifecycle';
 import { withCaptureLifecycle } from '../../build/capture-lifecycle';
+import { withSilentCapture } from '../../build/silent-capture';
 
 type Recorder = Parameters<ReturnType<typeof createCaptureLifecycle>['close']>[0];
 
@@ -116,9 +117,70 @@ test('录音器重开后旧文件回调失效，即使文件节点已经断开�
   ]);
 });
 
+test('同一采集器从文件降级到零音后，仅当代允许发送，停麦与保活分别撤销', () => {
+  const guard = createCaptureLifecycle();
+  const owner = { mediaStream: null };
+  const other = { mediaStream: null };
+  const mic = guard.input(owner);
+  const another = guard.beginSilent(other);
+  expect(guard.currentSilent(owner)()).toBe(false);
+  const file = guard.beginSilent(owner);
+  expect(guard.currentSilent(owner)).toBe(file);
+  const zero = guard.beginSilent(owner);
+  expect(file()).toBe(false);
+  expect(zero()).toBe(true);
+  guard.endSilent(owner);
+  expect(zero()).toBe(false);
+  expect(mic()).toBe(true);
+  const reopened = guard.beginSilent(owner);
+  guard.release(owner);
+  guard.release(owner);
+  expect(reopened()).toBe(false);
+  expect(mic()).toBe(false);
+  expect(another()).toBe(true);
+});
+
+test('保活帧同步重入后恢复旧帧的会话，嵌套或外层抛错也不干扰下一次普通采集', () => {
+  const guard = createCaptureLifecycle();
+  const encode = vi.fn<(address: number, bytes: number, ssrc: number) => void>();
+  const first = {
+    wasmInstance: { _YUVToRTP: encode },
+    _silentVideoSession: 1,
+    _silentVideoYuvPtr: 112,
+    ssrcVideo: 81,
+  };
+  // 第二个采集器复用同一 WASM，另一个模块即便会话号相同也应完全独立。
+  const second = { ...first };
+  const separate = { ...first, wasmInstance: { _YUVToRTP: vi.fn() } };
+  expect(guard.acceptSilentVideo(first)).toBe(true);
+  encode.mockImplementationOnce(() => {
+    expect(guard.acceptSilentVideo(first)).toBe(true);
+    expect(guard.acceptSilentVideo(second)).toBe(false);
+    expect(guard.acceptSilentVideo(separate)).toBe(true);
+    first._silentVideoSession++;
+    expect(guard.acceptSilentVideo(first)).toBe(false);
+    encode.mockImplementationOnce(() => {
+      expect(guard.acceptSilentVideo(first)).toBe(true);
+      throw new Error('内层编码异常');
+    });
+    expect(() => guard.encodeSilentVideo(first, 96, 2)).toThrow('内层编码异常');
+    expect(guard.acceptSilentVideo(first)).toBe(false);
+    throw new Error('外层编码异常');
+  });
+  expect(() => guard.encodeSilentVideo(first, 96, 1)).toThrow('外层编码异常');
+  expect(guard.acceptSilentVideo(first)).toBe(true);
+  expect(guard.acceptSilentVideo(second)).toBe(true);
+  expect(encode.mock.calls).toEqual([
+    [112, 96, 81],
+    [112, 96, 81],
+  ]);
+});
+
 test('播放器装配拒绝重复保护或未匹配的原版入口', () => {
   expect(() => withCaptureLifecycle('icpCaptureGuard')).toThrow('重复装配');
   expect(() => withCaptureLifecycle('class Other{}')).toThrow('不唯一');
+  expect(() => withSilentCapture('class Other{}')).toThrow('需要唯一');
+  expect(() => withSilentCapture('const icpCaptureGuard=icpCaptureGuard.beginSilent(this)')).toThrow('需要唯一');
 });
 
 test('权限先获批时等待加载，挂断、加载拒绝、WASM 不可用及后续重开都只清理本次轨道', async () => {

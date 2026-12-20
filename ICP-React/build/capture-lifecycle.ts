@@ -4,6 +4,7 @@
  */
 import { createCaptureLifecycle } from '../src/sdk/bridge/capture-lifecycle.ts';
 import { replaceOnce } from './replace-once.ts';
+import { withSilentCapture } from './silent-capture.ts';
 
 /** 每个定位点必须唯一。升级到包含同类修正的新包时须先核查真实实现，不能对同一生命周期重复装配。 */
 export function withCaptureLifecycle(source: string) {
@@ -114,5 +115,8 @@ export function withCaptureLifecycle(source: string) {
   replace(startInput, startInput + 'const icpInput=icpCaptureGuard.input(this);');
   const wait = 'await new Promise(R=>setTimeout(R,300)));const w=D.getSettings();';
   replace(wait, 'await new Promise(R=>setTimeout(R,300)));if(!icpInput())return;const w=D.getSettings();');
-  return script;
+  // 旧录音器交给外层的处理函数也可能已被取走。必须在它写入调试录音和分包前识别旧代。
+  const processAudio = 'onProcess:(R,a,h,H,K)=>{try{const J=R[0];';
+  replace(processAudio, 'onProcess:(R,a,h,H,K)=>{if(!icpInput())return;try{const J=R[0];');
+  return withSilentCapture(script);
 }

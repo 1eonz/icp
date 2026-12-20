@@ -4,6 +4,7 @@ import { expect, test } from '@playwright/test';
 import { exerciseCapture } from './capture-race';
 import { exerciseCaptureInput } from './capture-input';
 import { exerciseMicResume } from './mic-resume';
+import { exerciseEncodedSilence, exerciseSilentReentry, exerciseSilentVideo } from './silent-reentry';
 
 const guarded = process.env.ICP_TEST_CAPTURE === '1';
 const group = guarded ? '@media-bridge' : '@media-audio';
@@ -113,7 +114,7 @@ for (const fallback of [false, true]) {
 /** 不把上次已停麦的尾部当作下一次开麦的前缀。原件组明确记录已观察到的差异。 */
 test(group + ' 停麦后再次开启不混入旧尾包 ' + label, async ({ page, baseURL, browserName, browser }) => {
   const path = new URL('sdk/multi/js/msp-plugin.js', baseURL!).href;
-  const result = await page.evaluate(exerciseMicResume, path);
+  const result = await page.evaluate(exerciseMicResume, { path });
   writeFileSync(
     'dist/reports/mic-resume-' + browserName + '-' + label + '.json',
     JSON.stringify({ browser: browser.version(), label, ...result }, null, 2) + '\n',
@@ -127,3 +128,50 @@ test(group + ' 停麦后再次开启不混入旧尾包 ' + label, async ({ page,
   expect(result.oldSamples).toBe(guarded ? 0 : 159);
   expect(result.newSamples).toBe(guarded ? 160 : 1);
 });
+
+/** 原件按反例验收。各组先保存即时计数，不能用页面退出或测试托底清理后的数字代替 SDK 自身状态。 */
+test(
+  group + ' 上行首包内挂断、静音保活重开和已排队的旧回调 ' + label,
+  async ({ page, baseURL, browserName, browser }) => {
+    const path = new URL('sdk/multi/js/msp-plugin.js', baseURL!).href;
+    const mic = await page.evaluate(exerciseMicResume, { path, interrupt: true });
+    const silent = await page.evaluate(exerciseSilentReentry, path);
+    const video = await page.evaluate(exerciseSilentVideo, path);
+    const encoded = await page.evaluate(exerciseEncodedSilence, path);
+    const file = 'dist/reports/capture-reentry-' + browserName + '-' + label + '.json';
+    const report = { browser: browser.version(), label, mic, silent, video, encoded };
+    writeFileSync(file, JSON.stringify(report, null, 2) + '\n');
+    expect(mic.ended && mic.separate).toBe(true);
+    expect(mic.closes).toBe(2);
+    expect(mic.released).toBe(mic.allocations);
+    expect(mic.firstCount).toBe(guarded ? 1 : 2);
+    expect(mic.packets).toBe(guarded ? 1 : 2);
+    expect(mic.oldSamples).toBe(guarded ? 0 : 319);
+    expect(mic.newSamples).toBe(guarded ? 160 : 1);
+    for (const result of Object.values(silent)) expect(result.freed).toBe(result.input);
+    expect(silent.stop).toMatchObject({ packets: 1, during: guarded ? 0 : 1, remaining: 0 });
+    expect(silent.restart).toMatchObject({ packets: 2, during: guarded ? 1 : 2, remaining: guarded ? 0 : 1 });
+    expect(silent.late).toMatchObject({ packets: guarded ? 2 : 3, during: 1, remaining: 0 });
+    expect(silent.gate).toMatchObject({ packets: 0, invalid: guarded ? 0 : 1, during: guarded ? 0 : 1 });
+    expect(silent.source).toMatchObject({ packets: 1, invalid: guarded ? 0 : 1, remainder: guarded ? 0 : 159 });
+    for (const row of Object.values(video)) {
+      expect(row.freed).toBe(row.allocations);
+      expect(row.stopped).toBe(true);
+      expect(row.partial).toBe(0);
+    }
+    expect(video.normal).toMatchObject({ packets: [1, 2, 1, 2], encoded: 1, cache: 2 });
+    const delivered = guarded ? [1, 2, 1] : [1, 2, 1, 2];
+    expect(video.stop).toMatchObject({ packets: delivered, encoded: 1, cache: 0 });
+    expect(video.restart).toMatchObject({ packets: delivered, encoded: 2, cache: guarded ? 0 : 2 });
+    expect(video.gate).toMatchObject({ packets: [1, 2], encoded: guarded ? 2 : 3, cache: 0 });
+    expect(video.first).toMatchObject({ packets: guarded ? [1] : [1, 2], encoded: 2, cache: guarded ? 0 : 2 });
+    // 真实黑帧不依赖合成标记。完整帧应含多包且有一个帧尾，单独停止视频不应丢掉下一包 PCMA。
+    expect(encoded).toMatchObject({ stopped: true, audio: [8], markers: 1, cleared: true });
+    expect(encoded.next.length).toBeGreaterThan(1);
+    expect(encoded.next.every((type) => type === 102)).toBe(true);
+    // 原件停止后不再走静默专用的 SEI 过滤，首轮多一包。保活正常时仍只返回 SPS、PPS 和 IDR。
+    expect(encoded.first).toBe(guarded ? 1 : 4);
+    expect(encoded.firstUnits).toEqual(guarded ? [7] : [7, 8, 6, 5]);
+    expect(encoded.nextUnits).toEqual([7, 8, 5]);
+  },
+);

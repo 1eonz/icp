@@ -40,8 +40,9 @@ export function createCaptureDuration() {
  * 将 8 kHz 的上行 PCM 每 160 样本送给编码器一次。沿用一次申请、一次同步编码和 finally 归还的顺序。
  * 前一次不足 20 ms 的尾部与本块开头直接分两段写入同一块 WASM 内存。中间的整包只建视图，
  * 回调结束后只复制末尾不足一包的数据，不能持有整段录音的底层缓冲。错误仍交给原 onProcess 处理。
+ * current 来自本次 processAudioStream，供已进入同步调用栈的编码在每次返回后复核归属。
  */
-export function sendCapturePcm(capture: Capture, input: Int16Array) {
+export function sendCapturePcm(capture: Capture, input: Int16Array, current?: () => boolean) {
   const samplesPerFrame = 160;
   const bytesPerSample = Int16Array.BYTES_PER_ELEMENT;
   const frameBytes = samplesPerFrame * bytesPerSample;
@@ -62,6 +63,8 @@ export function sendCapturePcm(capture: Capture, input: Int16Array) {
     const block = new Uint8Array(input.buffer, input.byteOffset + offset * bytesPerSample, bytes);
     const encoder = capture.wasmInstance;
     const pointer = encoder._malloc(frameBytes);
+    // 内存不足时原模块可以返回空指针。没有取得地址就不能向堆起点写入，也不能把该包送交编码器。
+    if (!pointer) throw new Error('麦克风编码输入分配失败');
     try {
       // 申请后重新读堆，不能复用可能已经脱离的旧 HEAP8。低字节与高字节按原数组内存顺序传递。
       if (previous && carried) {
@@ -73,6 +76,9 @@ export function sendCapturePcm(capture: Capture, input: Int16Array) {
     } finally {
       encoder._free(pointer);
     }
+    // 同步 RTP 通知内可能停麦甚至重开。原 stop 已清空本代余量，旧栈只能归还地址，
+    // 不能继续送出本批后面的包，也不能在退出前把旧余量写回下一代。
+    if (current && !current()) return;
     offset += samplesPerFrame - carried;
     carried = 0;
   }

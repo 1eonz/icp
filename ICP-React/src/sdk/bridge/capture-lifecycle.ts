@@ -3,6 +3,13 @@
  * 不发起设备请求、不改变送包方法、不修改全局原型。原采集器仍负责停止轨道、定时器和音频上下文。
  */
 type Owner = { mediaStream: MediaStream | null };
+/** 只在原保活定时器确认指针有效后同步使用。这里不持有帧数据，也不改变共享模块的公开方法。 */
+type SilentVideo = {
+  wasmInstance: { _YUVToRTP: (address: number, bytes: number, ssrc: number) => void };
+  _silentVideoSession: number;
+  _silentVideoYuvPtr: number;
+  ssrcVideo: number;
+};
 type GuardedTarget = EventTarget & { __mediaGuardBound?: boolean };
 type Source = {
   sendWavSource: AudioBufferSourceNode | null;
@@ -18,6 +25,50 @@ export function createCaptureLifecycle() {
   const devices = new WeakMap<Owner, () => boolean>();
   const pending = new WeakMap<Owner, () => void>();
   const audioInputs = new WeakMap<Owner, () => boolean>();
+  // 设备掉线、主动暂停和文件失败回退都可启动保活。与麦克风分开持有，不按会被复用的指针判断。
+  const silentInputs = new WeakMap<Owner, () => boolean>();
+  const encoding = new WeakMap<object, { owner: SilentVideo; session: number }>();
+  const stopped = () => false;
+
+  /** 每次开始零音或文件保活都使前一次启动的回调失效。检查函数只在启动时创建一次。 */
+  function beginSilent(owner: Owner) {
+    const current = (): boolean => silentInputs.get(owner) === current;
+    silentInputs.set(owner, current);
+    return current;
+  }
+
+  /** 在进入同步编码前取得本代判定函数。尚未开始或已经停止时不允许借用新一代的缓冲。 */
+  function currentSilent(owner: Owner) {
+    return silentInputs.get(owner) ?? stopped;
+  }
+
+  /** 先撤销发送权，原 stopSilentAudio 再按旧顺序停止录音器、计时器并归还内存。 */
+  function endSilent(owner: Owner) {
+    silentInputs.delete(owner);
+  }
+
+  /**
+   * 一次同步 I420 编码会调用多次公共 RTP 回调。单独停视频时该回调还要发送语音，不能注销。
+   * 每层调用仅保留当前模块、发送者及会话号。回调里立刻重开会嵌套一次编码，退出后要恢复外层的
+   * 旧归属，直到旧的 _YUVToRTP 真正返回。异常原样交回旧的保活错误处理。
+   */
+  function encodeSilentVideo(owner: SilentVideo, bytes: number, session: number) {
+    const module = owner.wasmInstance;
+    const previous = encoding.get(module);
+    encoding.set(module, { owner, session });
+    try {
+      module._YUVToRTP(owner._silentVideoYuvPtr, bytes, owner.ssrcVideo);
+    } finally {
+      if (previous) encoding.set(module, previous);
+      else encoding.delete(module);
+    }
+  }
+
+  /** 只在 WASM 上行视频回调中调用。普通摄像头没有保活调用栈，保持原先的发送与计数行为。 */
+  function acceptSilentVideo(owner: SilentVideo) {
+    const frame = encoding.get(owner.wasmInstance);
+    return !frame || (frame.owner === owner && frame.session === owner._silentVideoSession);
+  }
 
   /** 同一采集器连续选择两次设备时，以最后一次请求为准。挂断立即使尚未完成的枚举和权限请求失效。 */
   function select(owner: Owner) {
@@ -100,6 +151,7 @@ export function createCaptureLifecycle() {
 
   /** 换流保留仍在进行的设备请求，挂断则同时撤销设备请求和录音启动。重复停止不再持有历史实例。 */
   function release(owner: Owner) {
+    endSilent(owner);
     devices.delete(owner);
     pending.get(owner)?.();
     unbindStream(owner);
@@ -157,5 +209,23 @@ export function createCaptureLifecycle() {
       }
     }
   }
-  return { bind, listen, release, open, observe, close, select, selection, accept, prepare, input, unbindStream };
+  return {
+    bind,
+    listen,
+    release,
+    open,
+    observe,
+    close,
+    select,
+    selection,
+    accept,
+    prepare,
+    input,
+    unbindStream,
+    beginSilent,
+    currentSilent,
+    endSilent,
+    encodeSilentVideo,
+    acceptSilentVideo,
+  };
 }
