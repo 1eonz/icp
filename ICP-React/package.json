@@ -26,6 +26,7 @@
     "verify:protocol": "node build/media-protocol.ts",
     "verify:runtime": "node build/verify.ts",
     "report:api": "node build/api-coverage.ts",
+    "report:call-timing": "node build/call-timing-report.ts",
     "build": "npm run build:demo",
     "build:demo": "node build/build-demo.ts",
     "build:sdk": "node build/sdk-runtime.ts",

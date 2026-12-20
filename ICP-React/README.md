@@ -31,6 +31,8 @@ Firefox 在部分 16 路显示短测里使用逐路画布更快。需要单独�
 
 视频点呼可按[分段计时命令](../docs/build-contract.md#视频点呼下行计时)对照正常送包、主线程卡住和延后送包。先核对弱音标记是否齐全，再看 `toPageMs`、`toSubmitMs`、`aheadMs` 和末包时差。`peakAheadMs` 只覆盖已排入播放设备的部分。
 
+至少完成一对相同条件的原件和完整组合后，执行 `npm run report:call-timing`，在本机浏览器打开 `dist/reports/call-timing.html`。切换主线程阻塞和延后送包，点曲线或拖动滑块看同一包在两版中的等待。报告独立于部署站点，不需要新的 SDK 参数。
+
 ## 第一次运行
 
 使用 Node.js 26 和 npm 11。本机验证版本为 Node.js 26.8.1 和 npm 11.19.0。进入本目录执行以下命令。依赖已经装好时可直接运行 `npm run dev`。

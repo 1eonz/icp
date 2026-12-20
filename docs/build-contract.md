@@ -57,6 +57,10 @@ try {
 
 默认使用 Chrome，Firefox 在运行前设置 `$env:ICP_BROWSER = 'firefox'`。测试完成后用 `Remove-Item Env:ICP_BROWSER` 清除此选项。查看 `dist/reports/call-timing-*.json` 的输入、标记、静音和[逐包时间段](video-monitor.md#45-点呼的声音晚了一秒怎么区分是哪里在等)。跨版本比较应采用已核验的原件与完整组合。移除 `--speech` 的基础候选会执行更短的队列上限，必须单独核对未排入播放的包数。
 
+运行 `npm run report:call-timing` 调用[离线报告工具](../ICP-React/build/call-timing-report.ts)。同一份 `dist/reports` 至少要有一个浏览器、一个信号、同一轮次下的原件与完整候选。支持单对及多对。候选以六项装配选项共同生成的 `bridge-transfer-capture-worker-rtp-surface-speech-flow` 后缀匹配。不同浏览器、系统、轮次、输入清单、阻塞条件不能相互补缺。发现单边文件、标记缺失或多个候选摘要混在一起时中止，先将不同批次分开存放或补跑缺少的同轮对照。
+
+工具只读取本地报告并生成 `dist/reports/call-timing.html`，再次执行会更新同名图。可断网在浏览器中打开。用户可在测试条件、浏览器与轮次间切换，点图或拖动滑块，查看同一编号在两条曲线中的组成。页面仅内嵌计时数值、版本、信号名与计数，不带原始媒体、会话数据和网络请求。构建站点、预览服务、正式交付及原脚本均不依赖该命令。
+
 ### 候选的重复开停与稳态测试
 
 在下方组合参数设置完毕后，`ICP_CALL_ROUNDS=8`、`ICP_CALL_COOL_SECONDS=30` 配合 `npm run test:bridge -- @options --grep '交替开停'` 覆盖 24 次监控、视频电话、会议交替，含 12 次提前挂断。仅重复单路监控使用 `ICP_MEDIA_CYCLES` 与 `test:bridge-cycles`。两者报告分别以 `calls-` 和 `cycles-` 开头，不共用轮数。

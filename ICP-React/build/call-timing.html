@@ -1,0 +1,536 @@
+<!doctype html>
+<!-- 本机视频点呼计时可视化。由 call-timing-report.ts 写入校验后的数值。可断网打开，无框架或外部字体。 -->
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'"
+    />
+    <title>视频点呼下行时差 · ICP</title>
+    <style>
+      /* 两条曲线共用零点和单位。下方分段使用文字和长度双重编码，窄屏保留每项毫秒数。 */
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f1f4f8;
+        color: #142841;
+        font:
+          15px/1.6 'Segoe UI',
+          'Microsoft YaHei',
+          sans-serif;
+        font-variant-numeric: tabular-nums;
+      }
+      main {
+        max-width: 1120px;
+        margin: auto;
+        padding: 26px 30px;
+      }
+      header,
+      .row,
+      .legend,
+      .tools {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px 18px;
+      }
+      header,
+      .row {
+        justify-content: space-between;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: 26px;
+        line-height: 1.35;
+      }
+      h2 {
+        font-size: 17px;
+      }
+      p,
+      footer,
+      label,
+      small {
+        font-size: 13px;
+        color: #526479;
+      }
+      header p {
+        margin-top: 5px;
+      }
+      section {
+        margin: 20px 0 12px;
+        padding: 20px 26px;
+        background: white;
+        border: 1px solid #dce3eb;
+        border-radius: 10px;
+      }
+      select {
+        display: block;
+        max-width: 100%;
+        margin-top: 3px;
+        padding: 6px 9px;
+        border: 1px solid #aab9cb;
+        border-radius: 5px;
+        background: white;
+        color: inherit;
+        font: inherit;
+      }
+      .legend {
+        font-size: 13px;
+      }
+      .legend b::before {
+        content: '';
+        display: inline-block;
+        vertical-align: middle;
+        width: 25px;
+        border-top: 3px solid;
+        margin-right: 6px;
+      }
+      .legend b:first-child::before {
+        border-top-style: dashed;
+      }
+      .old {
+        color: #59657f;
+      }
+      .new {
+        color: #007469;
+      }
+      svg {
+        display: block;
+        width: 100%;
+        overflow: visible;
+        margin-top: 10px;
+        cursor: crosshair;
+        touch-action: pan-y;
+      }
+      .slider {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        padding: 10px 0;
+      }
+      input {
+        flex: 1;
+        min-width: 0;
+        accent-color: #007469;
+        cursor: pointer;
+      }
+      output {
+        min-width: 155px;
+        text-align: right;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .note {
+        margin: 7px 0 14px;
+        padding: 8px 12px;
+        background: #f0f6f8;
+        border-left: 3px solid #13988d;
+        font-size: 14px;
+        color: #193d4a;
+      }
+      .scroll {
+        overflow: auto;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        white-space: nowrap;
+        text-align: right;
+        font-size: 14px;
+      }
+      td,
+      th {
+        padding: 8px 6px;
+        border-bottom: 1px solid #e0e6ec;
+      }
+      th {
+        font-weight: 500;
+        font-size: 13px;
+        color: #53657b;
+      }
+      td:first-child,
+      th:first-child {
+        text-align: left;
+        padding-left: 0;
+      }
+      td:last-child {
+        font-weight: 700;
+      }
+      .dot {
+        display: inline-block;
+        width: 9px;
+        height: 9px;
+        border-radius: 2px;
+        margin-right: 6px;
+      }
+      .bands {
+        display: grid;
+        grid-template-columns: 52px 1fr;
+        gap: 8px 14px;
+        align-items: center;
+        font-size: 13px;
+        margin: 12px 0;
+      }
+      .track {
+        display: flex;
+        height: 13px;
+        background: #edf1f6;
+        border-radius: 3px;
+        overflow: hidden;
+      }
+      .track i {
+        display: block;
+      }
+      footer {
+        margin-top: 14px;
+      }
+      /* 手机按时间段逐行对比两组数据，避免毫秒数和浏览器版本在右侧被截断。 */
+      .compact {
+        display: none;
+      }
+      @media (max-width: 700px) {
+        .wide {
+          display: none;
+        }
+        .compact {
+          display: table;
+        }
+        main {
+          padding: 14px 10px;
+        }
+        section {
+          padding: 12px 10px;
+          margin-top: 12px;
+        }
+        .tools {
+          width: 100%;
+          gap: 8px;
+        }
+        .tools label {
+          flex: 1;
+          min-width: 125px;
+        }
+        select {
+          width: 100%;
+          padding: 6px 3px;
+        }
+        h1 {
+          font-size: 22px;
+        }
+        .slider {
+          gap: 6px;
+        }
+        .legend {
+          gap: 10px;
+        }
+        td,
+        th {
+          padding: 6px;
+        }
+        .bands {
+          gap: 6px;
+        }
+      }
+      @media (max-width: 490px) {
+        .tools label {
+          flex-basis: 100%;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <h1>视频点呼下行时差</h1>
+          <p>ICP 多窗口 · 单路 1080p25 · G.711 A 律 · 8 kHz · 每包 20 ms</p>
+        </div>
+        <div class="tools">
+          <label>测试条件<select id="scenario"></select></label>
+          <label>浏览器与轮次<select id="trial"></select></label>
+        </div>
+      </header>
+      <section>
+        <div class="row">
+          <h2>从名义送包节拍到计划起播</h2>
+          <div class="legend"><b class="old">锁定原件</b><b class="new">完整候选</b></div>
+        </div>
+        <p id="condition"></p>
+        <svg id="chart" role="img" aria-label="按名义送包时间对齐的两组计划起播时差，横轴为秒，纵轴为毫秒"></svg>
+        <label class="slider"
+          >选择弱音包<input id="marker" type="range" min="0" step="1" /><output id="position" for="marker"></output
+        ></label>
+        <p id="summary" class="note"></p>
+        <h2>所选音频包的分段时差</h2>
+        <div class="bands" id="bands" aria-hidden="true"></div>
+        <div class="scroll" role="region" aria-label="逐段明细，单位毫秒">
+          <table class="wide">
+            <thead>
+              <tr id="columns"></tr>
+            </thead>
+            <tbody id="details"></tbody>
+          </table>
+          <table class="compact">
+            <thead>
+              <tr>
+                <th scope="col">时间段</th>
+                <th scope="col" class="old">原件</th>
+                <th scope="col" class="new">候选</th>
+              </tr>
+            </thead>
+            <tbody id="compactDetails"></tbody>
+          </table>
+        </div>
+        <p>单位为毫秒。按名义节拍合计包含投递前的等待。条形图忽略负数，表中保留时钟取整和提前送包造成的负值。</p>
+      </section>
+      <footer>
+        <p id="coverage"></p>
+        <p>
+          仅供本机合成比较。增益为零，未测上行、真实网络或扬声器。已排程峰值只统计浏览器接收的播放块，仍在等提交的声音另计。
+        </p>
+      </footer>
+    </main>
+    <script type="application/x-icp-report" id="data">
+      <!--TIMING_DATA-->
+    </script>
+    <script>
+      // 输入按浏览器、条件和轮次配对。图表只从本页读取数值，不加载 SDK 或请求网络。
+      const get = (id) => document.getElementById(id);
+      const pairs = JSON.parse(get('data').textContent);
+      const conditions = {
+        quiet: '主线程阻塞 · 有静音',
+        stall: '主线程阻塞 · 连续弱音',
+        delivery: '延后送包 · 有静音',
+        steady: '正常送包 · 连续弱音',
+      };
+      const colors = ['#ae7431', '#7763ad', '#3875c4', '#128479'];
+      const names = ['原件', '候选'];
+      const stroke = ['#59657f', '#007469'];
+      const scenario = get('scenario');
+      const trial = get('trial');
+      const slider = get('marker');
+      const chart = get('chart');
+      const groups = ['old', 'new'];
+      // points 各列为序号、源节拍误差、到页、待提交、提前量、实际投递起算、名义节拍起算。
+      const columns = ['版本', '投递前', '到页面', '待提交', '排程后', '投递起算', '名义合计'];
+      get('columns').innerHTML = columns
+        .map(
+          (label, i) =>
+            '<th scope="col">' +
+            (colors[i - 1] ? '<i class="dot" style="background:' + colors[i - 1] + '"></i>' : '') +
+            label +
+            '</th>',
+        )
+        .join('');
+      let pair;
+      let x;
+      let y;
+      let width;
+      let max;
+      // 分段表对齐同一个弱音标记，不能按播放块编号对齐。静音省略之后两条队列的下标不再相同。
+      function mark() {
+        const offset = slider.valueAsNumber;
+        const rows = pair.runs.map((run) => run.points[offset]);
+        const id = rows[0][0];
+        get('position').textContent = '编号 ' + id + ' · ' + (id / 50).toFixed(2) + ' 秒';
+        slider.setAttribute('aria-valuetext', get('position').textContent);
+        get('cursor').setAttribute('x1', x(id));
+        get('cursor').setAttribute('x2', x(id));
+        get('dots').innerHTML = rows
+          .map(
+            (row, i) =>
+              '<circle cx="' +
+              x(id) +
+              '" cy="' +
+              y(row[6]) +
+              '" r="4" stroke="white" stroke-width="1.5" fill="' +
+              stroke[i] +
+              '"/>',
+          )
+          .join('');
+        get('details').innerHTML = rows
+          .map(
+            (row, i) =>
+              '<tr><td class="' +
+              groups[i] +
+              '">' +
+              names[i] +
+              '</td>' +
+              row
+                .slice(1)
+                .map((v) => '<td>' + v.toFixed(1) + '</td>')
+                .join('') +
+              '</tr>',
+          )
+          .join('');
+        // 表头来自本页固定文字和四色标记。两种布局复用同一对读数，切换宽度不会更换当前选择。
+        get('compactDetails').innerHTML = columns
+          .slice(1)
+          .map((_, i) => {
+            const label = get('columns').cells[i + 1].innerHTML;
+            return (
+              '<tr><th scope="row">' +
+              label +
+              '</th><td>' +
+              rows[0][i + 1].toFixed(1) +
+              '</td><td>' +
+              rows[1][i + 1].toFixed(1) +
+              '</td></tr>'
+            );
+          })
+          .join('');
+        get('bands').innerHTML = rows
+          .map(
+            (row, i) =>
+              '<b class="' +
+              groups[i] +
+              '">' +
+              names[i] +
+              '</b><div class="track">' +
+              row
+                .slice(1, 5)
+                .map(
+                  (v, j) => '<i style="background:' + colors[j] + ';width:' + Math.max(0, (100 * v) / max) + '%"></i>',
+                )
+                .join('') +
+              '</div>',
+          )
+          .join('');
+      }
+      // 单位使用实际 CSS 像素。纵轴随两组共同的峰值变化，横轴保持六秒，遇到数字静音时断开。
+      function draw() {
+        width = chart.clientWidth;
+        const base = width < 600 ? 200 : 232;
+        const top = 24;
+        x = (index) => 45 + ((width - 66) * index) / 300;
+        const highest = Math.max(...pair.runs.flatMap((run) => run.points.map((p) => p[6])));
+        max = Math.ceil((highest + 5) / (highest > 200 ? 400 : 40)) * (highest > 200 ? 400 : 40);
+        y = (ms) => base - ((base - top) * ms) / max;
+        chart.setAttribute('viewBox', '0 0 ' + width + ' ' + (base + 28));
+        let content = '';
+        if (pair.signal !== 'steady')
+          content +=
+            '<rect x="' +
+            x(50) +
+            '" y="' +
+            top +
+            '" width="' +
+            (x(110) - x(50)) +
+            '" height="' +
+            (base - top) +
+            '" fill="#fff3db"/>';
+        for (let i = 0; i <= 4; i++) {
+          const value = (max * i) / 4;
+          content +=
+            '<path stroke="#d8e0eb" d="M45 ' +
+            y(value) +
+            ' H' +
+            x(300) +
+            '"/><text x="37" text-anchor="end" y="' +
+            (y(value) + 4) +
+            '">' +
+            value +
+            '</text>';
+        }
+        for (let i = 0; i <= 6; i++)
+          content += '<text x="' + x(50 * i) + '" y="' + (base + 20) + '" text-anchor="middle">' + i + ' s</text>';
+        chart.innerHTML = '<g font-size="12" fill="#50657b"><text x="18" y="10">ms</text>' + content + '</g>';
+        pair.runs.forEach((run, i) => {
+          const line = run.points
+            .map(
+              ([index, , , , , , ms], k, all) =>
+                (k && all[k - 1][0] + 1 === index ? 'L' : 'M') + x(index) + ' ' + y(ms),
+            )
+            .join(' ');
+          chart.insertAdjacentHTML(
+            'beforeend',
+            '<path fill="none" stroke="' +
+              stroke[i] +
+              '" stroke-width="2.3" stroke-dasharray="' +
+              (i ? 'none' : '6 3') +
+              '" d="' +
+              line +
+              '"/>',
+          );
+        });
+        chart.insertAdjacentHTML(
+          'beforeend',
+          '<line id="cursor" y1="' +
+            top +
+            '" y2="' +
+            base +
+            '" stroke="#41546e" stroke-dasharray="3 4"/><g id="dots"></g>',
+        );
+        mark();
+      }
+      // 默认观察末标。换轮次后重置到同样的位置，让使用者比较中断后能否恢复。
+      function choose() {
+        pair = pairs[Number(trial.value)];
+        const [a, b] = pair.runs;
+        const interrupted =
+          pair.signal === 'steady'
+            ? '全程按 20 ms 节拍送包。'
+            : '浅色区为第 1 至 2.2 秒，' +
+              (pair.signal === 'delivery' ? '延后投递音频，再补发。' : '主线程阻塞 1200 ms。');
+        get('condition').textContent =
+          interrupted + (a.points.length === 150 ? ' 曲线断开处为数字静音，没有弱音标记。' : '');
+        const totals = pair.runs.map((run) => Math.round(run.points.at(-1)[5]));
+        get('summary').textContent =
+          '最后一个弱音标记从实际投递到计划起播，原件 ' +
+          totals[0] +
+          ' ms，候选 ' +
+          totals[1] +
+          ' ms。候选已排程峰值 ' +
+          Math.round(b.peak) +
+          ' ms。';
+        get('coverage').textContent =
+          '原件和候选各收到 300 包，均按序排入 ' +
+          a.points.length +
+          ' 个弱音标记。排入数字静音分别为 ' +
+          a.silence +
+          ' 和 ' +
+          b.silence +
+          ' 包。';
+        slider.max = a.points.length - 1;
+        slider.value = slider.max;
+        draw();
+      }
+      // 只列出通过配对检查的条件和轮次。切换信号时尽量保留当前浏览器和轮次。
+      function listTrials() {
+        trial.replaceChildren();
+        pairs.forEach((item, i) => {
+          if (item.signal !== scenario.value) return;
+          const name =
+            (item.engine === 'chromium' ? 'Chrome ' : 'Firefox ') + item.version + ' · 第 ' + item.round + ' 轮';
+          const selected = pair && item.engine === pair.engine && item.round === pair.round;
+          trial.add(new Option(name, String(i), false, !!selected));
+        });
+        choose();
+      }
+      for (const [id, label] of Object.entries(conditions))
+        if (pairs.some((p) => p.signal === id)) scenario.add(new Option(label, id));
+      scenario.onchange = listTrials;
+      trial.onchange = choose;
+      slider.oninput = mark;
+      chart.onpointerdown = (event) => {
+        const index = ((event.clientX - chart.getBoundingClientRect().left - 45) * 300) / (width - 66);
+        const points = pair.runs[0].points;
+        slider.value = points.reduce(
+          (best, p, i) => (Math.abs(p[0] - index) < Math.abs(points[best][0] - index) ? i : best),
+          0,
+        );
+        mark();
+      };
+      listTrials();
+      window.addEventListener('resize', draw);
+    </script>
+  </body>
+</html>
