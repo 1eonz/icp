@@ -319,6 +319,152 @@ test('分区跳转和放大保持会话，单画面直切仅运行一路离线�
   await expect(page.locator('canvas')).toHaveCount(0);
 });
 
+/** 两栏布局把日志排到首屏以外。分区导航需要在最窄两栏、横屏及临界宽度都可到达并避开目录。 */
+test('两栏可从画面直达事件记录再返回，吸顶栏不遮住目录或播放窗口', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 730 });
+  await page.goto(sdk);
+  const navigation = page.getByRole('navigation', { name: '工作台分区' });
+  const jump = (name: string) => navigation.getByRole('button', { name, exact: true });
+  await expect(jump('记录')).toBeInViewport({ ratio: 1 });
+  await expect(jump('画面')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '离线登录' })).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'medium-login.png' });
+  await page.getByRole('button', { name: '运行监控演示' }).click();
+  const wall = page.locator('#monitor-wall');
+  const history = page.getByTestId('event-feed');
+  await expect(page.getByTestId('draw-stats')).toContainText('fps');
+  await expect(history).toContainText('OnCallConnect');
+  const requests = await history.locator('[data-phase="request"]').count();
+  const active = await wall.locator('canvas').elementHandle();
+  // 直接检查按钮中心的实际命中目标。元素进入可视区不代表没有被另一个吸顶面板挡住。
+  const controls = [
+    ['记录', 'debug-log', '#debug-log h2'],
+    ['目录', 'device-directory', '#device-directory button'],
+    ['参数', 'operation', '#operation button'],
+    ['画面', 'monitor-wall', '#monitor-wall h2'],
+  ] as const;
+  for (const [width, height] of [
+    [960, 730],
+    [761, 570],
+    [844, 390],
+    [1100, 680],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    for (const [label, id, first] of controls) {
+      await jump(label).click();
+      await expect(page.locator('#' + id)).toBeFocused();
+      const target = page.locator(first).first();
+      await expect(target).toBeInViewport({ ratio: 1 });
+      const accessible = await target.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return node.contains(hit);
+      });
+      expect(accessible, width + ' 像素宽度下的' + label).toBe(true);
+      if (width === 960 && label === '记录') {
+        await page.screenshot({ path: 'dist/reports/' + prefix + 'medium-log.png' });
+      }
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+  }
+  // 三栏宽度恢复右侧事件日志，工具条不再占用高度。跨断点不重复调用或替换画布。
+  await page.setViewportSize({ width: 1101, height: 760 });
+  await expect(navigation).toBeHidden();
+  expect(await active?.evaluate((canvas) => canvas === document.querySelector('#monitor-wall canvas'))).toBe(true);
+  await expect(history.locator('[data-phase="request"]')).toHaveCount(requests);
+  await page.getByRole('button', { name: '全部释放' }).click();
+  await expect(wall.locator('canvas')).toHaveCount(0);
+});
+
+/** 复制权限完全由本测试页模拟，不申请系统权限，也不读写用户的真实剪贴板。 */
+test('复制详情仅交付已脱敏的一条日志，权限失败或切换记录时不干扰监控和输入', async ({ page }) => {
+  type ClipboardPage = Window & {
+    logCopy: { writes: string[]; mode: 'allow' | 'deny' | 'wait'; reject?: () => void };
+  };
+  await page.addInitScript(() => {
+    const host = window as unknown as ClipboardPage;
+    host.logCopy = { writes: [], mode: 'allow' };
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText(text: string) {
+          const probe = host.logCopy;
+          probe.writes.push(text);
+          if (probe.mode === 'deny') return Promise.reject(new Error('测试拒绝'));
+          if (probe.mode === 'allow') return Promise.resolve();
+          // 模拟权限结果迟于下一次事件。主动驳回旧请求后，新条目不能出现成功或失败的提示。
+          return new Promise<void>((_resolve, reject) => {
+            probe.reject = () => reject(new Error('迟到的测试拒绝'));
+          });
+        },
+      },
+    });
+  });
+  await start(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const feed = page.getByTestId('event-feed');
+  const detail = page.getByTestId('payload');
+  const copy = button('复制详情');
+  const writes = () => page.evaluate(() => (window as unknown as ClipboardPage).logCopy.writes);
+  // Windows Firefox 会在 Selection.toString() 中将 LF 转为 CRLF。直接核对实际选中的 DOM 文本，
+  // 不改写预期内容或剪贴板输入，也能发现多选了其它元素、遗漏末行等问题。
+  const selected = () =>
+    page.evaluate(() => {
+      const selection = window.getSelection();
+      return selection?.rangeCount ? selection.getRangeAt(0).cloneContents().textContent : '';
+    });
+  await button('短信').click();
+  await page.getByLabel('收件号码').fill('880007;880008');
+  await page.getByLabel('短信正文').fill('仅在输入区出现的样例');
+  await button('回放发送短信').click();
+  await expect(feed).toContainText('msNotify');
+  const requests = feed.locator('[data-phase="request"]');
+  await requests.filter({ hasText: 'sms.sendDispSMS' }).click();
+  await expect(detail).toContainText('已隐藏');
+  await expect(detail).not.toContainText(/880007|880008|仅在输入区出现的样例/);
+  const shown = await detail.textContent();
+  const count = await requests.count();
+  expect(await writes()).toEqual([]);
+  await copy.press('Enter');
+  await expect(copy).toHaveText('已复制');
+  expect(await writes()).toEqual([shown]);
+  // 在最窄竖屏保留固定、跟随最新和失败提示。键盘用户可以直接复制选中内容。
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(() => {
+    (window as unknown as ClipboardPage).logCopy.mode = 'deny';
+  });
+  await copy.press('Enter');
+  await expect(copy).toHaveText('请手动复制');
+  expect(await selected()).toBe(shown);
+  await expect(button('跟随最新')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.evaluate(() => {
+    window.getSelection()?.removeAllRanges();
+    (window as unknown as ClipboardPage).logCopy.mode = 'wait';
+  });
+  await copy.click();
+  await expect(copy).toHaveText('复制中');
+  await feed.locator('[data-phase="callback"]').filter({ hasText: 'sms.sendDispSMS' }).first().click();
+  await expect(detail).not.toHaveText(shown!);
+  await page.evaluate(() => (window as unknown as ClipboardPage).logCopy.reject!());
+  await expect(copy).toHaveText('复制详情');
+  expect(await selected()).toBe('');
+  expect(await writes()).toEqual([shown, shown, shown]);
+  // 缺少 API 时也有手动路径，不能将浏览器异常变成接口请求、清空日志或停流。
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined });
+  });
+  await copy.press('Enter');
+  await expect(copy).toHaveText('请手动复制');
+  expect(await selected()).toBe(await detail.textContent());
+  await expect(requests).toHaveCount(count);
+  await button('清空').click();
+  await expect(copy).toHaveCount(0);
+  await expect(page.getByTestId('draw-stats')).toHaveCount(1);
+  await button('全部释放').click();
+  await expect(page.locator('#monitor-wall canvas')).toHaveCount(0);
+});
+
 /** 离线模式按原入口支持范围分隔。单窗口资料缺失时不把 explore_one 作为可选的多窗口功能。 */
 test('插件模式可以回放原本禁用的样例，入口与标签会话互不污染', async ({ page, context }) => {
   await page.goto(sdk);

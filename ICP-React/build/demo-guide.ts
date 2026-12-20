@@ -102,7 +102,16 @@ async function demonstrate(page: Page, directory: string) {
   await expect(requests).toHaveCount(3);
   await click(button('查看记录'), '「查看记录」只显示本次调用的请求、回执和事件。');
   await expect(feed).not.toContainText('auth.unifiedLogin');
-  await click(button('显示全部记录'), '右栏可以查看接通事件。点击「显示全部记录」返回完整日志。');
+  await click(feed.getByText('OnCallConnect', { exact: true }), '选中 OnCallConnect，在下方查看接通事件的详情。');
+  await expect(button('跟随最新')).toBeVisible();
+  await expect(demo.getByTestId('payload')).toContainText('8801002');
+  // 演示可复制的位置，录制过程不点击按钮，避免修改录制者的系统剪贴板或弹出浏览器权限请求。
+  const copy = button('复制详情');
+  await copy.hover();
+  await annotate(page, chapter, '「复制详情」只复制选中这条记录的脱敏内容。', copy);
+  await hold(2300);
+  await page.screenshot({ path: within(directory, '04-record.png') });
+  await click(button('显示全部记录'), '点击「显示全部记录」返回完整日志。');
   chapter = '04　多画面';
   await click(button('十六画面'), '「4×4」只切换布局，现在仍然只有一路监控。');
   await expect(drawings).toHaveCount(1);

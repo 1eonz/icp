@@ -69,7 +69,7 @@ const shortcuts = [
   ['gis.subscribeGIS', '位置', EnvironmentOutlined],
 ] as const;
 
-/** 窄屏跳转只移动焦点和滚动位置。避免改 URL 或换页，防止误触发旧 SDK 注销与主标签移交。 */
+/** 日志排到下方时，分区跳转只移动焦点和滚动位置，避免换页误触发旧 SDK 注销与主标签移交。 */
 const destinations = [
   ['device-directory', '目录', UnorderedListOutlined],
   ['operation', '参数', ControlOutlined],
@@ -97,6 +97,8 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const [selectedSlot, setSlot] = useState(0);
   // 仅引用选中的 React 选窗按钮，不读取或替换 SDK 托管的子节点。
   const selectedButton = useRef<HTMLButtonElement>(null);
+  // 两栏时目录和分区导航会同时吸顶。读取实际可见高度，避免与样式断点、字体缩放维护两套尺寸。
+  const sectionNav = useRef<HTMLElement>(null);
   // 只记录手动流程即将消失的控件对应的本地操作号，不留登录参数，也不把焦点绑定到异步通知次数。
   const pendingStep = useRef<{ id: string; after: 'login' | 'query' } | null>(null);
   // 连接前允许切换运行模式。若先选了第 16 路再连接插件，参数和宿主必须同时退回可用窗口。
@@ -186,7 +188,8 @@ export default function Workbench({ session, runtime, demo }: Props) {
     if (reveal) {
       const region = document.getElementById('operation');
       if (window.matchMedia('(max-width: 760px)').matches) revealSection('operation');
-      else if (region && region.getBoundingClientRect().top < 0) region.scrollIntoView({ block: 'start' });
+      else if (region && region.getBoundingClientRect().top < (sectionNav.current?.offsetHeight ?? 0))
+        region.scrollIntoView({ block: 'start' });
     }
   }
   /** 按原菜单选择，不拼接脚本表达式。查询、呼叫和登录仍要经过独立的执行动作。 */
@@ -473,7 +476,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
           }
         />
       )}
-      <nav className={styles.jump} aria-label="工作台分区">
+      <nav ref={sectionNav} className={styles.jump} aria-label="工作台分区">
         {destinations
           .filter(([id]) => id !== 'monitor-wall' || showWall)
           .map(([id, text, Icon]) => (
