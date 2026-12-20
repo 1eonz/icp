@@ -1,5 +1,6 @@
 /**
- * 隔离的消费、绘制、像素传输、重复开停与连续播放对照。固定同一批原运行文件、1080P25、4 Mbps、无音频。
+ * 隔离的消费、绘制、像素传输、重复开停与连续播放对照。固定同一批运行文件、1080P25、4 Mbps。
+ * 仅点呼下行和通知用例显式增加合成 PCMA，其余视频用例不送音频。
  * Playwright 进程负责采样，测试代码和报告不参加 Vite 的编译与旧包交付。
  */
 import { test, expect, type Page, type Worker } from '@playwright/test';
@@ -12,6 +13,9 @@ import { observeTransfer, readTransfer, transferDelta } from './transfer-probe';
 import { playbackSample, playbackDelta } from './playback-sample';
 import { trackMediaResources, observeBusiness, type MediaBusiness, type MediaWindow } from './call-probe';
 import { exerciseVoice } from './voice-probe';
+import { watchCallAudio } from './call-audio';
+import { callTimingReport, feedCallAudio, observeCallTiming } from './call-timing';
+import { mediaMessages } from '../../src/sdk/protocol/media-messages';
 import { prepareRetirement, retirementOptions, retireCalls } from './retire-calls';
 import { type DegradeProbe, type FallbackPage, installFallbackFrames } from './fallback-frames';
 import { workerBuild, workerInitialMiB, workerSignatures } from '../../build/wasm-pair';
@@ -79,7 +83,163 @@ const builtTransfer = process.env.ICP_TEST_TRANSFER === '1';
 const bridgeLabel = process.env.ICP_TEST_VARIANT || 'bridge';
 const callSuite = builtBridge ? '@media-bridge' : '@media-calls';
 
+// 单路带视频的下行计时另行指定条件。原件通过 test:calls，组合用 test:bridge，普通回归不制造主线程阻塞。
+const timingOption = process.env.ICP_CALL_TIMING;
+const timingModes = ['steady', 'stall', 'quiet', 'delivery'];
+const requestedModes = timingOption === 'all' ? timingModes : timingOption ? [timingOption] : [];
+for (const callTiming of requestedModes) {
+  if (!timingModes.includes(callTiming)) throw new Error('单路点呼计时只接受 steady、stall、quiet、delivery 或 all');
+  test(callSuite + ' 视频点呼下行分段计时 ' + callTiming, async ({ page, browserName }, testInfo) => {
+    test.setTimeout(110000);
+    // quiet 与 delivery 使用同一批弱音和数字静音。区别只在于前者占用主线程、后者延后源投递。
+    const quiet = callTiming === 'quiet' || callTiming === 'delivery';
+    const stallMs = callTiming === 'stall' || callTiming === 'quiet' ? 1200 : 0;
+    const holdMs = callTiming === 'delivery' ? 1200 : 0;
+    await page.addInitScript(trackMediaResources);
+    await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
+    await open(page);
+    await start(page);
+    await finishWarmup(page);
+    await page.evaluate(observeBusiness);
+    await page.evaluate(() => (window as unknown as MediaWindow).chooseCall('video', false, 3003));
+    const timing = await page.evaluateHandle(observeCallTiming, { quiet, stallMs });
+    try {
+      await start(page);
+      const ssrc = await timing.evaluate((probe) => probe.enable());
+      const transport = page.workers().filter((item) => item.url().startsWith('blob:'));
+      expect(transport).toHaveLength(1);
+      const arrival = await transport[0]!.evaluate(feedCallAudio, { ssrc, quiet, holdMs });
+      // 只用于收齐未排程的尾块，时间线均截取 start 调用当时。额外等待不计入任何包的时差。
+      await wait(2100);
+      const report = callTimingReport(arrival, await timing.evaluate((probe) => probe.read()));
+      await page.evaluate(() => (window as unknown as MediaWindow).closeCall());
+      await expect.poll(() => page.workers().length).toBe(0);
+      const { frames } = await stop(page);
+      const stats = await page.evaluate(() => (window as unknown as MediaWindow).callStats);
+      const label = builtBridge ? bridgeLabel : 'original';
+      // 交错复测时每一轮都落盘。首轮保留单次运行的文件名，方便与较早的单次记录对照。
+      const repeat = testInfo.repeatEachIndex ? '-run' + (testInfo.repeatEachIndex + 1) : '';
+      const filename = 'dist/reports/call-timing-' + browserName + '-' + callTiming + '-' + label + repeat + '.json';
+      const source = '单路模拟点呼，1080p25 H.264，8 kHz PCMA 弱音标记，每包 20 ms，单声道';
+      writeFileSync(
+        filename,
+        JSON.stringify({ ...environment(page), source, quiet, stallMs, holdMs, report, frames, stats }, null, 2) + '\n',
+      );
+      expect(report.invalid).toBe(0);
+      expect(report.packets).toBe(300);
+      expect(report.blockedMs).toBeGreaterThanOrEqual(stallMs);
+      // 计时器的时钟精度与提前唤醒各浏览器不同，允许不到一个包的误差，仍须观察到这次源端断档。
+      if (holdMs) expect(report.sourceLateMs.max).toBeGreaterThan(holdMs - 20);
+      const indices = Array.from({ length: 300 }, (_, index) => index).filter((i) => !quiet || i % 50 < 25);
+      // 原件和语音候选均应保留全部弱音。基础组合会对超量排队执行旧的硬上限，单独区分它的结果。
+      const speech = process.env.ICP_TEST_SPEECH === '1';
+      if (!builtBridge || speech) expect(report.timeline.map(({ index }) => index)).toEqual(indices);
+      if (!quiet) expect(report.silence).toBe(0);
+      if (builtBridge && speech) expect(report.peakAheadMs).toBeLessThanOrEqual(130.001);
+      expect(frames.frameDrawn).toBeGreaterThan(0);
+      expect(frames.frameReceived).toBe(frames.frameClosed);
+      expect(stats.requestedDevices).toBe(0);
+      expect(stats.workersCreated).toBe(stats.workersClosed);
+      expect(stats.capturesStarted).toBe(stats.capturesStopped);
+      expect(stats.audioCreated).toBe(stats.audioClosed);
+      expect(stats.intervals).toBe(0);
+    } finally {
+      await timing.evaluate((probe) => probe.dispose());
+      await timing.dispose();
+    }
+  });
+}
+
 if (process.env.ICP_TEST_FLOW === '1') {
+  /** 经真实 RTP 线程和解码器交付 PCMA，在第一包通知内挂断点呼，再用相同号码入会。 */
+  test('@media-bridge 点呼第一包 PCM 透传中挂断后同号入会不串音', async ({ page, browserName }) => {
+    test.setTimeout(120000);
+    await page.addInitScript(trackMediaResources);
+    await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
+    await open(page);
+    await start(page);
+    await finishWarmup(page);
+    await page.evaluate(observeBusiness);
+    const read = () => page.evaluate(() => (window as unknown as MediaWindow).callStats);
+    const baseline = await read();
+    const evidence = [];
+    for (const closeInNotice of [true, false]) {
+      await page.evaluate((early) => {
+        const host = window as unknown as MediaWindow;
+        if (early) host.chooseCall('video', false, 3003);
+        else host.chooseCall('conference', false, 3006);
+      }, closeInNotice);
+      const call = await page.evaluateHandle(watchCallAudio, closeInNotice);
+      try {
+        await start(page);
+        const decoder = page.workers().find((item) => item.url().includes('video.play.worker.js'));
+        if (!decoder) throw new Error('未找到解码 Worker');
+        // 启用 122 和 RTP 包走不同通道。观察真实配置消息到达后再喂包，避免依赖跨线程先后或固定睡眠。
+        await decoder.evaluate((request) => {
+          const probe = self as typeof self & { pcmEnabled?: boolean };
+          function observe(event: MessageEvent) {
+            if (event.data.type !== request || event.data.switch !== '1' || event.data.dataType !== '0') return;
+            probe.pcmEnabled = true;
+            self.removeEventListener('message', observe);
+          }
+          self.addEventListener('message', observe);
+        }, mediaMessages.DATA_TYPE.PROVIDE_MEDIA_DATA_REQUEST);
+        const cid = await call.evaluate((probe) => probe.enable());
+        expect(cid).toBe(1000);
+        await expect
+          .poll(() => decoder.evaluate(() => !!(self as typeof self & { pcmEnabled?: boolean }).pcmEnabled))
+          .toBe(true);
+        await call.evaluate((probe) => probe.send());
+        if (!closeInNotice) {
+          await expect.poll(() => call.evaluate((probe) => probe.read().feeds)).toBe(4);
+          await page.evaluate(() => (window as unknown as MediaWindow).closeCall());
+        }
+        // 先观察原 SDK 独立释放，再按模拟器停止。两次都必须还清本代设备、Worker 和待绘帧。
+        await expect.poll(() => page.workers().length).toBe(0);
+        await expect
+          .poll(async () => {
+            const stats = await read();
+            return stats.audioCreated - stats.audioClosed;
+          })
+          .toBe(0);
+        const actual = await call.evaluate((probe) => probe.read());
+        const after = await read();
+        expect(actual).toEqual(
+          closeInNotice
+            ? { notices: 1, inputs: 0, feeds: 0, invalid: 0, order: ['通知', '挂断返回'] }
+            : {
+                notices: 4,
+                inputs: 4,
+                feeds: 4,
+                invalid: 0,
+                order: Array(4).fill(['通知', '交给播放器', '播放入队']).flat(),
+              },
+        );
+        expect(after.requestedDevices).toBe(0);
+        expect(after.capturesStopped).toBe(after.capturesStarted);
+        expect(after.workersClosed).toBe(after.workersCreated);
+        expect(after.stopAcknowledged).toBe(after.stopPorts);
+        const { frames } = await stop(page);
+        const closed = await read();
+        expect(closed.intervals).toBe(baseline.intervals);
+        expect(frames.objectUrls).toBe(frames.revokedUrls);
+        expect(frames.frameReceived).toBe(frames.frameClosed);
+        evidence.push({ closeInNotice, actual, closed, frames });
+      } finally {
+        await call.evaluate((probe) => probe.dispose());
+        await call.dispose();
+      }
+    }
+    writeFileSync(
+      'dist/reports/pcm-call-' + browserName + '-' + bridgeLabel + '.json',
+      JSON.stringify(
+        { ...environment(page), source: '合成 1080p25 H.264 与 8 kHz G.711 A 律，单通话 4 包', evidence },
+        null,
+        2,
+      ) + '\n',
+    );
+  });
+
   /** 112 是一份独占 I420 字节。关闭时不能继续等页面定时器，尤其在后台或 onclose 已将连接置空时。 */
   test('@media-bridge 首张软件帧待绘时挂断立即确认，原位再开能继续输出', async ({ page }) => {
     test.setTimeout(100000);

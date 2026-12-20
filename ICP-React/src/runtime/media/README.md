@@ -31,7 +31,7 @@
 `npm run test:calls` 先让一张真实 `VideoFrame` 入队，在定时绘制前挂断，观察 `pending-*.json` 中收到与关闭的差。随后交替调用三类媒体，查看 `calls-*.json` 的 `remaining`、`afterRequest` 和 `closed`。前两项能区分首次释放与测试补救，最后一项检查收尾。设置 `ICP_CALL_ROUNDS=8` 以复测两轮完整组合。
 
 - [opening-release.ts](opening-release.ts) 只记录本次 3003 或 3006 的建链与本地释放意图。真正的采集器在原函数内，另需 [withOpeningChecks](../../../tests/e2e/media-fixture.ts) 检查异步边界。只安装外层观察器无法防止所有迟到的写入。
-- [frame-owner.ts](frame-owner.ts) 只管已经转移给页面的消息 115。断链前关闭待绘帧，共用画面时向每位同步消费者交付独立克隆。消息 112 的像素数据与确认仍用原处理器。
+- [frame-owner.ts](frame-owner.ts) 只管已经转移给页面的消息 115。断链前关闭待绘帧，共用画面时向每位仍在本批的同步消费者交付独立句柄。消息 112 沿用原像素绘制与 130 确认协议，`--flow` 由 [yuv-draw.ts](../../sdk/bridge/yuv-draw.ts) 保护取消、确认和本批窗口。消息 114 由 [pcm-delivery.ts](../../sdk/bridge/pcm-delivery.ts) 在上级通知返回后核对连接及播放器，避免同步挂断后继续投递。三者均不让本轮回调里加入的窗口收到旧数据。
 
 ## 多路压测
 

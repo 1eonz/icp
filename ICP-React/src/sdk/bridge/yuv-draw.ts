@@ -10,6 +10,22 @@ interface YuvLink {
 }
 
 /**
+ * 112 的像素由连接保管，播放器同步借用。首位回调可能原地移除窗口或追加新一代。
+ * 只给本轮开始时就存在且尚未离开的对象绘制，沿用原顺序。常见的单窗口不分配列表副本。
+ * 任何异常交给 queueYuvDraw 的 finally 处理，整帧仍只归还一次。
+ */
+export function visitYuvPlayers<T extends object>(players: T[], draw: (player: T) => void) {
+  if (players.length === 1) {
+    draw(players[0]!);
+    return;
+  }
+  if (!players.length) return;
+  for (const player of players.slice()) {
+    if (players.includes(player)) draw(player);
+  }
+}
+
+/**
  * 原页端通过忙碌检查并登记 bitmap 后调用。acknowledge 绑定发送端与原序号，只投递一次 130。
  * 释放时取消尚未启动的任务，立即撤销像素引用。已进入绘制则由同步调用栈在最后一位读者返回时清理。
  * 仅使用参数和原生时钟，便于作为独立函数装配到旧经典脚本。

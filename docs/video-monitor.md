@@ -384,6 +384,33 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 暂停设备与暂停收包应分开验证。设备暂停时音频时钟可能停走，期间完全没来包就无法靠 `push` 发现。自适应候选在 [resetOverlap](../ICP-React/src/sdk/audio/adaptive-output.ts) 收到设备状态变化时清掉旧静音和周期匹配历史，不清掉已排队的语音。恢复后重新保留六包数字静音，即 120 ms。用 `npm test -- tests/unit/pcm-audio-scheduler.test.ts tests/unit/adaptive-output.test.ts` 观察模拟一分钟内的临时数组次数及恢复后的 960 点。用 `npm run test:sdk -- --grep '设备无收包'` 观察独立包的真实音频节点及上下文状态。这些数只反映本地排程与资源归属，不能换算成扬声器或网络延迟。
 
+### 44. 上级在音频通知里挂断，下一行还能继续播放吗
+
+多窗口 .090 的解码 Worker 通过消息 114 把 PCM 交给页面主线程。开启透传时，原处理器先把独立的字节副本交给上级，再把原包交给本地播放器。这两个动作在同一次调用内完成。若上级在收到第一包时就挂断，返回时原连接可能已经置空。直接读它的播放器列表会抛错，按相同的媒体编号找新连接又可能把上一通的声音交给下一通。
+
+[capturePcmListeners 和 playDecodedPcm](../ICP-React/src/sdk/bridge/pcm-delivery.ts) 在通知前先记住连接和本次接收者。通知按原路径同步返回后，[withPcmDelivery](../ICP-React/build/frame-flow.ts) 先核对同一连接，播放前还要核对播放器仍在。单窗口只借用对象，多窗口只复制对象引用，不复制播放用的音频。挂断时结束本次本地交付，不重发通知，也不会为迟到的包重建播放器。播放器仍用原来的四个参数，第三项不能当作音频时钟。
+
+视频的检查时机是定时任务开始同步绘制时。假设原列表为甲、乙、丙，甲绘制后移除自己和丙，再加入新窗口。直接递增下标会跳过已移到第一位的乙，把甲这批画面给新窗口。[visitYuvPlayers](../ICP-React/src/sdk/bridge/yuv-draw.ts) 与 [renderFrame](../ICP-React/src/runtime/media/frame-owner.ts) 都先固定这批对象，再核对成员。旧乙仍能看到本帧，新窗口从下一帧开始。112 在本轮共享只读 I420 像素，最后向原 Worker 回一次 130。115 为每个同步读者克隆独立的帧句柄，读完关闭，最后归还原句柄。这个边界不改压缩帧、关键帧等待或解码降级。
+
+运行 `npm run test:sdk -- --grep '透传中挂断'`，核对合成 112 的序号 7、8 各确认一次，两批 115 的 6 个句柄全部归还。再用[完整组合](build-contract.md#独立-sdk-与工作台组合)运行 `npm run test:bridge -- @options --grep '点呼第一包'`。检查 `dist/reports/pcm-call-*.json`，点呼的通知内挂断后没有播放入队，随后同号入会的四包依次经过通知、播放器、播放入队。这里保留实际 RTP 和解码线程，送包、业务接通和上级回调由本机模拟。
+
+### 45. 点呼的声音晚了一秒，怎么区分是哪里在等
+
+[feedCallAudio](../ICP-React/tests/e2e/call-timing.ts) 在模拟器的 RTP Worker 中按首包起每 20 ms 一个节拍送入 8 kHz 单声道 G.711 A 律包。1 包有 160 点，在第 80 至 88 点用正负 24 写入包序号，避开起播时前 16 点的淡入。这种弱音高于数字静音门限，又不足以触发周期重叠。静音组每秒后半段改用 A 律数字静音，解码为 +8，不插序号。上行不请求设备，下行把播放器增益设为零，不录音。
+
+解码 Worker 交付 114 后，页面上的 [observeCallTiming](../ICP-React/tests/e2e/call-timing.ts) 在 `feed` 入口核对原始采样，再从 `AudioBufferSourceNode.start` 前的声道副本读出标记。线程间以 `performance.timeOrigin + performance.now()` 对齐，只保存相对毫秒。记录每个标记时，把该节点的起播时间减去 `AudioContext.currentTime`，换成毫秒加到观察时刻。正常一个块包含两包，第二包要再加 20 ms。这里记录的是排程计划，设备时钟粒度、浏览器隐私取整和测试探针会带来误差。
+
+| 同一标记的时间段 | 报告字段 | 可能包含的等待 |
+| --- | --- | --- |
+| 名义节拍到实际投递 | `sourceLateMs` | 合成源定时器误差或刻意推迟送包。保留早到的负值 |
+| 实际投递到页面播放入口 | `toPageMs` | 本机 RTP、解码、跨线程消息和主线程排队 |
+| 播放入口到提交播放块 | `toSubmitMs` | 第 51 包的测试阻塞、等满块、未排程队列和计时器 |
+| 提交到包在块内的计划起点 | `aheadMs` | 浏览器已排程的声音、起播提前量与块内偏移 |
+
+逐包有 `totalMs = toPageMs + toSubmitMs + aheadMs`，再加 `sourceLateMs` 得到 `fromTickMs`。分位数不能直接相加。`peakAheadMs` 量的是已排程到播放块末尾的最大时长，不能覆盖仍在等提交的声音。标记数与输入序号必须一起看，缺失的声音不能记作零延迟。
+
+用[复测命令](build-contract.md#视频点呼下行计时)比较 `quiet` 与 `delivery`。前者占用主线程，后者只推迟送包。两者在首包后第 1 秒制造 1200 ms 中断，但延迟出现的时间段不同。再看连续弱音的 `stall`，即使排程峰值已受限，未排程队列仍可能让最后一包延迟一秒以上。[实测记录](validation.md#视频点呼下行计时)不包含网络、麦克风、上行编码、扬声器或可懂度。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。

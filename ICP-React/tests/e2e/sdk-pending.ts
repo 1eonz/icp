@@ -1,8 +1,8 @@
 /**
- * 独立宿主的十六路页端断链测试。真实 .090 连接处理器消费合成的 112 或 115，媒体线程只模拟发送与确认。
+ * 独立宿主的十六路页端断链及同连接多窗口测试。真实 .090 连接处理器消费合成的 112、114 或 115。
  * 同一个任务内先让全部连接持帧，再逆序断开并同号重开。此处不做 RTP、解码、显存或吞吐评估。
  */
-export async function exercisePendingWall(mode: 'software' | 'video') {
+export async function exercisePendingWall(mode: 'software' | 'video' | 'consumers') {
   const original = window.Worker;
   let retired = 0;
   // 浏览器内仅保留操作号和序号。用真实 MessagePort 回复停止，以便旧连接可以在确认前收到迟到像素。
@@ -23,10 +23,12 @@ export async function exercisePendingWall(mode: 'software' | 'video') {
   }
   type Link = {
     cid: number;
+    closedByRelease?: boolean;
     videoDecodeWorker: LocalWorker;
     videoPlayers: {
       rtpCID: number;
       handleYUVData?: (data: Uint8Array) => void;
+      handleAudioData?: (data: Uint8Array, size: number, pts: number, source: number) => void;
       handleFrame?: (input: VideoFrame, close: boolean) => void;
     }[];
     bitmap: { data?: Uint8Array; frameDecData?: VideoFrame } | null;
@@ -34,11 +36,15 @@ export async function exercisePendingWall(mode: 'software' | 'video') {
     renderingFlag: boolean;
     onclose: (event: { code: number; cid: number }) => void;
   };
+  type Notification = { eventName: string; rsp: string; value: { cid: number; data: Uint8Array; format: string } };
   const host = window as unknown as {
-    localDispatch: { noplugin: { buildWebsocketCon: (param: object, type: string) => Link } };
+    localDispatch: {
+      noplugin: { buildWebsocketCon: (param: object, type: string) => Link };
+      event: { EVENT_LIST?: { MSPNotify: { onMediaNotify: (event: Notification) => void } } };
+    };
   };
 
-  /** 两条测试路径都经由原免插件建链入口创建同号的新旧连接。 */
+  /** 各组都经由原免插件建链入口创建同号的新旧连接。 */
   function connect(cid: number) {
     return host.localDispatch.noplugin.buildWebsocketCon({ cid, server_video: '127.0.0.1,8443' }, 'audioAndVideo');
   }
@@ -95,13 +101,121 @@ export async function exercisePendingWall(mode: 'software' | 'video') {
   }
 
   /** 只等待模拟线程实际收到 terminate，端口回执通过真实 MessageChannel 异步抵达。 */
-  async function awaitRetirement() {
+  async function awaitRetirement(count = 64) {
     const deadline = performance.now() + 2000;
-    while (retired < 64 && performance.now() < deadline) await new Promise((done) => setTimeout(done, 10));
+    while (retired < count && performance.now() < deadline) await new Promise((done) => setTimeout(done, 10));
+  }
+
+  /** 原处理器处理一个 114 时先同步通知上级。回调可停止该连接，或原地移除某个窗口再接入新窗口。 */
+  async function dispatchWhileClosing() {
+    const cid = 8231;
+    const event = host.localDispatch.event;
+    const previous = event.EVENT_LIST;
+    let current = connect(cid);
+    const callbacks: string[] = [];
+    const first = current.videoDecodeWorker;
+    // 114 和 115 分别用首字节及时间戳区分批次，禁止同号新播放器取得加入前已经到页的数据。
+    const audio: string[] = [];
+    const video: string[] = [];
+    const software: string[] = [];
+    const frames: VideoFrame[] = [];
+    const packet = (marker: number) => ({
+      type: 114,
+      cid,
+      start: new Uint8Array(320).fill(marker),
+      size: 320,
+      pts: cid,
+      format: 'PCM',
+    });
+    /** 先验证旧时序和字节隔离，再在第二次上级回调内同步断开。 */
+    event.EVENT_LIST = {
+      MSPNotify: {
+        onMediaNotify({ eventName, rsp, value }) {
+          if (eventName !== 'onMediaNotify' || rsp !== '0' || value.cid !== cid || value.format !== 'PCM')
+            throw new Error('114 透传事件字段发生变化');
+          const marker = value.data[0]!;
+          callbacks.push('通知' + marker);
+          value.data.fill(0);
+          if (marker === 2) disconnect(current);
+        },
+      },
+    };
+    /** 首位消费者同步撤下本窗口和第三个尚未消费的窗口，随后向原列表末尾追加下一代。 */
+    function group() {
+      const peers = ['甲', '乙', '丙', '新'].map((name) => ({
+        rtpCID: cid,
+        handleAudioData(data: Uint8Array, size: number, pts: number, source: number) {
+          if (size !== 320 || pts !== cid || source !== 1 || data.length !== 320 || !data.every((v) => v === data[0]))
+            throw new Error('114 播放参数不匹配');
+          audio.push(name + data[0]);
+          if (name === '甲') change();
+        },
+        handleYUVData(data: Uint8Array) {
+          software.push(name + data[0]);
+          if (name === '甲') change();
+        },
+        handleFrame(frame: VideoFrame, close: boolean) {
+          if (!close || frame.displayWidth !== 2) throw new Error('无效的共享画面');
+          frames.push(frame);
+          video.push(name + frame.timestamp);
+          frame.close();
+          if (name === '甲') change();
+        },
+      }));
+      /** 列表原地缩短一项，原乙从下标 1 前移至 0，新窗口复用下标 1。 */
+      function change() {
+        current.videoPlayers.splice(0, 1);
+        current.videoPlayers.splice(1, 1, peers[3]!);
+      }
+      current.videoPlayers = peers.slice(0, 3);
+    }
+    try {
+      current.videoPlayers = [
+        {
+          rtpCID: cid,
+          handleAudioData(data: Uint8Array) {
+            callbacks.push('播放' + data[0]);
+          },
+        },
+      ];
+      first.onmessage({ target: first, data: packet(1) });
+      first.onmessage({ target: first, data: packet(2) });
+      current = connect(cid);
+      const decoder = current.videoDecodeWorker;
+      group();
+      first.onmessage({ target: first, data: packet(9) });
+      decoder.onmessage({ target: decoder, data: packet(3) });
+      decoder.onmessage({ target: decoder, data: packet(4) });
+      group();
+      // 115 延迟到下一任务交付，先等本批绘完再送第二张，避免触发候选正常的同路待绘替换。
+      const image = send(decoder, cid, 5);
+      await new Promise((done) => setTimeout(done, 0));
+      const next = send(decoder, cid, 6);
+      await new Promise((done) => setTimeout(done, 0));
+      // 112 复用同一像素缓冲，两个窗口处理完后只给该序号一个确认。
+      group();
+      for (const seq of [7, 8]) {
+        decoder.onmessage({
+          target: decoder,
+          data: { type: 112, seq, data: new Uint8Array(6).fill(seq), width: 2, height: 2, size: 6 },
+        });
+        await new Promise((done) => setTimeout(done, 0));
+      }
+      disconnect(current);
+      await awaitRetirement(4);
+      const closed = [image, next, ...frames].filter((frame) => !frame.displayWidth).length;
+      return { callbacks, audio, video, software, actions: decoder.actions, retired, closed };
+    } finally {
+      if (previous) event.EVENT_LIST = previous;
+      else delete event.EVENT_LIST;
+      if (!current.closedByRelease) disconnect(current);
+      for (const frame of frames) if (frame.displayWidth) frame.close();
+    }
   }
 
   window.Worker = LocalWorker as unknown as typeof Worker;
   try {
+    if (mode === 'consumers') return await dispatchWhileClosing();
     if (mode === 'video') {
       const previous = Array.from({ length: 16 }, (_, i) => openVideo(8000 + i, i * 2));
       for (const { link } of [...previous].reverse()) disconnect(link);

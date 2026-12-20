@@ -1,6 +1,6 @@
 /** 验证页端 112 的确认次数、像素引用和定时器所有权。真实 WASM 和原位复用另由浏览器验证。 */
 import { afterEach, expect, test, vi } from 'vitest';
-import { queueYuvDraw } from '@/sdk/bridge/yuv-draw';
+import { queueYuvDraw, visitYuvPlayers } from '@/sdk/bridge/yuv-draw';
 
 /** 用可控时钟代替后台标签页。测试只保留小块标记，避免每次模拟都分配整张画面。 */
 function prepare() {
@@ -15,6 +15,44 @@ function prepare() {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+/** 112 的读取与归还分开。窗口列表变化、后继抛错都不应让序号提前放行或重复确认。 */
+test('首窗退出后继续绘制幸存窗口，读者抛错也只在退出时确认一次', () => {
+  const { link, ack } = prepare();
+  const players = [{ id: 1 }, { id: 2 }, { id: 3 }];
+  const reads: number[] = [];
+  queueYuvDraw(
+    link,
+    () => {
+      visitYuvPlayers(players, (player) => {
+        expect(ack).not.toHaveBeenCalled();
+        reads.push(player.id);
+        if (player.id === 1) {
+          players.shift();
+          players.splice(1, 1, { id: 4 });
+        }
+        if (player.id === 2) throw new Error('第二窗绘制失败');
+      });
+    },
+    ack,
+  );
+  expect(() => vi.runAllTimers()).toThrow('第二窗绘制失败');
+  expect(reads).toEqual([1, 2]);
+  expect(ack).toHaveBeenCalledOnce();
+  expect(link.bitmap).toBeNull();
+  expect(link.renderingFlag).toBe(false);
+});
+
+test('空列表不调用绘制，单窗口内新开一路只能从下一批开始', () => {
+  const players: { id: number }[] = [];
+  const draw = vi.fn(() => players.push({ id: 2 }));
+  visitYuvPlayers(players, draw);
+  expect(draw).not.toHaveBeenCalled();
+  players.push({ id: 1 });
+  visitYuvPlayers(players, draw);
+  expect(draw).toHaveBeenCalledExactlyOnceWith({ id: 1 });
+  expect(players).toHaveLength(2);
 });
 
 test('定时器尚未开始就挂断，立即清空引用并且只确认一次', () => {

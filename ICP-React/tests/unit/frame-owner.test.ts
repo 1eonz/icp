@@ -62,3 +62,47 @@ test('共享帧中一位消费者抛错或先关闭也不影响其他窗口，�
   expect(seen).toEqual([640]);
   expect(released).toHaveBeenCalledTimes(4);
 });
+
+/** 单窗在 handleFrame 中追加一路时，原句柄已经给第一位关闭。新窗只能从下一帧开始。 */
+test('单路绘制中新增播放器不克隆已经关闭的句柄，下批两份克隆和原帧都释放', () => {
+  const first = handles();
+  const next = handles();
+  const joined = { handleFrame: vi.fn() };
+  const players = [
+    {
+      handleFrame(input: VideoFrame) {
+        input.close();
+        if (players.length === 1) players.push(joined);
+      },
+    },
+  ];
+  renderFrame(first.frame, players);
+  expect(joined.handleFrame).not.toHaveBeenCalled();
+  expect(first.released).toHaveBeenCalledOnce();
+  renderFrame(next.frame, players);
+  expect(joined.handleFrame).toHaveBeenCalledOnce();
+  expect(next.released).toHaveBeenCalledTimes(3);
+});
+
+/** 第一位同步移除两个旧窗口并抛错，幸存者仍应收到独立克隆。 */
+test('多窗口原地关窗后最后一位继续用克隆，按收到的首个错误上抛', () => {
+  const { frame, released } = handles();
+  const failure = new Error('首窗停止');
+  const removed = { handleFrame: vi.fn() };
+  const survivor = { handleFrame: vi.fn() };
+  const players = [
+    {
+      handleFrame() {
+        players.splice(0, 2);
+        throw failure;
+      },
+    },
+    removed,
+    survivor,
+  ];
+  expect(() => renderFrame(frame, players)).toThrow(failure);
+  expect(removed.handleFrame).not.toHaveBeenCalled();
+  expect(survivor.handleFrame).toHaveBeenCalledOnce();
+  expect(survivor.handleFrame.mock.calls[0]![0]).not.toBe(frame);
+  expect(released).toHaveBeenCalledTimes(3);
+});

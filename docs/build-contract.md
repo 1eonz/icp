@@ -36,6 +36,27 @@ npm run preview:bridge -- @options
 
 复用浮点工作区和节点释放属于已有的 `pcm-output`，适用于接管播放的基础候选及其派生组合。设备状态变化时清空静音抵扣资格属于 `--speech` 的自适应路径。单独移除 `--speech` 仍保留基础排程器及其工作区，完全回退须切回整套锁定原件。旧上级不新增选项。独立包的 `npm run test:sdk -- --grep '设备无收包'` 观察浏览器暂停、恢复、自然结束与挂断，报告为 `dist/reports/sdk-audio-lifecycle-*.json`。
 
+`--flow` 的清单另记 `pcm-delivery` 和 `yuv-player-ownership`，前者在 114 透传后检查连接与播放器，后者固定 112 同步绘制时的接收者。115 的多窗口保护位于原有帧归还函数，使用该函数的对照也包含它。无需添加脚本、方法、回调或协议字段。独立候选用 `npm run test:sdk -- --grep '透传中挂断'` 检查合成回调。组合候选用上方六项参数执行 `npm run test:bridge -- @options --grep '点呼第一包'`，用实际双 Worker 在首包同步挂断，再以同一号码入会。查看[交付与归还](video-monitor.md#44-上级在音频通知里挂断下一行还能继续播放吗)。
+
+### 视频点呼下行计时
+
+在 `npm run build` 和上方完整组合构建、验证通过后运行。选择 `steady` 正常送包、`stall` 主线程阻塞且全程弱音、`quiet` 主线程阻塞且有静音、`delivery` 延迟送包且有静音，或 `all` 依次执行四项。普通套件不设置这个变量。第二轮报告加 `-run2`，重新执行同名组会覆盖对应轮次。两种 SDK 都从本机站点提供整组运行文件，测试只在当前文档观测播放入口和节点。
+
+```powershell
+$options = @('--capture', '--transfer', '--wasm=rtp', '--surface', '--speech', '--flow')
+$env:ICP_CALL_TIMING = 'all'
+try {
+  npm run test:calls -- --grep '视频点呼下行分段计时' --repeat-each=2
+  if ($LASTEXITCODE -ne 0) { throw '原件下行计时失败' }
+  npm run test:bridge -- @options --grep '视频点呼下行分段计时' --repeat-each=2
+  if ($LASTEXITCODE -ne 0) { throw '组合下行计时失败' }
+} finally {
+  Remove-Item Env:ICP_CALL_TIMING
+}
+```
+
+默认使用 Chrome，Firefox 在运行前设置 `$env:ICP_BROWSER = 'firefox'`。测试完成后用 `Remove-Item Env:ICP_BROWSER` 清除此选项。查看 `dist/reports/call-timing-*.json` 的输入、标记、静音和[逐包时间段](video-monitor.md#45-点呼的声音晚了一秒怎么区分是哪里在等)。跨版本比较应采用已核验的原件与完整组合。移除 `--speech` 的基础候选会执行更短的队列上限，必须单独核对未排入播放的包数。
+
 ### 候选的重复开停与稳态测试
 
 在下方组合参数设置完毕后，`ICP_CALL_ROUNDS=8`、`ICP_CALL_COOL_SECONDS=30` 配合 `npm run test:bridge -- @options --grep '交替开停'` 覆盖 24 次监控、视频电话、会议交替，含 12 次提前挂断。仅重复单路监控使用 `ICP_MEDIA_CYCLES` 与 `test:bridge-cycles`。两者报告分别以 `calls-` 和 `cycles-` 开头，不共用轮数。

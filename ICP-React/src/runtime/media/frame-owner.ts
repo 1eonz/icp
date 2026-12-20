@@ -17,7 +17,7 @@ export function closePendingFrame(link: RenderLink) {
 }
 
 /**
- * 给同一张图的每个播放器提供独立可关闭的句柄。克隆共享媒体数据，首个播放器的 close 不会使下一位失效。
+ * 给本批仍在原列表中的每个播放器提供独立可关闭的句柄。克隆共享媒体数据，首个播放器的 close 不会使下一位失效。
  * .090 的 handleFrame 同步绘制，正常完成会自行关闭。异常或跳过时检查句柄再兜底，不能用于异步消费者。
  */
 export function renderFrame(
@@ -27,8 +27,14 @@ export function renderFrame(
   let failed = false;
   let firstError: unknown;
   try {
-    for (const player of players) {
-      const input = players.length === 1 ? frame : frame.clone();
+    // 窗口内可以同步停流。原列表 splice 会让下一位前移，还可能在末尾加入新一代。
+    // 先固定本次人数与多窗口成员，即使最后只剩一位也要继续使用克隆，不能把仍需借出的原帧交给它。
+    const count = players.length;
+    const readers = count > 1 ? players.slice() : players;
+    for (let index = 0; index < count; index++) {
+      const player = readers[index]!;
+      if (count > 1 && !players.includes(player)) continue;
+      const input = count === 1 ? frame : frame.clone();
       try {
         player.handleFrame(input, true);
       } catch (error) {

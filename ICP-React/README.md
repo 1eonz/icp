@@ -27,6 +27,10 @@ Firefox 在部分 16 路显示短测里使用逐路画布更快。需要单独�
 
 复现挂断和同号重开可运行 `npm run test:sdk -- --grep '纯语音重开|同屏重开|原生页端解码器'`。对照加 `--original`，原件不做递归停止。纯语音通过本地 G.711 A 律小包实测解码，报告在 `dist/reports/decoder-*.json`。排程诊断另用 `npm run test:audio -- --grep '排程分项'`。指标说明与本轮内存边界见[页端回收验证](../docs/validation.md#页端解码器释放与长周期语音)。
 
+要复现上级在透传通知里同步挂断，以及一个窗口退出后下一窗口仍需播放的情况，运行 `npm run test:sdk -- --grep '透传中挂断'`。再按[完整组合](../docs/build-contract.md#独立-sdk-与工作台组合)运行 `npm run test:bridge -- @options --grep '点呼第一包'`。后者以合成 G.711 A 律包经过 RTP 和解码线程，核对点呼与同号会议的[交付顺序](../docs/video-monitor.md#44-上级在音频通知里挂断下一行还能继续播放吗)。
+
+视频点呼可按[分段计时命令](../docs/build-contract.md#视频点呼下行计时)对照正常送包、主线程卡住和延后送包。先核对弱音标记是否齐全，再看 `toPageMs`、`toSubmitMs`、`aheadMs` 和末包时差。`peakAheadMs` 只覆盖已排入播放设备的部分。
+
 ## 第一次运行
 
 使用 Node.js 26 和 npm 11。本机验证版本为 Node.js 26.8.1 和 npm 11.19.0。进入本目录执行以下命令。依赖已经装好时可直接运行 `npm run dev`。

@@ -14,7 +14,14 @@ import { withVoiceSessions } from './voice-session.ts';
 import { verifiedWorker, workerOption, workerSignatures, type WorkerBuild } from './wasm-pair.ts';
 import { withVideoSurfaces } from './video-surface.ts';
 import { withSoftwareFrames } from './software-frame.ts';
-import { withCopyLimit, withLatestFrame, withLinkRetirement, withPlayerStop, withYuvDraw } from './frame-flow.ts';
+import {
+  withCopyLimit,
+  withLatestFrame,
+  withLinkRetirement,
+  withPcmDelivery,
+  withPlayerStop,
+  withYuvDraw,
+} from './frame-flow.ts';
 import { withDecoderCallbacks } from './decoder-callbacks.ts';
 import { withPageDecoder } from './page-decoder.ts';
 
@@ -53,7 +60,9 @@ function buildBridge(transfer: boolean, capture: boolean, flow: boolean) {
   const script = assemble(page.path, page.input, (source) => {
     const guarded = withMediaBridge(source, capture);
     const voice = capture ? withDeviceSwitch(withVoiceSessions(guarded)) : guarded;
-    return flow ? withLinkRetirement(withLatestFrame(withYuvDraw(voice))) : voice;
+    if (!flow) return voice;
+    const drawing = withLatestFrame(withYuvDraw(voice));
+    return withLinkRetirement(withPcmDelivery(drawing));
   });
   const rtp = assemble(transport.path, transport.input, (source) => withWorkerShutdown(source, false));
   const video = assemble(decoder.path, decoder.input, (source) => {
@@ -127,6 +136,8 @@ export async function compileMedia({
         'link-retirement',
         'yuv-draw-release',
         'video-draw-release',
+        'pcm-delivery',
+        'yuv-player-ownership',
         'decoder-callbacks',
         'page-decoder-stop',
         'worker-only-decode',

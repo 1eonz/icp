@@ -220,6 +220,22 @@ test('@media-sdk 十二种业务逆序回执与同号重复失败只触发各自
 const pagePath = 'sdk/multi/js/huaweiSDK/ICPSDK_ALL.js';
 const hashes = JSON.parse(process.env.ICP_TEST_FILES ?? '{}') as Record<string, string>;
 if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256) {
+  /** 实际页端处理合成媒体，通知可同步断开连接，消费期间增减窗口不能跳过幸存者或向新窗口误投。 */
+  test('@media-sdk 透传中挂断和同一连接消费时增减窗口', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const result = await page.evaluate(exercisePendingWall, 'consumers' as const);
+    expect(result).toEqual({
+      callbacks: ['通知1', '播放1', '通知2', '通知3', '通知4'],
+      audio: ['甲3', '乙3', '乙4', '新4'],
+      video: ['甲5', '乙5', '乙6', '新6'],
+      software: ['甲7', '乙7', '乙8', '新8'],
+      actions: ['130/7', '130/8', '101'],
+      retired: 4,
+      closed: 6,
+    });
+    expect(errors).toEqual([]);
+  });
+
   test('@media-sdk 十六路软件帧同时待绘时断链，迟到确认只回旧连接', async ({ page, baseURL }) => {
     const errors = await openHost(page, baseURL!);
     const result = await page.evaluate(exercisePendingWall, 'software' as const);
