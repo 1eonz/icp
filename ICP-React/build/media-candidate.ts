@@ -129,12 +129,13 @@ export async function compileMedia({
     weakPace,
   });
   const files = [
-    assemble(playerPath, playerBaseline, (source) => {
-      const base = transform(source);
-      // 仅完整候选管理真实相机的转换流，保留普通采集对照的输入和内容摘要。
-      const player = flow ? withCameraStreams(withPlayerStop(withPageDecoder(withDecoderCallbacks(base)))) : base;
-      return surface ? withVideoSurfaces(player) : player;
-    }),
+    assemble(playerPath, playerBaseline, (source) =>
+      transform(source, (base) => {
+        // 在内联正文还原之前一次完成脚本装配。仅完整候选管理真实相机的转换流。
+        const player = flow ? withCameraStreams(withPlayerStop(withPageDecoder(withDecoderCallbacks(base)))) : base;
+        return surface ? withVideoSurfaces(player) : player;
+      }),
+    ),
   ];
   const changes = ['pcm-output', 'wasm-inline-buffer'];
   if (surface) changes.push('video-surface');

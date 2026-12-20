@@ -7,6 +7,7 @@ import { build } from 'vite';
 import { withCaptureLifecycle } from './capture-lifecycle.ts';
 import { withCapturePcm } from './capture-pcm.ts';
 import { replaceOnce } from './replace-once.ts';
+import { editPlayerShell } from './player-shell.ts';
 import { project, sha256, within } from './runtime.ts';
 
 export const playerPath = 'sdk/multi/js/msp-plugin.js';
@@ -79,27 +80,31 @@ export async function preparePlayerCandidate({
   if (adaptive && (!bounded || !capture || speechRecovery)) throw new Error('语音追赶仅支持独立的采集组合');
   if (weakPace && !adaptive) throw new Error('弱音速率实验仅用于已启用语音追赶的隔离候选');
   const adapter = bounded ? await buildAudioAdapter(speechRecovery, adaptive, weakPace) : '';
-  return (source: string) => {
+  /** 核对整份原文件后再抽出内联正文。所有 JS 修改都在还原正文之前进行，原有调用者可只传源文件。 */
+  return (source: string, extend?: (script: string) => string) => {
     if (sha256(Buffer.from(source)) !== playerBaseline) throw new Error('播放器候选仅支持已核对的多窗口 .090 快照');
-    let result = source;
-    if (inlineFix) {
-      // 内联 WASM 的 MIME 是 application/wasm。交给原 ArrayBuffer 分支可避免把整段 data URL 登记为栈地址。
-      // 不改外部 URL、WASM 正文、导出、实例共享策略和原先的实例化异常处理。
-      result = replaceOnce(
-        result,
-        'function UI(A){return A.startsWith(Rg)}',
-        'function UI(A){return A.startsWith("data:")}',
-      );
-    }
-    if (bounded) {
-      const init = 'icpAudioCandidate.initPcmOutput(this,B)';
-      const call = diagnostics ? 'window.__pcmProbes.set(this,' + init + ')' : init;
-      result = replaceOnce(
-        result,
-        'class jA{constructor(B){this.init(B)}init(B){',
-        adapter + '\nclass jA{constructor(B){' + call + '}init(B){',
-      );
-    }
-    return capture ? withCapturePcm(withCaptureLifecycle(result)) : result;
+    return editPlayerShell(source, (script) => {
+      let result = script;
+      if (inlineFix) {
+        // 内联 WASM 的 MIME 是 application/wasm。交给原 ArrayBuffer 分支可避免把整段 data URL 登记为栈地址。
+        // 不改外部 URL、WASM 正文、导出、实例共享策略和原先的实例化异常处理。
+        result = replaceOnce(
+          result,
+          'function UI(A){return A.startsWith(Rg)}',
+          'function UI(A){return A.startsWith("data:")}',
+        );
+      }
+      if (bounded) {
+        const init = 'icpAudioCandidate.initPcmOutput(this,B)';
+        const call = diagnostics ? 'window.__pcmProbes.set(this,' + init + ')' : init;
+        result = replaceOnce(
+          result,
+          'class jA{constructor(B){this.init(B)}init(B){',
+          adapter + '\nclass jA{constructor(B){' + call + '}init(B){',
+        );
+      }
+      if (capture) result = withCapturePcm(withCaptureLifecycle(result));
+      return extend ? extend(result) : result;
+    });
   };
 }
