@@ -26,6 +26,7 @@ import { withDecoderCallbacks } from './decoder-callbacks.ts';
 import { withCameraStreams } from './camera-stream.ts';
 import { withPageDecoder } from './page-decoder.ts';
 import { withYuvUpload } from './yuv-upload.ts';
+import { withVideoSetup } from './video-setup.ts';
 
 /** 只认可已读过的 .090 多窗口输入。即使运行锁后续升级，也需人工核对装配位置后再调整本清单。 */
 export const bridgeFiles = {
@@ -64,7 +65,7 @@ function buildBridge(transfer: boolean, capture: boolean, flow: boolean) {
     const voice = capture ? withDeviceSwitch(withVoiceSessions(guarded)) : guarded;
     if (!flow) return voice;
     const drawing = withLatestFrame(withYuvDraw(voice));
-    return withLinkRetirement(withPcmDelivery(drawing));
+    return withVideoSetup(withLinkRetirement(withPcmDelivery(drawing)));
   });
   const rtp = assemble(transport.path, transport.input, (source) => withWorkerShutdown(source, false));
   const video = assemble(decoder.path, decoder.input, (source) => {
@@ -156,6 +157,8 @@ export async function compileMedia({
         'latest-pending-frame',
         'link-retirement',
         'cancel-video-opening',
+        'registered-video-rollback',
+        'video-worker-construction',
         'yuv-draw-release',
         'video-draw-release',
         'pcm-delivery',

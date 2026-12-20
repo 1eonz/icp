@@ -18,7 +18,10 @@ function withVideoWaiting(body: string) {
   // 旧处理器即使被提前挂断，也要完成原来最多 3 秒的 DOM 等待并在超时时通知上级。
   // 此处只标记等待，后面的原 readyState 判断会阻止已取消的连接创建新对象。
   const dom = 'if (!(await cloudICP.dispatch.noplugin.waitForDom(playerContainerID))) {';
-  const marked = substitute(body, dom, '_mediaSDKServerWs.checkOpening?.(undefined, "wait");\n' + dom);
+  // 预览先归等待记录管理。播放器登记时只将本次实际新建的节点交给外层，供同步挂载失败时撤回。
+  const declaration = 'let captureContainerID = null;';
+  const scoped = substitute(body, declaration, declaration + '\nlet icpNewPreview;');
+  const marked = substitute(scoped, dom, '_mediaSDKServerWs.checkOpening?.(undefined, "wait");\n' + dom);
   const create = 'captureContainerID = cloudICP.dispatch.noplugin.createDom(playerContainerID);';
   const preview = substitute(
     marked,
@@ -29,8 +32,10 @@ function withVideoWaiting(body: string) {
       'if (ownsNewPreview) {',
       '  const parent = document.getElementById(playerContainerID);',
       '  const node = document.getElementById(captureContainerID);',
-      '  if (parent && node?.parentNode === parent &&',
-      '      !_mediaSDKServerWs.checkOpening(undefined, "wait", { parent, node })) return null;',
+      '  if (parent && node?.parentNode === parent) {',
+      '    icpNewPreview = { parent, node };',
+      '    if (!_mediaSDKServerWs.checkOpening(undefined, "wait", icpNewPreview)) return null;',
+      '  }',
       '}',
     ].join('\n'),
   );
@@ -39,8 +44,14 @@ function withVideoWaiting(body: string) {
   const capture = 'if (_mediaSDKServerWs.checkOpening?.(VideoCapture, "wait") === false) return null;\n';
   const guarded = substitute(preview, gate, capture + gate);
   const probe = 'await cloudICP.dispatch.noplugin.checkVideoDecodeSupport(mspPlayConfig);';
-  return substitute(
+  const registered = '_mediaWssMap.set(value["cid"], wssObj);';
+  const handoff = substitute(
     guarded,
+    registered,
+    registered + '\nif (icpNewPreview) _mediaSDKServerWs.icpSetupPreview = icpNewPreview;',
+  );
+  return substitute(
+    handoff,
     probe,
     'if (_mediaSDKServerWs.checkOpening?.(undefined, "wait") === false) return null;\n' + probe,
   );

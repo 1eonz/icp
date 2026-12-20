@@ -7,6 +7,7 @@ import { sha256, targets } from '../../build/runtime';
 import { installPort, type TestWindow } from './legacy-port';
 import { exercisePendingWall } from './sdk-pending';
 import { exerciseOpeningWall } from './sdk-opening-wall';
+import { exerciseBuildFailure, exerciseNativeBuildFailure } from './sdk-build-failure';
 import { mediaMessages } from '../../src/sdk/protocol/media-messages';
 
 /** 仅将合成参数交给页端原方法。固定编号来自锁定版 ReqEnum，重复号码、前导零与省略字段不得重写。 */
@@ -222,6 +223,37 @@ test('@media-sdk 十二种业务逆序回执与同号重复失败只触发各自
 const pagePath = 'sdk/multi/js/huaweiSDK/ICPSDK_ALL.js';
 const hashes = JSON.parse(process.env.ICP_TEST_FILES ?? '{}') as Record<string, string>;
 if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256) {
+  /** 逐个截断两只线程、管道、两端握手和首次建连，确认抛出同一异常且未发送多余命令。 */
+  test('@media-sdk 建链返回前抛错只关闭已创建的专用线程与端口', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const rows = await page.evaluate(exerciseBuildFailure);
+    const steps = ['rtp', 'decoder', 'channel', 'port1', 'port2', 'socket'];
+    expect(rows.map((row) => row.fault)).toEqual([...steps, 'cleanup']);
+    for (const [index, row] of rows.entries()) {
+      expect(row.same, row.fault).toBe(true);
+      expect(row.steps, row.fault).toEqual(steps.slice(0, index + 1));
+      expect(row.sent, row.fault).toEqual([3, 3, 4].slice(0, Math.max(0, index - 2)));
+      const closed = steps.slice(0, Math.min(2, index));
+      if (index >= 3) closed.push('port1', 'port2');
+      expect.soft(row.closed, row.fault).toEqual(closed);
+    }
+    expect(errors).toEqual([]);
+  });
+
+  /** 使用真实浏览器分别转移零个、一个和两个端点后失败，既查 terminate 次数也查实际线程列表。 */
+  test('@media-sdk 建链返回前原生 DataCloneError 保留异常且退出两只线程', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const roles = ['rtp', 'decoder'];
+    for (const [index, fault] of (['rtp', 'decoder', 'socket'] as const).entries()) {
+      const result = await page.evaluate(exerciseNativeBuildFailure, fault);
+      expect(result, fault).toEqual({ created: roles, stopped: roles, sent: roles.slice(0, index), same: true });
+      // 构造后同步 terminate 的线程有时尚未在调试协议登记。先让出任务，避免把刚创建时的空列表当作退出。
+      await page.waitForTimeout(100);
+      await expect.poll(() => page.workers().length, { message: fault }).toBe(0);
+    }
+    expect(errors).toEqual([]);
+  });
+
   /** 实际页端处理合成媒体，通知可同步断开连接，消费期间增减窗口不能跳过幸存者或向新窗口误投。 */
   test('@media-sdk 透传中挂断和同一连接消费时增减窗口', async ({ page, baseURL }) => {
     const errors = await openHost(page, baseURL!);
@@ -272,6 +304,32 @@ if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256) {
       acknowledgements: 32,
       initialized: 0,
       owned: 16,
+    });
+    expect(errors).toEqual([]);
+  });
+
+  /** 四路解码器投递失败、四路挂载失败。原地补回八路期间，不允许重建或结束另外八路。 */
+  test('@media-sdk 十六路监控半数启动失败，同号补回不影响其余画面', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const types = mediaMessages.DATA_TYPE;
+    const result = await page.evaluate(exerciseOpeningWall, {
+      open: types.WEBSOCKET_TO_BDC_GET_ONPEN,
+      stop: types.CMD_STOP,
+      decoder: types.INIT_WORKER_VIDEO_DECODER,
+      encoder: types.INIT_CAMERA_VIDEO_ENCODER,
+      failSetup: true,
+    });
+    expect(result).toEqual({
+      pending: 8,
+      unchanged: 8,
+      active: 16,
+      playersStopped: 24,
+      stopCalls: 24,
+      initialized: 20,
+      created: 48,
+      stoppedOnce: 48,
+      acknowledgements: 44,
+      empty: 16,
     });
     expect(errors).toEqual([]);
   });

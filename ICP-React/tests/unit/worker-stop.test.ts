@@ -4,7 +4,7 @@
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { guardDecoderShutdown } from '@/sdk/bridge/decoder-lifecycle';
-import { confirmWorkerStop, stopMediaWorker } from '@/sdk/bridge/worker-stop';
+import { confirmWorkerStop, stopFailedVideoWorkers, stopMediaWorker } from '@/sdk/bridge/worker-stop';
 import { mediaMessages } from '@/sdk/protocol/media-messages';
 
 const stop = { type: mediaMessages.DATA_TYPE.CMD_STOP };
@@ -35,6 +35,45 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+/** 两步都只向原线程投递一次 101。RTP 停止之前必须已撤销监听，故障期间不能继续向旧业务交付。 */
+test('登记失败的解码器先退出，RTP 端只使用剩余停止预算', () => {
+  const transport = mockWorker();
+  const decoder = mockWorker();
+  stopFailedVideoWorkers(transport.worker, decoder.worker, stop, 500, stopMediaWorker);
+  expect(transport.worker.onmessage).toBeNull();
+  expect(transport.sent).not.toHaveBeenCalled();
+  expect(decoder.sent).toHaveBeenCalledExactlyOnceWith({ type: 101 }, [channels[0]!.port2]);
+  const respond = channels[0]!.port1.onmessage!;
+  vi.advanceTimersByTime(135);
+  respond({ data: true });
+  respond({ data: true });
+  expect(decoder.terminated).toHaveBeenCalledOnce();
+  expect(transport.sent).toHaveBeenCalledExactlyOnceWith({ type: 101 }, [channels[1]!.port2]);
+  vi.advanceTimersByTime(364);
+  expect(transport.terminated).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(transport.terminated).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+/** 不论解码器完全无应答、明确报告失败还是端口无法转移，另一端都不能被遗忘或多发停止。 */
+test.each(['超时', '失败确认', '投递异常'])('登记失败后解码器%s也能结束 RTP 专用线程', (reason) => {
+  const transport = mockWorker();
+  const decoder = mockWorker();
+  if (reason === '投递异常')
+    decoder.sent.mockImplementation(() => {
+      throw new Error('模拟无法转移端口');
+    });
+  stopFailedVideoWorkers(transport.worker, decoder.worker, stop, 500, stopMediaWorker);
+  if (reason === '失败确认') channels[0]!.port1.onmessage!({ data: false });
+  vi.advanceTimersByTime(501);
+  expect(decoder.sent).toHaveBeenCalledOnce();
+  expect(decoder.terminated).toHaveBeenCalledOnce();
+  expect(transport.sent).toHaveBeenCalledExactlyOnceWith({ type: 101 }, [channels[1]!.port2]);
+  expect(transport.terminated).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 test('停流保留 101 原字段，迟到帧只归还，确认后仅关闭对应旧线程', () => {

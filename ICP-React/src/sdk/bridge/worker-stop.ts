@@ -7,6 +7,28 @@
 type StopResult = 'acknowledged' | 'failed' | 'timeout' | 'unavailable' | 'unstarted';
 
 /**
+ * 仅用于解码初始化刚投递、页端同步挂载就失败的连接。Firefox 实测此时并发停止可能留下
+ * 无法执行任务的解码线程记录，单纯调换投递顺序仍会复现。先切断旧 RTP 回调，等解码端退出
+ * 后立即通知 RTP 端清理，两个阶段共用原有的本地超时预算（毫秒），不依赖固定的启动等待。
+ * 只捕获这两只专用线程，既不保留连接和播放器，也不按号码查找后来重开的通话。
+ */
+export function stopFailedVideoWorkers(
+  transport: Worker,
+  decoder: Worker,
+  command: { type: number },
+  timeoutMs: number,
+  stop: typeof stopMediaWorker,
+) {
+  const deadline = performance.now() + timeoutMs;
+  transport.onmessage = null;
+  stop(decoder, command, timeoutMs, () => {
+    // 解码端超时或确认端口创建失败也会进入本回调。剩余时间耗尽仍投递一次原 101 并安排立即回收。
+    const remaining = Math.max(0, deadline - performance.now());
+    stop(transport, command, remaining);
+  });
+}
+
+/**
  * 发出原 CMD_STOP 并给专用线程一次执行清理分支的机会。默认 500 ms 为本地实验兜底时间，
  * 非服务器超时。每次调用的闭包只持有该 Worker 和私有端口，绝不按 cid 回查或终止下一代会话。
  * 可选的 onSettled 只供隔离实验记录原因。旧线程不认识附带端口时由超时强制回收。

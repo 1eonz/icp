@@ -387,6 +387,203 @@ if (process.env.ICP_TEST_FLOW === '1') {
     }
   });
 
+  /**
+   * 原 3003 / 3006 处理器已经登记播放器与采集器，随后才投递初始化命令和挂载 DOM。
+   * 每个故障先独立观察 800 ms，覆盖当前 500 ms 退出兜底。测试主动关闭放在取证后，不能冒充自动回收。
+   */
+  test('@media-bridge 登记后初始化或挂载失败自行释放，同号重开隔离旧通知', async ({ page, browserName }, testInfo) => {
+    test.setTimeout(120000);
+    await page.addInitScript(trackMediaResources);
+    await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
+    await open(page);
+    await start(page);
+    await finishWarmup(page);
+    await page.evaluate(observeBusiness);
+    const rows = [];
+    const config = environment(page);
+    const version = config.overrides['sdk/multi/js/huaweiSDK/ICPSDK_ALL.js']!.slice(0, 12);
+    const repeat = testInfo.repeatEachIndex ? '-run' + (testInfo.repeatEachIndex + 1) : '';
+    const report = 'dist/reports/video-registered-' + browserName + '-' + bridgeLabel + '-' + version + repeat;
+    for (const reason of ['decoder', 'encoder', 'mount', 'mounted'] as const) {
+      for (const business of ['video', 'conference', 'monitor', 'borrowed'] as const) {
+        const monitor = business === 'monitor';
+        const meeting = business === 'conference';
+        const borrowed = business === 'borrowed';
+        // 额外复测实际挂载后抛错，此时容器内同时存在上级控件、原画布及预览。
+        if (borrowed && reason !== 'mounted') continue;
+        // 监控没有上行，不会触发摄像头编码器初始化。
+        if (monitor && reason === 'encoder') continue;
+        const call = await page.evaluateHandle(failVideoOpening, {
+          reason,
+          meeting,
+          monitor,
+          borrowed,
+          openType: mediaMessages.DATA_TYPE.WEBSOCKET_TO_BDC_GET_ONPEN,
+        });
+        const read = () => call.evaluate((entry) => entry.read());
+        try {
+          await expect.poll(async () => (await read()).settled, { timeout: 15000 }).toBe(true);
+          await wait(800);
+          const failed = await read();
+          const remaining = page.workers().length;
+          const initialMounts = reason === 'mounted' ? 1 : 0;
+          const early = reason === 'decoder' ? 1 : 0;
+          const captures = monitor ? 0 : 1;
+          const label = reason + ' ' + business;
+          /** 两个阶段都要求浏览器撤销旧线程。失败时检查是否还能执行任务，不用 terminate 次数代替退出。 */
+          async function checkExit(phase: string) {
+            try {
+              await expect.poll(() => page.workers().length, { message: label + ' ' + phase }).toBe(0);
+            } catch (error) {
+              const pending = await Promise.all(
+                page.workers().map(async (worker) => {
+                  const role = worker.url().startsWith('blob:') ? 'rtp' : 'decoder';
+                  const state = await Promise.race([
+                    worker.evaluate(() => Number.isFinite(performance.now())).catch(() => 'closed'),
+                    wait(600).then(() => 'timeout'),
+                  ]);
+                  return { role, state };
+                }),
+              );
+              const failure = { reason, business, phase, pending, remaining, failed, current: await read() };
+              writeFileSync(
+                report + '-failure-' + Date.now() + '.json',
+                JSON.stringify({ ...config, failure }, null, 2) + '\n',
+              );
+              throw error;
+            }
+          }
+          // 未修复组也要在同一页跑齐四个失败位置。快照已固定，仅为下一轮收尾，仍保留本轮的失败断言。
+          if (!failed.detached) await call.evaluate((entry) => entry.close());
+          await checkExit('故障后');
+          await expect.poll(async () => (await read()).audio).toBe(0);
+          await call.evaluate((entry) => entry.reopen());
+          await expect.poll(async () => (await read()).mounted).toBe(initialMounts + 1);
+          await call.evaluate((entry) => entry.replay());
+          const reopened = await read();
+          await call.evaluate((entry) => entry.close());
+          await checkExit('同号重开后');
+          await expect.poll(async () => (await read()).audio).toBe(0);
+          const closed = await read();
+          rows.push({ reason, business, meeting, remaining, failed, reopened, closed });
+          writeFileSync(
+            report + '.json',
+            JSON.stringify({ ...config, source: '3003 / 3006 已登记后出错，同号重开，不送媒体包', rows }, null, 2) +
+              '\n',
+          );
+          expect.soft(remaining, label).toBe(0);
+          expect.soft(failed, label).toMatchObject({
+            failures: 1,
+            detached: true,
+            rejected: true,
+            unexpected: 0,
+            notices: [],
+            closeCalls: 0,
+            workers: 2,
+            stopped: 2,
+            sent: 2,
+            earlyDecoders: early,
+            decoders: 1 - early,
+            ports: 2 - early,
+            acknowledged: 2 - early,
+            captures,
+            starts: captures,
+            releases: captures,
+            mounted: initialMounts,
+            unmounted: 1,
+            children: borrowed ? 2 : 0,
+            hostIntact: borrowed,
+            preview: borrowed,
+            invalid: 0,
+            audio: 0,
+            intervals: 0,
+            devices: 0,
+          });
+          expect(reopened, label).toMatchObject({
+            workers: 4,
+            stopped: 2,
+            captures: captures + 1,
+            releases: captures,
+            unmounted: 1,
+            preview: true,
+          });
+          expect(closed, label).toMatchObject({
+            stopped: 4,
+            sent: 4,
+            invalid: 0,
+            releases: captures + 1,
+            unmounted: 2,
+            children: 0,
+            preview: false,
+            intervals: 0,
+            devices: 0,
+          });
+        } finally {
+          await call.evaluate((entry) => entry.dispose());
+          await call.dispose();
+        }
+      }
+    }
+  });
+
+  /** 在旧解码器回报之前立即复用同号。第一代只发了一次停止时，新路两只 Worker 必须已经创建。 */
+  test('@media-bridge 初始化出错后不等退出确认，同号立即切换电话和会议', async ({ page }) => {
+    test.setTimeout(90000);
+    await page.addInitScript(trackMediaResources);
+    await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
+    await open(page);
+    await start(page);
+    await finishWarmup(page);
+    await page.evaluate(observeBusiness);
+    for (const meeting of [false, true]) {
+      const call = await page.evaluateHandle(failVideoOpening, {
+        reason: 'encoder' as const,
+        meeting,
+        immediate: true,
+        openType: mediaMessages.DATA_TYPE.WEBSOCKET_TO_BDC_GET_ONPEN,
+      });
+      const read = () => call.evaluate((entry) => entry.read());
+      try {
+        await expect.poll(async () => (await read()).mounted, { timeout: 15000 }).toBe(1);
+        await expect.poll(async () => (await read()).stopped).toBe(2);
+        await expect.poll(() => page.workers().length).toBe(2);
+        await call.evaluate((entry) => entry.replay());
+        expect(await read()).toMatchObject({
+          overlap: { sent: 1, stopped: 0, workers: 4 },
+          detached: true,
+          failures: 1,
+          rejected: true,
+          notices: [],
+          unexpected: 0,
+          sent: 2,
+          stopped: 2,
+          acknowledged: 2,
+          releases: 1,
+          unmounted: 1,
+          closeCalls: 0,
+          preview: true,
+        });
+        await call.evaluate((entry) => entry.close());
+        await expect.poll(() => page.workers().length).toBe(0);
+        await expect.poll(async () => (await read()).audio).toBe(0);
+        expect(await read()).toMatchObject({
+          sent: 4,
+          stopped: 4,
+          acknowledged: 4,
+          invalid: 0,
+          releases: 2,
+          unmounted: 2,
+          children: 0,
+          intervals: 0,
+          devices: 0,
+        });
+      } finally {
+        await call.evaluate((entry) => entry.dispose());
+        await call.dispose();
+      }
+    }
+  });
+
   /** 经真实 RTP 线程和解码器交付 PCMA，在第一包通知内挂断点呼，再用相同号码入会。 */
   test('@media-bridge 点呼第一包 PCM 透传中挂断后同号入会不串音', async ({ page, browserName }) => {
     test.setTimeout(120000);
