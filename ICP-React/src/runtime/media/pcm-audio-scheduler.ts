@@ -4,6 +4,11 @@
  * 本模块不创建或关闭 AudioContext，也不猜测旧回调第三个整数的含义，避免把未验证字段用于媒体时间轴。
  */
 import { PcmRingBuffer, type PcmBufferStats, type PcmSamples } from './pcm-ring-buffer';
+import { WeakBlockPace } from './weak-block-pace';
+
+// 只由本机音频适配器构建时替换为布尔字面量。普通构建消去整个试验分支，没有可供上级设置的开关。
+declare const __ICP_WEAK_PACE__: boolean;
+export const paceExperiment = typeof __ICP_WEAK_PACE__ !== 'undefined' && __ICP_WEAK_PACE__;
 
 /** 调度器配置。队列容量、采样格式及 AudioContext 预排程范围均由调用方明确指定。 */
 export interface PcmAudioSchedulerOptions {
@@ -71,6 +76,8 @@ export class PcmAudioScheduler {
   private readonly gainNode: GainNode;
   private readonly analyserNode?: AnalyserNode;
   private readonly activeSources = new Set<AudioBufferSourceNode>();
+  // 声明不生成实例字段。只有独立实验的 8 kHz 单声道播放器才拥有低电平判断器。
+  declare protected readonly pace?: WeakBlockPace;
   // 子类只读最后一块实际排程的结束时刻，用设备时钟识别已经耗尽的播放间隔。仍由本类独占写入。
   protected nextStartTimeSeconds = 0;
   private failedScheduleFrames = 0;
@@ -115,6 +122,8 @@ export class PcmAudioScheduler {
     this.maxTotalSeconds = maxTotalDelayMs / 1000;
     this.fadeFrames = Math.min(chunkFrames, Math.round((sampleRateHz * fadeInMs) / 1000));
     this.queue = queue;
+    if (paceExperiment && sampleRateHz === 8000 && channels === 1 && chunkFrames === 320)
+      this.pace = new WeakBlockPace();
     this.gainNode = output?.gain ?? context.createGain();
     this.analyserNode = output?.analyser;
     if (!output) {
@@ -130,6 +139,15 @@ export class PcmAudioScheduler {
   push(samples: PcmSamples, timestampUs?: number) {
     this.ensureActive();
     const previousDrops = this.queue.discardedFrames;
+    if (paceExperiment && this.pace && samples.length) {
+      // 已被周期重叠缩短的包、显式时标和暂停期间收到的包所在的队列只按原速度播放。
+      const eligible =
+        this.context.state === 'running' &&
+        timestampUs === undefined &&
+        samples instanceof Int16Array &&
+        samples.length === 160;
+      this.pace.noteInput(eligible, this.pendingFrames);
+    }
     this.queue.push(samples, timestampUs);
     this.limitPending(this.context.currentTime);
     if (this.queue.discardedFrames > previousDrops) this.needsFadeIn = true;
@@ -198,6 +216,12 @@ export class PcmAudioScheduler {
       const createdSource = this.context.createBufferSource();
       source = createdSource;
       createdSource.buffer = audioBuffer;
+      // 排程预算仍按未缩短的块长检查。仅局部试验允许这一次性节点以恒定倍率播放，绝不改设备时钟。
+      if (paceExperiment && this.pace && createdSource.playbackRate) {
+        const aheadMs = contiguous ? leadSeconds * 1000 : 0;
+        const rate = this.pace.rate(samples, frames, queuedMs + aheadMs, contiguous && !this.needsFadeIn);
+        if (rate > 1) createdSource.playbackRate.value = rate;
+      }
       createdSource.connect(this.gainNode);
       if (this.analyserNode) createdSource.connect(this.analyserNode);
       createdSource.onended = () => {
@@ -213,7 +237,10 @@ export class PcmAudioScheduler {
       this.activeSources.add(createdSource);
       createdSource.start(startTimeSeconds);
       this.needsFadeIn = false;
-      this.nextStartTimeSeconds = startTimeSeconds + audioBuffer.duration;
+      // AudioParam 会把倍率舍入到单精度。按节点实际接受的倍率推进，否则块间会留下人为间隙。
+      if (paceExperiment && this.pace && createdSource.playbackRate)
+        this.nextStartTimeSeconds = startTimeSeconds + audioBuffer.duration / createdSource.playbackRate.value;
+      else this.nextStartTimeSeconds = startTimeSeconds + audioBuffer.duration;
 
       return {
         status: 'scheduled',
@@ -224,6 +251,7 @@ export class PcmAudioScheduler {
     } catch (error) {
       // 发生 Web Audio 创建或排程异常时当前块已出队，明确计入失败量，防止调用方误以为仍会播放。
       this.failedScheduleFrames += frames;
+      if (paceExperiment) this.pace?.reset();
       this.needsFadeIn = true;
       if (source) {
         this.activeSources.delete(source);
@@ -257,6 +285,7 @@ export class PcmAudioScheduler {
   destroy() {
     if (this.destroyed) return;
     this.destroyed = true;
+    if (paceExperiment) this.pace?.reset(false);
     this.scratch = undefined;
     this.queue.clear();
     this.nextStartTimeSeconds = 0;

@@ -23,6 +23,9 @@ const transfer = options.includes('--transfer');
 const capture = options.includes('--capture');
 const surface = options.includes('--surface');
 const speech = options.includes('--speech');
+// 变速会改变音调。只让完整的组合媒体对照加载，其他套件不得误用或把结果标成普通候选。
+const weakPace = options.includes('--weak-pace');
+if (weakPace && kind !== 'bridge') throw new Error('--weak-pace 只用于 test:bridge 的弱音速率实验');
 const flow = options.includes('--flow');
 // 内存分段测试可复用单播放器候选，避免把工作台、采集和多线程装配混入模块预热成本。
 const memoryPlayer = kind === 'memory' && options.includes('--player');
@@ -43,6 +46,7 @@ const args = options.filter(
     !(standalone && option === '--no-surface') &&
     option !== '--surface' &&
     option !== '--speech' &&
+    option !== '--weak-pace' &&
     option !== '--flow' &&
     option !== '--transfer' &&
     option !== '--capture' &&
@@ -78,7 +82,7 @@ async function openServer() {
     : candidate
       ? await (
           await import('./media-candidate.ts')
-        ).mediaCandidate({ bridge, transfer, capture, wasm, surface, speech, flow })
+        ).mediaCandidate({ bridge, transfer, capture, wasm, surface, speech, flow, weakPace })
       : undefined;
   // 使用组合时不能再用两文件覆盖表取代整份清单，否则工作台会悄悄回到未加保护的原播放器。
   const server = createPreview(base, candidates ?? (wasm ? verifiedWorker(wasm) : undefined), standalone);
@@ -114,6 +118,8 @@ try {
     wasm: '@media-wasm',
     compare: '@media-compare',
     calls: '@media-calls',
+    // 只打开本机已生成的报告，不启动媒体会话，也不混入普通 Demo 的回归。
+    'timing-report': '@media-timing-report',
     ladder: '@media-ladder',
     'bridge-ladder': '@media-ladder',
   };
@@ -139,6 +145,7 @@ try {
         ICP_TEST_SURFACE: surface ? '1' : '0',
         ICP_SDK_NO_SURFACE: noSurface ? '1' : '0',
         ICP_TEST_SPEECH: speech ? '1' : '0',
+        ICP_TEST_WEAK_PACE: weakPace ? '1' : '0',
         ICP_TEST_FLOW: flow ? '1' : '0',
         // 每个统计文件独立标明构建条件。普通、转移、采集与两者并用的结果不能互相覆盖。
         ICP_TEST_VARIANT:
@@ -148,7 +155,8 @@ try {
           (wasm && wasm !== 'original' ? '-worker-' + wasm : '') +
           (surface ? '-surface' : '') +
           (speech ? '-speech' : '') +
-          (flow ? '-flow' : ''),
+          (flow ? '-flow' : '') +
+          (weakPace ? '-weak-pace' : ''),
       },
     },
   );

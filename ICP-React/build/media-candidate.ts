@@ -96,6 +96,8 @@ interface CandidateOptions {
   /** 缩放表面复用与音频追赶可独立关闭，历史组合摘要必须保持相同。 */
   surface?: boolean;
   speech?: boolean;
+  /** 只允许在完整组合里单独改变播放倍率，默认语音候选和独立 SDK 保持原字节。 */
+  weakPace?: boolean;
   /** 每路独立的软件帧复制和页面待绘上限。 */
   flow?: boolean;
   wasm?: WorkerBuild;
@@ -108,14 +110,23 @@ export async function compileMedia({
   capture = false,
   surface = false,
   speech = false,
+  weakPace = false,
   flow = false,
   wasm = 'original',
 }: CandidateOptions = {}) {
+  if (weakPace && !(surface && speech && flow))
+    throw new Error('弱音速率实验需要完整组合 --capture --transfer --wasm=rtp --surface --speech --flow');
   if ((surface || speech || flow) && (!bridge || !capture || !transfer || wasm !== 'rtp'))
     throw new Error('播放器专项仅用于带采集、转移和 RTP 的完整组合');
   if ((transfer || capture || wasm !== 'original') && !bridge)
     throw new Error('只能在完整多窗口组合候选内启用附加选项');
-  const transform = await preparePlayerCandidate({ bounded: true, inlineFix: true, capture, adaptive: speech });
+  const transform = await preparePlayerCandidate({
+    bounded: true,
+    inlineFix: true,
+    capture,
+    adaptive: speech,
+    weakPace,
+  });
   const files = [
     assemble(playerPath, playerBaseline, (source) => {
       const base = transform(source);
@@ -127,6 +138,7 @@ export async function compileMedia({
   if (surface) changes.push('video-surface');
   if (speech)
     changes.push('speech-catchup', 'speech-tail', 'speech-quiet-bound', 'speech-gap-recovery', 'speech-long-period');
+  if (weakPace) changes.push('experimental-weak-pace');
   if (bridge) {
     files.push(...buildBridge(transfer, capture, flow));
     if (flow)
@@ -201,6 +213,7 @@ export async function mediaCandidate(options: CandidateOptions = {}) {
         capture && '--capture',
         surface && '--surface',
         speech && '--speech',
+        options.weakPace && '--weak-pace',
         flow && '--flow',
         wasm !== 'original' && '--wasm=' + wasm,
       ]
@@ -230,6 +243,7 @@ if (import.meta.main)
     create: !process.argv.includes('--verify'),
     surface: process.argv.includes('--surface'),
     speech: process.argv.includes('--speech'),
+    weakPace: process.argv.includes('--weak-pace'),
     flow: process.argv.includes('--flow'),
     bridge: process.argv.includes('--bridge'),
     transfer: process.argv.includes('--transfer'),

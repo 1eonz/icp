@@ -86,14 +86,21 @@ const callSuite = builtBridge ? '@media-bridge' : '@media-calls';
 // 单路带视频的下行计时另行指定条件。原件通过 test:calls，组合用 test:bridge，普通回归不制造主线程阻塞。
 const timingOption = process.env.ICP_CALL_TIMING;
 const timingModes = ['steady', 'stall', 'quiet', 'delivery'];
-const requestedModes = timingOption === 'all' ? timingModes : timingOption ? [timingOption] : [];
+// 24 秒组用于观察追赶退出和弱噪声。另给出两项合跑入口，保留历史 all 的四组及原有报告名。
+const longModes = ['recover', 'noise'];
+const requestedModes =
+  timingOption === 'all' ? timingModes : timingOption === 'long' ? longModes : timingOption ? [timingOption] : [];
 for (const callTiming of requestedModes) {
-  if (!timingModes.includes(callTiming)) throw new Error('单路点呼计时只接受 steady、stall、quiet、delivery 或 all');
+  if (!timingModes.includes(callTiming) && !longModes.includes(callTiming))
+    throw new Error('单路点呼计时只接受 steady、stall、quiet、delivery、recover、noise、long 或 all');
   test(callSuite + ' 视频点呼下行分段计时 ' + callTiming, async ({ page, browserName }, testInfo) => {
     test.setTimeout(110000);
     // quiet 与 delivery 使用同一批弱音和数字静音。区别只在于前者占用主线程、后者延后源投递。
     const quiet = callTiming === 'quiet' || callTiming === 'delivery';
-    const stallMs = callTiming === 'stall' || callTiming === 'quiet' ? 1200 : 0;
+    const noisy = callTiming === 'noise';
+    const long = longModes.includes(callTiming);
+    const packets = long ? 1200 : 300;
+    const stallMs = long || callTiming === 'stall' || callTiming === 'quiet' ? 1200 : 0;
     const holdMs = callTiming === 'delivery' ? 1200 : 0;
     await page.addInitScript(trackMediaResources);
     await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
@@ -102,13 +109,13 @@ for (const callTiming of requestedModes) {
     await finishWarmup(page);
     await page.evaluate(observeBusiness);
     await page.evaluate(() => (window as unknown as MediaWindow).chooseCall('video', false, 3003));
-    const timing = await page.evaluateHandle(observeCallTiming, { quiet, stallMs });
+    const timing = await page.evaluateHandle(observeCallTiming, { quiet, stallMs, noisy });
     try {
       await start(page);
       const ssrc = await timing.evaluate((probe) => probe.enable());
       const transport = page.workers().filter((item) => item.url().startsWith('blob:'));
       expect(transport).toHaveLength(1);
-      const arrival = await transport[0]!.evaluate(feedCallAudio, { ssrc, quiet, holdMs });
+      const arrival = await transport[0]!.evaluate(feedCallAudio, { ssrc, quiet, holdMs, packets, noisy } as const);
       // 只用于收齐未排程的尾块，时间线均截取 start 调用当时。额外等待不计入任何包的时差。
       await wait(2100);
       const report = callTimingReport(arrival, await timing.evaluate((probe) => probe.read()));
@@ -120,22 +127,42 @@ for (const callTiming of requestedModes) {
       // 交错复测时每一轮都落盘。首轮保留单次运行的文件名，方便与较早的单次记录对照。
       const repeat = testInfo.repeatEachIndex ? '-run' + (testInfo.repeatEachIndex + 1) : '';
       const filename = 'dist/reports/call-timing-' + browserName + '-' + callTiming + '-' + label + repeat + '.json';
-      const source = '单路模拟点呼，1080p25 H.264，8 kHz PCMA 弱音标记，每包 20 ms，单声道';
+      const signal = noisy ? '弱噪声标记' : '弱音标记';
+      const source = '单路模拟点呼，1080p25 H.264，8 kHz PCMA ' + signal + '，每包 20 ms，单声道';
       writeFileSync(
         filename,
-        JSON.stringify({ ...environment(page), source, quiet, stallMs, holdMs, report, frames, stats }, null, 2) + '\n',
+        JSON.stringify(
+          { ...environment(page), source, quiet, noisy, stallMs, holdMs, report, frames, stats },
+          null,
+          2,
+        ) + '\n',
       );
       expect(report.invalid).toBe(0);
-      expect(report.packets).toBe(300);
+      expect(report.packets).toBe(packets);
       expect(report.blockedMs).toBeGreaterThanOrEqual(stallMs);
       // 计时器的时钟精度与提前唤醒各浏览器不同，允许不到一个包的误差，仍须观察到这次源端断档。
       if (holdMs) expect(report.sourceLateMs.max).toBeGreaterThan(holdMs - 20);
-      const indices = Array.from({ length: 300 }, (_, index) => index).filter((i) => !quiet || i % 50 < 25);
+      const indices = Array.from({ length: packets }, (_, index) => index).filter((i) => !quiet || i % 50 < 25);
       // 原件和语音候选均应保留全部弱音。基础组合会对超量排队执行旧的硬上限，单独区分它的结果。
       const speech = process.env.ICP_TEST_SPEECH === '1';
       if (!builtBridge || speech) expect(report.timeline.map(({ index }) => index)).toEqual(indices);
       if (!quiet) expect(report.silence).toBe(0);
       if (builtBridge && speech) expect(report.peakAheadMs).toBeLessThanOrEqual(130.001);
+      // 不能只看末包延迟。正常送包与未开启试验的版本必须全程常速，长组须实际退出追赶。
+      expect(report.pacing).toBeDefined();
+      const pace = report.pacing!;
+      if (process.env.ICP_TEST_WEAK_PACE !== '1' || callTiming === 'steady') {
+        expect(pace).toMatchObject({ peakRate: 1, fasterBlocks: 0, savedMs: 0 });
+      } else if (!quiet) {
+        expect(pace.fasterBlocks).toBeGreaterThan(0);
+        expect(pace.peakRate).toBeCloseTo(16 / 15, 5);
+        expect(pace.overlapMs).toBeLessThan(0.125);
+        if (long) {
+          // 结束时自然排空也会恢复常速。要求在仍有至少一秒新输入时完成，不能只凭最后一块判断。
+          expect(pace.lastRate).toBe(1);
+          expect(pace.lastFastInput).toBeLessThanOrEqual(packets - 50);
+        }
+      }
       expect(frames.frameDrawn).toBeGreaterThan(0);
       expect(frames.frameReceived).toBe(frames.frameClosed);
       expect(stats.requestedDevices).toBe(0);

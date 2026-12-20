@@ -61,6 +61,44 @@ try {
 
 工具只读取本地报告并生成 `dist/reports/call-timing.html`，再次执行会更新同名图。可断网在浏览器中打开。用户可在测试条件、浏览器与轮次间切换，点图或拖动滑块，查看同一编号在两条曲线中的组成。页面仅内嵌计时数值、版本、信号名与计数，不带原始媒体、会话数据和网络请求。构建站点、预览服务、正式交付及原脚本均不依赖该命令。
 
+### 连续弱音的恢复实验
+
+仅用于多窗口 .090 的本机静音对照。先按上文构建并校验完整组合。普通独立 SDK、站点、插件和 `preview:bridge` 不启用提速。命令行的 `--weak-pace` 不能省略其它六个装配选项，不接受 URL 或上级业务参数开启。只选同一浏览器的同一信号对照时，`long` 可改为 `recover` 或 `noise`。
+
+```powershell
+# 只改变播放器。普通组和实验组分别校验六个文件，浏览器按顺序运行
+$options = @('--capture', '--transfer', '--wasm=rtp', '--surface', '--speech', '--flow')
+npm run build:bridge -- @options --weak-pace
+if ($LASTEXITCODE -ne 0) { throw '弱音实验构建失败' }
+npm run verify:bridge -- @options --weak-pace
+if ($LASTEXITCODE -ne 0) { throw '弱音实验产物不一致' }
+$before = $env:ICP_CALL_TIMING
+try {
+  $env:ICP_CALL_TIMING = 'long'
+  npm run test:bridge -- @options --grep '视频点呼下行分段计时' --repeat-each=2
+  if ($LASTEXITCODE -ne 0) { throw '普通组合长组失败' }
+  npm run test:bridge -- @options --weak-pace --grep '视频点呼下行分段计时' --repeat-each=2
+  if ($LASTEXITCODE -ne 0) { throw '实验长组失败' }
+  $env:ICP_CALL_TIMING = 'all'
+  npm run test:bridge -- @options --weak-pace --grep '视频点呼下行分段计时'
+  if ($LASTEXITCODE -ne 0) { throw '实验短组失败' }
+} finally {
+  $env:ICP_CALL_TIMING = $before
+}
+# 测量 200 Hz 正弦实际离线渲染频率，随后切到弱噪声并在播放中挂断
+npm run test:bridge -- @options --grep '连续弱音实际离线渲染'
+if ($LASTEXITCODE -ne 0) { throw '常速渲染失败' }
+npm run test:bridge -- @options --weak-pace --grep '连续弱音实际离线渲染'
+if ($LASTEXITCODE -ne 0) { throw '实验渲染失败' }
+npm run report:call-timing -- --weak-pace
+if ($LASTEXITCODE -ne 0) { throw '恢复记录不能配对' }
+npm run test:timing-report
+```
+
+默认 Chrome，设置 `$env:ICP_BROWSER = 'firefox'` 后可在 Firefox 复测。按需交换普通与实验的先后次序。运行前先保留同名的历史记录，尤其是不同播放器版本的数据。只读 `dist/reports/call-timing-*-recover-*.json` 和 `*-noise-*.json` 中的指定组合，生成独立的 `dist/reports/call-recovery.html`。每组须同轮、同环境、同阻塞条件、同六个改件路径且只允许播放器摘要不同。另验 1200 个标记、块内起点、倍率、排程重叠和停止提速时间。缺一侧、混入其它摘要或缺少完整实验记录时中止，六秒原图不受影响。
+
+`npm run test:timing-report` 用所选浏览器检查已生成的一个或两个离线页面。无任何报告时会提示先生成。还原普通构建只需去掉实验选项并复核 `verify:bridge`，无需清理原文件、重启本地联调页或更改上级配置。见[实测和反例](validation.md#连续弱音的恢复实验)。
+
 ### 候选的重复开停与稳态测试
 
 在下方组合参数设置完毕后，`ICP_CALL_ROUNDS=8`、`ICP_CALL_COOL_SECONDS=30` 配合 `npm run test:bridge -- @options --grep '交替开停'` 覆盖 24 次监控、视频电话、会议交替，含 12 次提前挂断。仅重复单路监控使用 `ICP_MEDIA_CYCLES` 与 `test:bridge-cycles`。两者报告分别以 `calls-` 和 `cycles-` 开头，不共用轮数。

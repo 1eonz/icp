@@ -21,6 +21,8 @@ export interface PlayerOptions {
   speechRecovery?: boolean;
   /** 独立的音频追赶候选，仅在明确选择的采集组合中使用。 */
   adaptive?: boolean;
+  /** 仅供本地弱音对照。音调随速率变化，默认和独立 SDK 均不得隐式启用。 */
+  weakPace?: boolean;
   /** 仅供显式开启的组合候选使用，单项播放对照保持原采集路径。 */
   capture?: boolean;
 }
@@ -28,11 +30,13 @@ export interface PlayerOptions {
 export { replaceOnce } from './replace-once.ts';
 
 /** Vite 只打包新的 TypeScript 播放实现。独立闭包放在原模块内，播放器无需额外请求或 React 依赖。 */
-async function buildAudioAdapter(speechRecovery: boolean, adaptive: boolean) {
+async function buildAudioAdapter(speechRecovery: boolean, adaptive: boolean, weakPace: boolean) {
   const result = await build({
     configFile: false,
     logLevel: 'error',
     publicDir: false,
+    // 固定编译值，避免宿主变量、URL 或服务器配置影响播放速度。
+    define: { __ICP_WEAK_PACE__: JSON.stringify(weakPace) },
     // 仅在选定产物的 PCMPlayer 适配入口切换调度类。子类仍引用同一环形队列和排程器。
     resolve:
       speechRecovery || adaptive
@@ -68,11 +72,13 @@ export async function preparePlayerCandidate({
   diagnostics = false,
   speechRecovery = false,
   adaptive = false,
+  weakPace = false,
   capture = false,
 }: PlayerOptions) {
   if (speechRecovery && (!bounded || !diagnostics)) throw new Error('保音对照仅供本机诊断');
   if (adaptive && (!bounded || !capture || speechRecovery)) throw new Error('语音追赶仅支持独立的采集组合');
-  const adapter = bounded ? await buildAudioAdapter(speechRecovery, adaptive) : '';
+  if (weakPace && !adaptive) throw new Error('弱音速率实验仅用于已启用语音追赶的隔离候选');
+  const adapter = bounded ? await buildAudioAdapter(speechRecovery, adaptive, weakPace) : '';
   return (source: string) => {
     if (sha256(Buffer.from(source)) !== playerBaseline) throw new Error('播放器候选仅支持已核对的多窗口 .090 快照');
     let result = source;

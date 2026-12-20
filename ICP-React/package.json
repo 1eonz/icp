@@ -27,6 +27,7 @@
     "verify:runtime": "node build/verify.ts",
     "report:api": "node build/api-coverage.ts",
     "report:call-timing": "node build/call-timing-report.ts",
+    "test:timing-report": "node build/browser-tests.ts timing-report",
     "build": "npm run build:demo",
     "build:demo": "node build/build-demo.ts",
     "build:sdk": "node build/sdk-runtime.ts",

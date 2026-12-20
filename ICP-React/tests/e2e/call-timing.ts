@@ -5,10 +5,13 @@
  */
 import type { AudioCallHost, CallLink } from './call-audio';
 
-/** 每秒交替 25 个带标记的弱音包、25 个 A 律数字静音包，或全程弱音。总长度固定 6 秒。 */
+/** 每秒交替 25 个带标记的弱音包、25 个 A 律数字静音包，或全程弱音。默认 6 秒，长恢复组 24 秒。 */
 export interface TimingSource {
   ssrc: number;
   quiet: boolean;
+  packets: 300 | 1200;
+  /** 按包序从同一组种子产生正负弱噪声，独立检查固定电平以外的恢复情况。 */
+  noisy: boolean;
   /** 第 51 包投递前额外等待的毫秒数。只暂停喂包，浏览器主线程、视频源与音频时钟均继续。 */
   holdMs: number;
 }
@@ -16,12 +19,12 @@ export interface TimingSource {
 /**
  * 仅在本地模拟器的壳 Worker 内调用，使用与模拟视频相同的 __mockFeed 路径，无需改动站点响应。
  * G.711 A 律的 0xd4 / 0x54 会解出 ±24，能区别于数字静音且远低于周期匹配门限。
- * 第 80 点起按低位优先放入 9 位包序号，避开起播时的 16 个淡入点。计时以实际投递时刻为准。
+ * 第 80 点起低位优先放入最多 11 位包序号，避开起播的 16 个淡入点。前 300 包字节与旧样本一致。
  */
-export async function feedCallAudio({ ssrc, quiet, holdMs }: TimingSource) {
+export async function feedCallAudio({ ssrc, quiet, holdMs, packets, noisy }: TimingSource) {
   const arrival: number[] = [];
   const epoch = performance.now();
-  for (let index = 0; index < 300; index++) {
+  for (let index = 0; index < packets; index++) {
     const bytes = new Uint8Array(172);
     const header = new DataView(bytes.buffer);
     bytes.set([128, 8]);
@@ -31,7 +34,15 @@ export async function feedCallAudio({ ssrc, quiet, holdMs }: TimingSource) {
     if (quiet && index % 50 >= 25) bytes.fill(0xd5, 12);
     else {
       bytes.fill(0xd4, 12);
-      for (let bit = 0; bit < 9; bit++) if (index & (1 << bit)) bytes[12 + 80 + bit] = 0x54;
+      if (noisy) {
+        // 保留 79～90 点作为可校验的标记区域。其余采样每包独立变化，不复用整段周期信号。
+        let seed = 73 + index;
+        for (let i = 0; i < 160; i++) {
+          seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+          if ((i < 79 || i > 90) && seed >= 0x80000000) bytes[12 + i] = 0x54;
+        }
+      }
+      for (let bit = 0; bit < 11; bit++) if (index & (1 << bit)) bytes[12 + 80 + bit] = 0x54;
     }
     // 延迟一包后仍按原时钟补齐积压。与主线程卡住组分开，不能把投递前的等待归给解码器。
     const due = epoch + index * 20 + (index === 50 ? holdMs : 0);
@@ -54,7 +65,7 @@ interface ScheduledMark {
  * 页面仅观察 MspPlayer 在 114 后的 feed 和单次播放节点的 start。以设备时间差映射到页面时钟。
  * 受控阻塞只发生一次，放在第 51 包抵达 feed 入口与实际入队之间，位于视频首绘与音频一秒预热之后。
  */
-export function observeCallTiming({ quiet, stallMs }: { quiet: boolean; stallMs: number }) {
+export function observeCallTiming({ quiet, stallMs, noisy }: { quiet: boolean; stallMs: number; noisy: boolean }) {
   const host = window as unknown as AudioCallHost;
   const runtime = host.cloudICP.dispatch.noplugin;
   const build = runtime.buildWebsocketCon;
@@ -64,6 +75,15 @@ export function observeCallTiming({ quiet, stallMs }: { quiet: boolean; stallMs:
   let silence = 0;
   let peakAheadMs = 0;
   let blockedMs = 0;
+  // 只保存标量，避免计时探针本身保留已结束的节点、音频设备或整段声音。
+  let peakRate = 1;
+  let lastRate = 1;
+  let fasterBlocks = 0;
+  let lastFastInput = 0;
+  let savedMs = 0;
+  let lastEnd = 0;
+  let holes = 0;
+  let overlapMs = 0;
   let restore: (() => void) | undefined;
   const inputMs: number[] = [];
   const marks: ScheduledMark[] = [];
@@ -79,13 +99,20 @@ export function observeCallTiming({ quiet, stallMs }: { quiet: boolean; stallMs:
   function marker(samples: Int16Array | Float32Array, offset: number) {
     const scale = samples instanceof Int16Array ? 1 : 32768;
     const level = samples[offset + 79]! * scale;
-    if (level === 8) return -1;
-    if (level !== 24) invalid++;
-    let index = 0;
-    for (let bit = 0; bit < 9; bit++) {
-      const value = samples[offset + 80 + bit]! * scale;
-      if (Math.abs(value) !== 24) invalid++;
-      if (value < 0) index |= 1 << bit;
+    let index = level === 8 ? -1 : 0;
+    if (index !== -1) {
+      for (let bit = 0; bit < 11; bit++) if (samples[offset + 80 + bit]! < 0) index |= 1 << bit;
+    }
+    // 除序号外也校验每个采样。仅允许浮点输出在块首使用已有的 2 ms 线性淡入，防止整包被改成同号弱音。
+    const faded = scale === 32768 && offset === 0 && samples[0] === 0;
+    let seed = 73 + index;
+    for (let i = 0; i < 160; i++) {
+      // 页面独立重算发送端信号，验证原输入和播放副本每一点。不把标记以外的实际 PCM 传回 Node。
+      if (noisy) seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+      const negative = i < 79 || i > 90 ? noisy && seed >= 0x80000000 : i >= 80 && index & (1 << (i - 80));
+      const expected = index === -1 ? 8 : negative ? -24 : 24;
+      const value = faded && i < 16 ? (expected * i) / 16 : expected;
+      if (samples[offset + i]! * scale !== value) invalid++;
     }
     return index;
   }
@@ -126,12 +153,27 @@ export function observeCallTiming({ quiet, stallMs }: { quiet: boolean; stallMs:
           if (buffer.sampleRate !== 8000 || parts.length % 160) invalid++;
           const submitMs = performance.timeOrigin + performance.now();
           const aheadMs = (when - device.currentTime) * 1000;
-          peakAheadMs = Math.max(peakAheadMs, aheadMs + buffer.duration * 1000);
-          // start 可能使已取得的声道视图脱离。须先读完标记，第二包在同一播放块内向后平移 20 ms。
+          // 实验组每只节点使用固定倍率。缩短量按原块时长减实际排程时长累计，不按删包数推算。
+          const rate = node.playbackRate.value;
+          const duration = buffer.duration / rate;
+          if (!Number.isFinite(rate) || rate < 1 || rate > 1.067 || node.detune.value !== 0) invalid++;
+          if (rate > 1) {
+            fasterBlocks++;
+            lastFastInput = inputMs.length;
+          }
+          peakRate = Math.max(peakRate, rate);
+          lastRate = rate;
+          savedMs += (buffer.duration - duration) * 1000;
+          peakAheadMs = Math.max(peakAheadMs, aheadMs + duration * 1000);
+          // 首次开始不算断档。独立计数设备时钟上的排程空隙和重叠，不用净节省量掩盖中间的缺口。
+          if (lastEnd && when - lastEnd > 0.000125) holes++;
+          overlapMs += Math.max(0, lastEnd - when) * 1000;
+          lastEnd = when + duration;
+          // start 可能使声道视图脱离。先读完标记，块内的第二包要按同一节点倍率换算到设备时钟。
           for (let offset = 0; offset + 160 <= parts.length; offset += 160) {
             const index = marker(parts, offset);
             if (index === -1) silence++;
-            else marks.push({ index, submitMs, playoutMs: submitMs + aheadMs + offset / 8 });
+            else marks.push({ index, submitMs, playoutMs: submitMs + aheadMs + offset / (8 * rate) });
           }
           start(when);
         };
@@ -144,7 +186,15 @@ export function observeCallTiming({ quiet, stallMs }: { quiet: boolean; stallMs:
       return ssrc;
     },
     /** 读取前等设备队列自然排空，区分静音省略、标记缺失和正常排程。 */
-    read: () => ({ inputMs, marks, invalid, silence, peakAheadMs, blockedMs }),
+    read: () => ({
+      inputMs,
+      marks,
+      invalid,
+      silence,
+      peakAheadMs,
+      blockedMs,
+      pacing: { peakRate, lastRate, fasterBlocks, lastFastInput, savedMs, holes, overlapMs },
+    }),
     /** 恢复原入口。观察对象不跨业务复用。 */
     dispose() {
       restore?.();
@@ -154,11 +204,17 @@ export function observeCallTiming({ quiet, stallMs }: { quiet: boolean; stallMs:
   };
 }
 
+/** 原来的六秒计时样本没有倍率字段，保留原样供离线对照。新实测必须另在浏览器端核对该字段。 */
+type Capture = ReturnType<ReturnType<typeof observeCallTiming>['read']>;
+
 /**
  * 将不同线程的高精度时间用 timeOrigin 对齐，只输出相对值。Web Audio 的输出时刻是计划值，
  * 不包含网络、上行采集与编码、设备硬件延迟。统计须同时给出标记总数，避免误把没听到的包当作零延迟。
  */
-export function callTimingReport(arrival: number[], capture: ReturnType<ReturnType<typeof observeCallTiming>['read']>) {
+export function callTimingReport(
+  arrival: number[],
+  capture: Omit<Capture, 'pacing'> & Partial<Pick<Capture, 'pacing'>>,
+) {
   const { inputMs, marks, invalid, silence, peakAheadMs, blockedMs } = capture;
   if (!arrival.length || arrival.length !== inputMs.length || !marks.length)
     throw new Error(
@@ -199,6 +255,7 @@ export function callTimingReport(arrival: number[], capture: ReturnType<ReturnTy
     invalid,
     silence,
     peakAheadMs,
+    pacing: capture.pacing,
     scheduled: marks.length,
     sourceLateMs: range(timeline.map((item) => item.sourceLateMs)),
     toPageMs: range(timeline.map((item) => item.toPageMs)),

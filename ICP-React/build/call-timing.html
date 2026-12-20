@@ -136,6 +136,21 @@
         font-size: 14px;
         color: #193d4a;
       }
+      /* 二十四秒组可一步定位到恢复标记。六秒组不显示这一入口，仍可用方向键逐包移动。 */
+      #jump {
+        padding: 6px 12px;
+        margin: 0 0 12px;
+        font: inherit;
+        font-size: 14px;
+        color: #006659;
+        background: white;
+        border: 1px solid #007469;
+        border-radius: 5px;
+        cursor: pointer;
+      }
+      #jump:hover {
+        background: #e7f7f3;
+      }
       .scroll {
         overflow: auto;
       }
@@ -269,6 +284,7 @@
           >选择弱音包<input id="marker" type="range" min="0" step="1" /><output id="position" for="marker"></output
         ></label>
         <p id="summary" class="note"></p>
+        <button id="jump" type="button" hidden>定位到恢复点</button>
         <h2>所选音频包的分段时差</h2>
         <div class="bands" id="bands" aria-hidden="true"></div>
         <div class="scroll" role="region" aria-label="逐段明细，单位毫秒">
@@ -293,6 +309,7 @@
       </section>
       <footer>
         <p id="coverage"></p>
+        <p id="warning" hidden>实验仅在本机启用。播放提速可能改变音调，不能据此判断真实通话的听感。</p>
         <p>
           仅供本机合成比较。增益为零，未测上行、真实网络或扬声器。已排程峰值只统计浏览器接收的播放块，仍在等提交的声音另计。
         </p>
@@ -310,9 +327,24 @@
         stall: '主线程阻塞 · 连续弱音',
         delivery: '延后送包 · 有静音',
         steady: '正常送包 · 连续弱音',
+        recover: '主线程阻塞 · 固定弱音',
+        noise: '主线程阻塞 · 弱噪声',
       };
       const colors = ['#ae7431', '#7763ad', '#3875c4', '#128479'];
-      const names = ['原件', '候选'];
+      const recovery = pairs[0].packets === 1200;
+      const names = recovery ? ['常速', '实验'] : ['原件', '候选'];
+      const jump = get('jump');
+      // 两种报告独立生成，不能把已启用语音追赶的常速组合标作锁定原件。
+      if (recovery) {
+        const title = '视频点呼弱音恢复';
+        document.title = title + ' · ICP';
+        document.querySelector('h1').textContent = title;
+        document.querySelector('.legend .old').textContent = '完整候选 · 常速';
+        document.querySelector('.legend .new').textContent = '弱音提速实验';
+        document.querySelector('.compact .old').textContent = names[0];
+        document.querySelector('.compact .new').textContent = names[1];
+        get('warning').hidden = false;
+      }
       const stroke = ['#59657f', '#007469'];
       const scenario = get('scenario');
       const trial = get('trial');
@@ -405,12 +437,12 @@
           )
           .join('');
       }
-      // 单位使用实际 CSS 像素。纵轴随两组共同的峰值变化，横轴保持六秒，遇到数字静音时断开。
+      // 单位使用实际 CSS 像素。横轴按送包总数计算，每秒 50 包。数字静音保留缺口。
       function draw() {
         width = chart.clientWidth;
         const base = width < 600 ? 200 : 232;
         const top = 24;
-        x = (index) => 45 + ((width - 66) * index) / 300;
+        x = (index) => 45 + ((width - 66) * index) / pair.packets;
         const highest = Math.max(...pair.runs.flatMap((run) => run.points.map((p) => p[6])));
         max = Math.ceil((highest + 5) / (highest > 200 ? 400 : 40)) * (highest > 200 ? 400 : 40);
         y = (ms) => base - ((base - top) * ms) / max;
@@ -433,15 +465,21 @@
             '<path stroke="#d8e0eb" d="M45 ' +
             y(value) +
             ' H' +
-            x(300) +
+            x(pair.packets) +
             '"/><text x="37" text-anchor="end" y="' +
             (y(value) + 4) +
             '">' +
             value +
             '</text>';
         }
-        for (let i = 0; i <= 6; i++)
-          content += '<text x="' + x(50 * i) + '" y="' + (base + 20) + '" text-anchor="middle">' + i + ' s</text>';
+        for (let i = 0; i <= 6; i++) {
+          const index = (pair.packets * i) / 6;
+          content +=
+            '<text x="' + x(index) + '" y="' + (base + 20) + '" text-anchor="middle">' + index / 50 + ' s</text>';
+        }
+        // 虚线表示本次分析使用的阈值。它不参与 SDK 变速控制，也不表示可听延迟承诺。
+        if (recovery)
+          content += '<path stroke="#9c6b24" stroke-dasharray="3 3" d="M45 ' + y(200) + ' H' + x(pair.packets) + '"/>';
         chart.innerHTML = '<g font-size="12" fill="#50657b"><text x="18" y="10">ms</text>' + content + '</g>';
         pair.runs.forEach((run, i) => {
           const line = run.points
@@ -483,22 +521,58 @@
         get('condition').textContent =
           interrupted + (a.points.length === 150 ? ' 曲线断开处为数字静音，没有弱音标记。' : '');
         const totals = pair.runs.map((run) => Math.round(run.points.at(-1)[5]));
-        get('summary').textContent =
-          '最后一个弱音标记从实际投递到计划起播，原件 ' +
+        const last =
+          '最后一个弱音包从实际投递到计划起播，' +
+          names[0] +
+          ' ' +
           totals[0] +
-          ' ms，候选 ' +
+          ' ms，' +
+          names[1] +
+          ' ' +
           totals[1] +
-          ' ms。候选已排程峰值 ' +
-          Math.round(b.peak) +
           ' ms。';
+        get('summary').textContent = last + names[1] + '已排程峰值 ' + Math.round(b.peak) + ' ms。';
         get('coverage').textContent =
-          '原件和候选各收到 300 包，均按序排入 ' +
+          names.join('和') +
+          '各收到 ' +
+          pair.packets +
+          ' 包，均按序排入 ' +
           a.points.length +
           ' 个弱音标记。排入数字静音分别为 ' +
           a.silence +
           ' 和 ' +
           b.silence +
           ' 包。';
+        if (recovery) {
+          const { recoveredAt, faster, peakRate, savedMs } = b.recovery;
+          const when = (run) =>
+            run.recovery.recoveredAt === undefined
+              ? '本轮未恢复'
+              : '第 ' + (run.recovery.recoveredAt / 50).toFixed(2) + ' 秒';
+          get('summary').textContent =
+            last +
+            '按送包节拍计算，' +
+            (a.recovery.recoveredAt === undefined
+              ? '常速组在观察期内未恢复'
+              : '常速组从' + when(a) + '起持续低于 200 ms') +
+            '，' +
+            (recoveredAt === undefined ? '实验组在观察期内未恢复。' : '实验组从' + when(b) + '起持续低于 200 ms。');
+          get('coverage').textContent =
+            '两组均按顺序排入 1200 个标记。常速组和实验组的排程空隙分别为 ' +
+            a.recovery.holes +
+            ' 和 ' +
+            b.recovery.holes +
+            ' 次。实验组提速 ' +
+            faster +
+            ' 块，最高 ' +
+            peakRate.toFixed(4) +
+            ' 倍，累计缩短 ' +
+            savedMs.toFixed(1) +
+            ' ms。';
+          get('condition').textContent += ' 棕色虚线标出 200 ms，用于观察恢复过程。';
+          jump.hidden = recoveredAt === undefined;
+          jump.textContent = '定位到实验组恢复点' + (jump.hidden ? '' : ' · ' + when(b));
+        }
         slider.max = a.points.length - 1;
         slider.value = slider.max;
         draw();
@@ -520,8 +594,14 @@
       scenario.onchange = listTrials;
       trial.onchange = choose;
       slider.oninput = mark;
+      // 恢复组没有静音缺口，序号就是滑块位置。移交焦点后可按方向键核对前后标记。
+      jump.onclick = () => {
+        slider.value = pair.runs[1].recovery.recoveredAt;
+        mark();
+        slider.focus();
+      };
       chart.onpointerdown = (event) => {
-        const index = ((event.clientX - chart.getBoundingClientRect().left - 45) * 300) / (width - 66);
+        const index = ((event.clientX - chart.getBoundingClientRect().left - 45) * pair.packets) / (width - 66);
         const points = pair.runs[0].points;
         slider.value = points.reduce(
           (best, p, i) => (Math.abs(p[0] - index) < Math.abs(points[best][0] - index) ? i : best),

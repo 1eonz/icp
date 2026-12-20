@@ -47,6 +47,8 @@ export function createPreview(base: string, candidates?: ReadonlyMap<string, Buf
 
 // 作为模块被测试工具导入时不监听默认端口，避免和用户的调试页面相互干扰。
 if (import.meta.main) {
+  // 诊断构建只承载无声的自动化输入。预览误传该参数时明确中止，不能返回未开启实验的普通站点。
+  if (process.argv.includes('--weak-pace')) throw new Error('弱音速率实验仅供本地 test:bridge 静音对照');
   const bridge = process.argv.includes('--bridge');
   const previewMedia = bridge || process.argv.includes('--media');
   const aligned = process.argv.includes('--aligned');

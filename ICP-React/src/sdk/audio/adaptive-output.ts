@@ -3,7 +3,7 @@
  * 播放副本单独计时，原始 PCM、上级回调、录音和 RTP 字节保持原样。
  */
 import { PcmAudioScheduler as SpeechScheduler } from '../../runtime/media/pcm-speech-recovery';
-import type { PcmAudioSchedulerOptions } from '../../runtime/media/pcm-audio-scheduler.ts';
+import { paceExperiment, type PcmAudioSchedulerOptions } from '../../runtime/media/pcm-audio-scheduler.ts';
 import type { PcmSamples } from '../../runtime/media/pcm-ring-buffer';
 import { PeriodOverlap } from './period-overlap';
 
@@ -30,6 +30,8 @@ export class PcmAudioScheduler extends SpeechScheduler {
 
   /** 设备状态发生切换时清掉上一段语音历史和剩余抵扣，保留已排队的声音和诊断累计值。 */
   private readonly resetOverlap = () => {
+    // 设备切换可能发生在两个 PCM 包之间。试验中保留旧队列但改为常速排空。
+    if (paceExperiment) this.pace?.reset(true);
     this.catchingUp = false;
     this.resetQuietRun();
     this.burstUntilSeconds = 0;

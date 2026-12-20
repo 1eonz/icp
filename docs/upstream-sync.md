@@ -1,5 +1,9 @@
 # 旧工程更新与 React 对照
 
+## 2026-12-20 弱音与多窗口回归
+
+在 `d4439ed` 执行 `git fetch origin main`，本地与远端无分叉，`git diff 687af2e..origin/main -- eSDK_JS` 仍为空。`verify:upstream` 的 100 项中仍仅有下方已登记的 5 项不同，没有需要新增匹配的业务或协议。未切换原件或更新运行锁。
+
 ## 2026-12-20 页端回收批次
 
 `git fetch --no-tags origin main` 后核对 `66167c1`，本地与远端没有分叉。`git diff 687af2e..origin/main -- eSDK_JS` 为空，`aa38235..HEAD` 对旧 JS 工程仍是原来的 15 处变化，未发现需重新匹配的业务逻辑。保留旧运行快照、插件和 MSP，不导入上游文件。

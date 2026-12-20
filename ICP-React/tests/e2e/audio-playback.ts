@@ -91,7 +91,9 @@ export async function exerciseAudio({ workerUrl, messages, payload, fromWorker, 
     const start = source.start.bind(source);
     source.start = (when = 0) => {
       startedSources++;
-      const aheadMs = (when + (source.buffer?.duration ?? 0) - context.currentTime) * 1000;
+      // 对照组恒为一倍速。实验组按实际节点速率计入排程尾部，不能把缩短的部分重复相加。
+      const duration = (source.buffer?.duration ?? 0) / source.playbackRate.value;
+      const aheadMs = (when + duration - context.currentTime) * 1000;
       scheduledPeakMs = Math.max(scheduledPeakMs, aheadMs);
       start(when);
     };

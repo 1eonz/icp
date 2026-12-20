@@ -268,9 +268,15 @@ export async function localAudioLoop({
         const buffer = node.buffer!;
         const ahead = Math.max(0, when - output.currentTime);
         scheduledSamples += buffer.length;
-        peakAheadMs = Math.max(peakAheadMs, (ahead + buffer.duration) * 1000);
+        // 唯有显式弱音对照可能改变播放倍率。块内起音与排程尾端须共用同一设备时间换算。
+        const rate = node.playbackRate.value;
+        peakAheadMs = Math.max(peakAheadMs, (ahead + buffer.duration / rate) * 1000);
         if (sustained) scheduledActivity.push(buffer.getChannelData(0));
-        observeScheduled(buffer.getChannelData(0), (source.currentTime + ahead) * 1000, 1000 / buffer.sampleRate);
+        observeScheduled(
+          buffer.getChannelData(0),
+          (source.currentTime + ahead) * 1000,
+          1000 / (buffer.sampleRate * rate),
+        );
         start(when);
       };
       return node;

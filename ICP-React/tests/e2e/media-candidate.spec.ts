@@ -2,6 +2,7 @@
  * 对独立构建的候选使用真实 HTTP 子路径和相对加载，不通过页面路由替换脚本。
  * 按单项和组合清单区分可变文件，校验共享线程、UMP 和 WASM 原件，避免测试装配掩盖实际输出问题。
  */
+import { writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { targets, sha256 } from '../../build/runtime';
 import { playerPath } from '../../build/player-candidate';
@@ -10,6 +11,36 @@ import { bridgeFiles } from '../../build/media-candidate';
 import { mediaMessages } from '../../src/sdk/protocol/media-messages';
 import { loadAudioPlayer } from './audio-fixture';
 import { exerciseAudio } from './audio-playback';
+import { measureWeakAudio } from './weak-audio';
+
+// 只对照已构建的完整语音候选和显式弱音实验。未启用语音保护的基础组合有不同的缓冲上限。
+if (process.env.ICP_TEST_SPEECH === '1') {
+  test('@media-bridge 连续弱音实际离线渲染频率、透传和提速中挂断', async ({ page, baseURL, browser, browserName }) => {
+    const paced = process.env.ICP_TEST_WEAK_PACE === '1';
+    await loadAudioPlayer(page, baseURL!, false, false);
+    const result = await page.evaluate(measureWeakAudio);
+    const variant = process.env.ICP_TEST_VARIANT;
+    const digest = JSON.parse(process.env.ICP_TEST_FILES!)[playerPath];
+    const report = { variant, version: browser.version(), digest, ...result };
+    writeFileSync(
+      'dist/reports/weak-audio-' + browserName + '-' + variant + '.json',
+      JSON.stringify(report, null, 2) + '\n',
+    );
+    expect(result).toMatchObject({ notices: 120, invalid: 0, holes: 1, late: 0, state: 'closed' });
+    expect(result.disconnected).toBe(result.atStop);
+    expect(result.playing).toBeGreaterThan(0);
+    expect(result.maxOverlapMs).toBeLessThan(0.125);
+    // 同峰值的正弦始终常速。第二批弱噪声才允许提速，挂断时必须还有正在播放的节点。
+    expect(result.rates).toEqual(Array(30).fill(1));
+    expect(result.durationMs).toBeCloseTo(1200, 3);
+    expect(result.activeRate).toBeCloseTo(paced ? 16 / 15 : 1, 5);
+    for (const item of result.renderings) {
+      // ±1 Hz 容纳两个渲染频率下的取整和浏览器重采样误差。无声的 5 ms 窗口不能被平均值掩盖。
+      expect(Math.abs(item.toneHz - 200)).toBeLessThan(1);
+      expect(item.minRms).toBeGreaterThan(32);
+    }
+  });
+}
 
 test('@media-candidate 只允许多窗口清单响应变化，保留旧入口与独立 UMP', async ({ request }) => {
   test.setTimeout(90_000);
