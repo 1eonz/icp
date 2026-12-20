@@ -57,8 +57,8 @@ export function createDeliveryTiming(limit: number, now = () => performance.time
   };
 }
 
-/** 取最近秩 P50、P95 和最大值，单位毫秒。没有配对样本时返回 null，避免把缺测当作零。 */
-function latency(values: number[]) {
+/** 原地排序后取最近秩 P50、P95 和最大值，单位毫秒。交付和绘制间隔均用此口径，缺测返回 null。 */
+export function latency(values: number[]) {
   if (!values.length) return null;
   values.sort((a, b) => a - b);
   const at = (p: number) => Number(values[Math.ceil(values.length * p) - 1]!.toFixed(2));

@@ -44,6 +44,40 @@ test('首窗退出后继续绘制幸存窗口，读者抛错也只在退出时�
   expect(link.renderingFlag).toBe(false);
 });
 
+test('第一窗绘制出错不能让同批其余旧窗口一直定格，最后只回一个确认并抛回首个原异常', () => {
+  const { link, ack } = prepare();
+  const players = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }];
+  const reads: number[] = [];
+  const firstError = new Error('首窗上下文失效');
+  queueYuvDraw(
+    link,
+    () => {
+      visitYuvPlayers(players, (player) => {
+        expect(ack).not.toHaveBeenCalled();
+        reads.push(player.id);
+        if (player.id === 1) {
+          // 同步摘掉尚未绘制的第四窗并占用其位置，本批不得把像素交给新窗口。
+          players.splice(3, 1, { id: 5 });
+          throw firstError;
+        }
+        if (player.id === 2) throw new Error('第二窗也出错');
+      });
+    },
+    ack,
+  );
+  let failure: unknown;
+  try {
+    vi.runAllTimers();
+  } catch (error) {
+    failure = error;
+  }
+  expect(failure).toBe(firstError);
+  expect(reads).toEqual([1, 2, 3]);
+  expect(ack).toHaveBeenCalledOnce();
+  expect(link.bitmap).toBeNull();
+  expect(link.renderingFlag).toBe(false);
+});
+
 test('空列表不调用绘制，单窗口内新开一路只能从下一批开始', () => {
   const players: { id: number }[] = [];
   const draw = vi.fn(() => players.push({ id: 2 }));

@@ -25,6 +25,7 @@ import {
 import { withDecoderCallbacks } from './decoder-callbacks.ts';
 import { withCameraStreams } from './camera-stream.ts';
 import { withPageDecoder } from './page-decoder.ts';
+import { withYuvUpload } from './yuv-upload.ts';
 
 /** 只认可已读过的 .090 多窗口输入。即使运行锁后续升级，也需人工核对装配位置后再调整本清单。 */
 export const bridgeFiles = {
@@ -132,7 +133,12 @@ export async function compileMedia({
     assemble(playerPath, playerBaseline, (source) =>
       transform(source, (base) => {
         // 在内联正文还原之前一次完成脚本装配。仅完整候选管理真实相机的转换流。
-        const player = flow ? withCameraStreams(withPlayerStop(withPageDecoder(withDecoderCallbacks(base)))) : base;
+        // 112 输入在原 WebGL 调用返回前由页端持有，只有使用同一套消费和确认逻辑的组合才可借用。
+        let player = base;
+        if (flow) {
+          const decoder = withPageDecoder(withDecoderCallbacks(base));
+          player = withYuvUpload(withCameraStreams(withPlayerStop(decoder)));
+        }
         return surface ? withVideoSurfaces(player) : player;
       }),
     ),
@@ -154,6 +160,8 @@ export async function compileMedia({
         'video-draw-release',
         'pcm-delivery',
         'yuv-player-ownership',
+        'yuv-reader-recovery',
+        'yuv-webgl-input',
         'decoder-callbacks',
         'page-decoder-stop',
         'worker-only-decode',

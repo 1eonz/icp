@@ -10,6 +10,7 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { installFrameProbe, type ProbeWindow } from './frame-probe';
 import { sampleProcesses } from './process-memory';
 import { observeTransfer, readTransfer, transferDelta } from './transfer-probe';
+import { observeYuvDecoder, summarizeYuvTiming, yuvGaps } from './yuv-timing';
 import { playbackSample, playbackDelta } from './playback-sample';
 import { trackMediaResources, observeBusiness, type MediaBusiness, type MediaWindow } from './call-probe';
 import { exerciseVoice } from './voice-probe';
@@ -18,11 +19,12 @@ import { parkVideoOpening } from './pending-video';
 import { failVideoOpening } from './failed-video';
 import { callTimingReport, feedCallAudio, observeCallTiming } from './call-timing';
 import { mediaMessages } from '../../src/sdk/protocol/media-messages';
+import { sha256 } from '../../build/runtime';
 import { prepareRetirement, retirementOptions, retireCalls } from './retire-calls';
 import { type DegradeProbe, type FallbackPage, installFallbackFrames } from './fallback-frames';
 import { workerBuild, workerInitialMiB, workerSignatures } from '../../build/wasm-pair';
 import { installOpeningRelease } from '../../src/runtime/media/opening-release';
-import { fixtureScript, withFrameOwner, withOpeningChecks, withSdkStop } from './media-fixture';
+import { fixtureScript, withFeedClock, withFrameOwner, withOpeningChecks, withSdkStop } from './media-fixture';
 import { runLadder } from './stream-ladder';
 import { installPixelProbe, withPixelProbe, type PixelWindow } from './scale-pixels';
 import { prepareStopProbe, type StopProbe } from './worker-stop-fixture';
@@ -697,6 +699,7 @@ test('@media-bridge WASM 独占 I420 输出、目标绘制与原 130 确认', as
     ackAfterClose: false,
     delayMs: 0,
     checkI420: true,
+    checkYuvUpload: true,
     revokeOnStop: true,
   });
   await open(page, 'wasm');
@@ -716,9 +719,119 @@ test('@media-bridge WASM 独占 I420 输出、目标绘制与原 130 确认', as
   expect(frames.invalidI420).toBe(0);
   expect(frames.yuvAck).toBe(frames.yuvReceived);
   expect(frames.yuvReceived).toBeGreaterThan(0);
+  // 一次原 WebGL 绘制必须完整提交三平面。统计与播放器同步段使用同一前后快照，排除采样边界的在途帧。
+  const uploaded = after.frames.yuvUpload!.planes - before.frames.yuvUpload!.planes;
+  const borrowed = after.frames.yuvUpload!.fromWorker - before.frames.yuvUpload!.fromWorker;
+  expect(uploaded).toBe(3 * rates.renderCalls);
+  expect(borrowed).toBe(process.env.ICP_TEST_FLOW === '1' ? uploaded : 0);
   expect(frames.frameReceived).toBe(0);
   expect(frames.revokedUrls).toBe(frames.objectUrls);
 });
+
+/**
+ * 单路 1080p 软解下比较两种页面上传方式。保持同一解码器与真实合成源，连接内交错两种顺序各三轮。
+ * 观察器和绘制计时始终开启。同步段包含浏览器接收纹理的等待，不测显示器呈现，也不替代进程内存测试。
+ */
+if (process.env.ICP_YUV_COMPARE === '1' && process.env.ICP_TEST_FLOW === '1')
+  test('@media-bridge 同一连接软解上传交错对照', async ({ page, browserName, baseURL }) => {
+    test.setTimeout(165000);
+    const clock = process.env.ICP_YUV_CLOCK ?? 'original';
+    if (clock !== 'original' && clock !== 'aligned') throw new Error('合成源时基只支持 original 或 aligned');
+    // 仅显式校时对照替换已核对摘要的模拟器响应，保留同一份已构建的 SDK、播放器及解码线程。
+    let alignedDigest: string | undefined;
+    if (clock === 'aligned') {
+      await fixtureScript(page, baseURL!, 'js/mock-monitor.js', (source) => {
+        const aligned = withFeedClock(source);
+        alignedDigest = sha256(Buffer.from(aligned));
+        return aligned;
+      });
+    }
+    await page.addInitScript(installFrameProbe, {
+      ackAfterClose: false,
+      delayMs: 0,
+      checkI420: true,
+      checkYuvUpload: true,
+      compareYuvUpload: true,
+      revokeOnStop: true,
+    });
+    await open(page, 'wasm');
+    if (clock === 'aligned') expect(alignedDigest).toHaveLength(64);
+    await start(page, 'wasm');
+    const decoder = page.workers().find((worker) => worker.url().includes('video.play.worker.js'));
+    const transport = page.workers().find((worker) => worker.url().startsWith('blob:'));
+    expect(decoder).toBeTruthy();
+    expect(transport).toBeTruthy();
+    const readDecoder = await observeYuvDecoder(decoder!);
+    const rows = [];
+    const sampleMs = 5000;
+    const warmupMs = 500;
+    for (let pair = 0; pair < 6; pair++) {
+      // 每次切换后留半秒供在途帧和执行引擎稳定。两次快照都在页面同一任务内取得所有计数。
+      const order = pair % 2 === 0 ? [true, false] : [false, true];
+      for (const copy of order) {
+        const switchedMs = await page.evaluate((copy) => (window as unknown as ProbeWindow).icpCompareYuv!(copy), copy);
+        await wait(warmupMs);
+        const before = await playbackSample(page);
+        await page.waitForFunction((end) => performance.now() >= end, before.clockMs + sampleMs);
+        const after = await playbackSample(page);
+        const rates = playbackDelta(before, after, 'wasm', 1, false);
+        const first = before.frames.yuvUpload!;
+        const last = after.frames.yuvUpload!;
+        const planes = last.planes - first.planes;
+        const fromWorker = last.fromWorker - first.fromWorker;
+        expect(planes).toBe(3 * rates.renderCalls);
+        expect(fromWorker).toBe(copy ? 0 : planes);
+        expect(page.workers()).toContain(decoder);
+        expect(page.workers()).toContain(transport);
+        // 按同步快照中的平面计数取左右边界。不能按毫秒截断，Firefox 可能把相邻任务记在同一毫秒。
+        expect(first.planes % 3).toBe(0);
+        rows.push({
+          pair: pair + 1,
+          copy,
+          switchedMs,
+          startMs: before.clockMs,
+          endMs: after.clockMs,
+          firstIndex: first.planes / 3,
+          ...rates,
+          planes,
+          fromWorker,
+          meanRenderMs: rates.renderSyncMs / rates.renderCalls,
+        });
+      }
+    }
+    const workerTimes = await readDecoder();
+    const { frames } = await stop(page);
+    const pageTimes = await page.evaluate(() => (window as unknown as ProbeWindow).icpYuvTimes!);
+    const continuous = summarizeYuvTiming(pageTimes, workerTimes, rows);
+    expect(pageTimes.completedMs.length * 3).toBe(frames.yuvUpload!.planes);
+    expect(pageTimes.received.length).toBe(frames.yuvReceived);
+    expect(continuous.toPageMs?.count).toBeGreaterThan(0);
+    expect(continuous.idrCount).toBeGreaterThan(1);
+    // 逐段只取稳定区内的相邻提交，另报完整时间线，避免切换时跨段的卡顿被两边同时遗漏。
+    const segments = rows.map((row) => {
+      const times = pageTimes.completedMs.slice(row.firstIndex, row.firstIndex + row.renderCalls);
+      expect(times).toHaveLength(row.renderCalls);
+      expect(times.length).toBeGreaterThan(1);
+      const uploadGapMs = yuvGaps(times)!;
+      expect(uploadGapMs.negative).toBe(0);
+      return { ...row, uploadGapMs };
+    });
+    expect(frames.invalidI420).toBe(0);
+    expect(frames.yuvReceived).toBe(frames.yuvAck);
+    expect(frames.frameReceived).toBe(0);
+    expect(frames.decoderWorkers).toBe(1);
+    expect(frames.objectUrls).toBe(1);
+    expect(frames.revokedUrls).toBe(frames.objectUrls);
+    // 每个时基写独立文件，仅输出计数、耗时和长间隔所在的阶段。
+    writeFileSync(
+      'dist/reports/yuv-compare-' + browserName + '-' + bridgeLabel + '-' + clock + '.json',
+      JSON.stringify(
+        { ...environment(page), clock, alignedDigest, sampleMs, warmupMs, rows: segments, continuous, frames },
+        null,
+        2,
+      ) + '\n',
+    );
+  });
 
 /**
  * 在本机已经出图的连接上触发真实降级函数。先走浏览器内部重建，再让页面接到原 128 并换成单线程软解。

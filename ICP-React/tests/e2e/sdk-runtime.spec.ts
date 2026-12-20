@@ -238,6 +238,20 @@ if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256) {
     expect(errors).toEqual([]);
   });
 
+  /** 真实页端在一批绘制结束后报告唯一的首个异常，确认仍须在最后一个有效窗口返回之后发生。 */
+  test('@media-sdk 软件帧首窗绘制异常不阻断同批其余窗口，下一批可恢复', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const result = await page.evaluate(exercisePendingWall, 'fault' as const);
+    expect(result).toEqual({
+      draws: ['甲1', '乙1', '丙1', '甲2', '乙2', '丙2', '新2'],
+      accepted: [0, 0, 0, 1, 1, 1, 1],
+      failures: [true],
+      actions: ['130/1', '130/2', '101'],
+      retired: 2,
+    });
+    await expect.poll(() => errors).toEqual(['第一窗模拟绘制异常']);
+  });
+
   /** 两代十六路监控均停在播放器登记之前，覆盖主动挂断、迟到的异步返回与换页。 */
   test('@media-sdk 十六路监控等待时逆序撤销，原位重开再换页', async ({ page, baseURL }) => {
     const errors = await openHost(page, baseURL!);

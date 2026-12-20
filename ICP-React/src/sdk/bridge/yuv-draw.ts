@@ -12,7 +12,7 @@ interface YuvLink {
 /**
  * 112 的像素由连接保管，播放器同步借用。首位回调可能原地移除窗口或追加新一代。
  * 只给本轮开始时就存在且尚未离开的对象绘制，沿用原顺序。常见的单窗口不分配列表副本。
- * 任何异常交给 queueYuvDraw 的 finally 处理，整帧仍只归还一次。
+ * 一位读者抛错时继续处理同批仍在的窗口，最后抛回第一个原异常，整帧由 queueYuvDraw 归还一次。
  */
 export function visitYuvPlayers<T extends object>(players: T[], draw: (player: T) => void) {
   if (players.length === 1) {
@@ -20,9 +20,17 @@ export function visitYuvPlayers<T extends object>(players: T[], draw: (player: T
     return;
   }
   if (!players.length) return;
+  // 与 115 的逐窗隔离一致。单窗走上方原同步路径，多窗只在失败时分配记录，连 throw undefined 也要保留。
+  let first: { error: unknown } | undefined;
   for (const player of players.slice()) {
-    if (players.includes(player)) draw(player);
+    if (!players.includes(player)) continue;
+    try {
+      draw(player);
+    } catch (error) {
+      first ??= { error };
+    }
   }
+  if (first) throw first.error;
 }
 
 /**

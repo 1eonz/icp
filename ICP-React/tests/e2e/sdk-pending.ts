@@ -2,7 +2,7 @@
  * 独立宿主的十六路页端断链及同连接多窗口测试。真实 .090 连接处理器消费合成的 112、114 或 115。
  * 同一个任务内先让全部连接持帧，再逆序断开并同号重开。此处不做 RTP、解码、显存或吞吐评估。
  */
-export async function exercisePendingWall(mode: 'software' | 'video' | 'consumers') {
+export async function exercisePendingWall(mode: 'software' | 'video' | 'consumers' | 'fault') {
   const original = window.Worker;
   let retired = 0;
   // 浏览器内仅保留操作号和序号。用真实 MessagePort 回复停止，以便旧连接可以在确认前收到迟到像素。
@@ -213,8 +213,56 @@ export async function exercisePendingWall(mode: 'software' | 'video' | 'consumer
     }
   }
 
+  /**
+   * 用真实页端的 112 定时任务复现同连接多窗口绘制失败。保留首个原异常并让浏览器照常报告。
+   * 第二张在上一张任务收尾后送入，避免把在途丢弃误记为读者跳过。最后对照一次停止和两次序号确认。
+   */
+  async function drawWithFault() {
+    const cid = 8232;
+    const link = connect(cid);
+    const decoder = link.videoDecodeWorker;
+    const draws: string[] = [];
+    const accepted: number[] = [];
+    const failures: boolean[] = [];
+    const initial = new Error('第一窗模拟绘制异常');
+    const record = (event: ErrorEvent) => failures.push(event.error === initial);
+    window.addEventListener('error', record);
+    try {
+      const players = ['甲', '乙', '丙', '旧', '新'].map((name) => ({
+        rtpCID: cid,
+        handleYUVData(data: Uint8Array) {
+          draws.push(name + data[0]);
+          accepted.push(decoder.actions.length);
+          if (data[0] !== 1) return;
+          if (name === '甲') {
+            // 第一窗换掉第四窗后抛错。新窗口只能从下一帧开始，原第四窗也不应再拿到像素。
+            link.videoPlayers.splice(3, 1, players[4]!);
+            throw initial;
+          }
+          if (name === '乙') throw new Error('第二窗模拟绘制异常');
+        },
+      }));
+      link.videoPlayers = players.slice(0, 4);
+      for (const seq of [1, 2]) {
+        decoder.onmessage({
+          target: decoder,
+          data: { type: 112, seq, width: 2, height: 2, data: new Uint8Array(6).fill(seq), size: 6 },
+        });
+        await new Promise((done) => setTimeout(done, 0));
+        if (link.bitmap || link.renderingFlag) throw new Error('绘制异常后仍占用 112 待绘位置');
+      }
+      disconnect(link);
+      await awaitRetirement(2);
+      return { draws, accepted, failures, actions: decoder.actions, retired };
+    } finally {
+      window.removeEventListener('error', record);
+      if (!link.closedByRelease) disconnect(link);
+    }
+  }
+
   window.Worker = LocalWorker as unknown as typeof Worker;
   try {
+    if (mode === 'fault') return await drawWithFault();
     if (mode === 'consumers') return await dispatchWhileClosing();
     if (mode === 'video') {
       const previous = Array.from({ length: 16 }, (_, i) => openVideo(8000 + i, i * 2));

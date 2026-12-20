@@ -5,6 +5,7 @@
  */
 import type { PageTiming } from './delivery-timing';
 import type { ContinuityWindow } from './continuity-probe';
+import type { YuvPageTimes } from './yuv-timing';
 
 export interface FrameCounters {
   /** 按模拟器串行建链顺序保存数字，解码线程重建时另算一路，压测会标记路数异常。 */
@@ -20,6 +21,8 @@ export interface FrameCounters {
   yuvReceived: number;
   yuvAck: number;
   invalidI420: number;
+  /** 仅固定的单路 WASM 回归按颜色平面计数。其它用例不包裹上传方法，不把 0 当作未绘制。 */
+  yuvUpload?: { planes: number; fromWorker: number };
   decoderWorkers: number;
   closeAfterStop: number;
   queuedPeak: number;
@@ -39,7 +42,14 @@ export interface StreamCounters {
   width: number;
   height: number;
 }
-export type ProbeWindow = Window & { icpMediaProbe: FrameCounters; icpPageTimings?: PageTiming[][] };
+export type ProbeWindow = Window & {
+  icpMediaProbe: FrameCounters;
+  icpPageTimings?: PageTiming[][];
+  /** 只在显式选择同一连接对照时建立。两种上传入口做相同记录，地址变化触发播放器原有的保守复制。 */
+  icpCompareYuv?: (copy: boolean) => number;
+  /** 独立于高频快照。整段对照停止后读取一次，不能在切换条件时抹去跨段停顿。 */
+  icpYuvTimes?: YuvPageTimes;
+};
 
 /**
  * 在测试页加载前安装。默认只观察。实验开关仅用于每路单消费者，按原消息的 seq 向本路线程回传 131；
@@ -51,6 +61,10 @@ export function installFrameProbe(options: {
   capacity?: number;
   revokeOnStop?: boolean;
   checkI420?: boolean;
+  /** 在真实 112 交付和 WebGL 纹理提交之间核对缓冲身份，不保存任何像素。 */
+  checkYuvUpload?: boolean;
+  /** 开启同连接两种输入路径的交错采样。普通回归不允许替换已安装的观察器。 */
+  compareYuvUpload?: boolean;
   perStream?: boolean;
   /** 组合分档只在画进模拟器的最终 DOM 画布后计数，中间离屏缩放不算一次出图。 */
   wallTarget?: boolean;
@@ -83,6 +97,45 @@ export function installFrameProbe(options: {
     revokedUrls: 0,
   };
   (window as unknown as ProbeWindow).icpMediaProbe = counters;
+  // 仅试验页面在加载原 ESM 前观察 texImage2D。弱引用避免测量脚本把已确认的 1080p 字节保留至停流。
+  const yuvBuffers = options.checkYuvUpload ? new WeakSet<ArrayBuffer>() : null;
+  // 仅限带超时的单路交错试验。时间以页面单调时钟的毫秒为单位，绝不把帧或数据包放入记录。
+  const trace: YuvPageTimes | undefined = options.compareYuvUpload
+    ? { origin: performance.timeOrigin, feed: [], received: [], completedMs: [], ack: [] }
+    : undefined;
+  if (yuvBuffers) {
+    const stats = { planes: 0, fromWorker: 0 };
+    counters.yuvUpload = stats;
+    const gl = WebGLRenderingContext.prototype;
+    const original = gl.texImage2D;
+    const observer: ProxyHandler<typeof original> = {
+      apply(method, target, args) {
+        const result = Reflect.apply(method, target, args);
+        const data = args[8];
+        // 只查原渲染器用 LUMINANCE 提交的 Y、U、V 平面，其它纹理创建和空分配不算图像。
+        if (args[2] === target.LUMINANCE && data instanceof Uint8Array) {
+          stats.planes++;
+          if (data.buffer instanceof ArrayBuffer && yuvBuffers.has(data.buffer)) stats.fromWorker++;
+          // 第三个平面同步返回代表提交结束，不能当作显示器完成合成。
+          if (trace && stats.planes % 3 === 0) trace.completedMs.push(performance.now());
+        }
+        return result;
+      },
+    };
+    const initial = new Proxy(original, observer);
+    gl.texImage2D = initial;
+    if (trace) {
+      // 两个代理均直接调用同一原生方法，无额外嵌套。模块加载后切到另一实例就会走自定义上传的副本保护。
+      // 仅显式试验页安装，正常打包测试不换方法。页面关闭即销毁，SDK 不读取任何测量开关。
+      const alternate = new Proxy(original, observer);
+      const host = window as unknown as ProbeWindow;
+      host.icpYuvTimes = trace;
+      host.icpCompareYuv = (copy) => {
+        gl.texImage2D = copy ? alternate : initial;
+        return performance.now();
+      };
+    }
+  }
   // 逐帧时间不进入每秒心跳快照。按线程创建顺序存放，到本档稳定期结束才取一次。
   const timings: PageTiming[][] = [];
   if (options.timingLimit) (window as unknown as ProbeWindow).icpPageTimings = timings;
@@ -181,6 +234,32 @@ export function installFrameProbe(options: {
       super(url, init);
       // 只针对原模拟器按次创建、单个 Worker 独占的壳脚本。共享 URL 和真实播放器不适用。
       if (options.revokeOnStop && String(url).startsWith('blob:')) blobWorkers.set(this, String(url));
+      if (trace && String(url).startsWith('blob:')) {
+        // 模拟器一次发送一张压缩图的整组 RTP 包。只读固定头的 90 kHz 时间戳及 H.264 类型，保留原参数。
+        this.postMessage = new Proxy(this.postMessage, {
+          apply(original, target, args) {
+            const result = Reflect.apply(original, target, args);
+            if (args[0]?.__mockFeed) {
+              const at = performance.now();
+              const packets: ArrayBuffer[] = args[0].packets;
+              const first = packets[0];
+              const ticks =
+                first instanceof ArrayBuffer && first.byteLength >= 12 ? new DataView(first).getUint32(4) : -1;
+              // 单路离线源固定为 12 字节 RTP 头。仅识别完整 IDR 或 IDR 的 FU-A 首片，不将 SPS/PPS 误当图像。
+              const idr = packets.some((packet) => {
+                if (packet.byteLength < 14) return false;
+                const header = new DataView(packet, 12, 2);
+                const type = header.getUint8(0) & 0x1f;
+                const fragment = header.getUint8(1);
+                // 低五位为 NAL 类型，28 表示分片，分片头的最高位表示起始，5 对应 IDR。
+                return type === 5 || (type === 28 && !!(fragment & 0x80) && (fragment & 0x1f) === 5);
+              });
+              trace.feed.push({ at, ticks, idr });
+            }
+            return result;
+          },
+        });
+      }
       if (!String(url).includes('video.play.worker.js')) return;
       counters.decoderWorkers++;
       const stream: StreamCounters = {
@@ -203,7 +282,10 @@ export function installFrameProbe(options: {
       this.postMessage = new Proxy(this.postMessage, {
         apply(original, target, args) {
           const result = Reflect.apply(original, target, args);
-          if (args[0]?.type === 130) counters.yuvAck++;
+          if (args[0]?.type === 130) {
+            counters.yuvAck++;
+            trace?.ack.push({ at: performance.now(), seq: args[0].seq });
+          }
           if (args[0]?.type === 131) counters.frameAck++;
           return result;
         },
@@ -216,6 +298,8 @@ export function installFrameProbe(options: {
         if (packet?.icpLadder === 'firstNal') counters.firstNal.push(packet.nalType);
         if (packet?.type === 112) {
           counters.yuvReceived++;
+          trace?.received.push({ at: performance.now(), seq: packet.seq });
+          if (yuvBuffers && packet.data?.buffer instanceof ArrayBuffer) yuvBuffers.add(packet.data.buffer);
           if (options.stopAtYuv && counters.yuvReceived === 1 && this.onmessage) {
             event.stopImmediatePropagation();
             this.onmessage.call(this, event);
