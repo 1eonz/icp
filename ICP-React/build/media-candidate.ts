@@ -23,6 +23,7 @@ import {
   withYuvDraw,
 } from './frame-flow.ts';
 import { withDecoderCallbacks } from './decoder-callbacks.ts';
+import { withCameraStreams } from './camera-stream.ts';
 import { withPageDecoder } from './page-decoder.ts';
 
 /** 只认可已读过的 .090 多窗口输入。即使运行锁后续升级，也需人工核对装配位置后再调整本清单。 */
@@ -130,7 +131,8 @@ export async function compileMedia({
   const files = [
     assemble(playerPath, playerBaseline, (source) => {
       const base = transform(source);
-      const player = flow ? withPlayerStop(withPageDecoder(withDecoderCallbacks(base))) : base;
+      // 仅完整候选管理真实相机的转换流，保留普通采集对照的输入和内容摘要。
+      const player = flow ? withCameraStreams(withPlayerStop(withPageDecoder(withDecoderCallbacks(base)))) : base;
       return surface ? withVideoSurfaces(player) : player;
     }),
   ];
@@ -155,6 +157,7 @@ export async function compileMedia({
         'page-decoder-stop',
         'worker-only-decode',
         'player-view-release',
+        'camera-stream-release',
       );
     changes.push('opening-release', 'frame-owner', 'worker-stop', 'software-frame');
     // 单独内容地址。启用转移后仍只改变原四个候选文件，随时可回退到不带转移的同一组合。
