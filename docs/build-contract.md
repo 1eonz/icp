@@ -1,8 +1,94 @@
 # ICP 构建与交付规范
 
-2026-12-20 · 配套[工程架构决策](architecture.md)和[验证记录](validation.md)
+2026-12-21 · 配套[工程架构决策](architecture.md)和[验证记录](validation.md)
 
 **默认构建只生成独立 React Demo。** 下文 npm 命令、资源输入和输出路径均以 [ICP-React/](../ICP-React/) 为根。旧源码路径相对同级的只读目录 [eSDK_JS/](../eSDK_JS/)。原 SDK、原 Demo 和业务接入文件按入口整套保留。源码恢复、样本复用、重新编译与正式交付分别记录结果。
+
+## 摄像头上行与同一采集器重开
+
+常速候选的 `--flow` 包含 `camera-stream-release`，独立 SDK 与逐路版均开启。原件、只加 `--capture` 和没有 `--flow` 的组合仍可单独对照。以下命令读取真实播放器，拦截设备申请并提供页面合成轨道。没有摄像头权限提示、登录、真实网络或对外发包。先按[独立构建](#独立-sdk-与工作台组合)准备各版。项目默认两轮，每次只运行一个浏览器。
+
+```powershell
+npm run test:sdk -- --original camera-input.spec.ts
+npm run test:sdk -- camera-input.spec.ts
+npm run test:sdk -- --no-surface camera-input.spec.ts
+$env:ICP_BROWSER = 'firefox'
+npm run test:sdk -- --original camera-input.spec.ts
+npm run test:sdk -- camera-input.spec.ts
+Remove-Item Env:ICP_BROWSER
+```
+
+`ICP_CAMERA_ROUNDS` 可选 1 到 8，轮次越多，原内联模块初始化的次数越多。独立和组合使用相同播放器时共用一份 `dist/reports/camera-浏览器-播放器摘要前12位-r轮次.json`。要保留历史批次应在复跑前复制。查看 `rows[].atStop` 的即时关闭数、`slots` 剩余编号、`late` 迟到包和 `reopened` 的同实例重开。用例结束后的兜底清理不进入计数。浏览器没有页面级轨道处理器时只实测画布降级，`reachable: null` 表示未强制回收计数。原件按[旧反例](validation.md#摄像头上行与同一采集器重开)验收，原件测试通过不表示已修复。
+
+## 页端原生编解码实验
+
+只有显式选择下表选项才更换播放器内联模块。不进入工作台、默认 SDK、逐路回退、原件、插件、UMP 或正式接入。先按[离线编译条件](#单线程解码-worker-离线复编)准备同一工具链和只读输入，按[RTP 组帧候选](#rtp-组帧候选)准备独立 SDK 的 Worker。一次只选一个实验。以下浏览器用例使用空白页面和合成输入，禁止联网，读数含义见[验证记录](validation.md#页端原生编解码实验)。
+
+| 选项 | 本地缓存和分组 | 进入播放器 |
+| --- | --- | --- |
+| `--camera` | `.cache/camera-encoder-v1/`，`before` 旧逻辑计量、`after` 新上行计量、`camera` 新上行无计量 | 仅 `camera`，保留原解码资源行为 |
+| `--page-codec` | `.cache/page-codec-v1/`，`measured` 编解码计量、`page` 编解码无计量 | 仅 `page`，浏览器对照另需上一行的 `before` |
+| `--page-codec-64` | `.cache/page-codec-64-v1/`，`measured64`、`page64` 均从 64 MiB 开始 | 仅 `page64`。先准备上两行缓存，完整校验需要与 512 MiB 的对应组逐字节比较 |
+
+```powershell
+npm run build:wasm -- --camera
+npm run verify:camera
+npm run build:wasm -- --page-codec
+npm run verify:page-codec
+npm run build:wasm -- --page-codec-64
+npm run verify:page-codec-64
+
+foreach ($variant in @('--camera', '--page-codec', '--page-codec-64')) {
+  npm run build:sdk -- $variant
+  npm run verify:sdk -- $variant
+  foreach ($browser in @('chrome', 'firefox')) {
+    $env:ICP_BROWSER = $browser
+    npm run test:sdk -- $variant camera-encoder.spec.ts camera-input.spec.ts sdk-decoder.spec.ts
+  }
+}
+Remove-Item Env:ICP_BROWSER
+```
+
+已按[配对表](../ICP-React/build/camera-pair.ts)验证的缓存可直接核对复用。离线脚本只改临时副本，重新编译会同时检查新旧目录，摘要不符直接退出，不自动覆盖。播放器使用配套的 JS 和内联二进制，仍在原 `loadWasm` 工厂启动时加载。实验播放器的取样通过页面中实际实例的导出进行，计量对照另外在专用短命 Worker 中逐组加载，不会把计量接口写进播放器或站点。对照报告 `dist/reports/camera-encoder-浏览器-摘要前12位.json` 中 `results` 记录上行，`loop` 记录编解码回环，`decoder` 记录下行计量。实际播放器对应同一摘要的 `camera-*-r2.json` 与 `decoder-*.json`。退回时直接使用无上述参数的独立 SDK 整套目录，不混换胶水和二进制。
+
+### 页端预热、增长与真实打包链的本地回放
+
+预热只在 Windows Chrome 记录进程组。将同一组命令交错执行三次，每次先另存同名报告。用实际播放器摘要和 `instanceBytes` 确认加载版本。异常退出或进程样本不齐的读数不参与统计。核对[分段与回调数据](validation.md#页端预热与内存增长)。
+
+```powershell
+# auto 使用模块原来的空闲预热。hold 只暂扣预热回调，显式加载后再交还浏览器。
+$env:ICP_MEMORY_IDLE_SECONDS = '5'
+foreach ($preload in @('auto', 'hold')) {
+  $env:ICP_MEMORY_PRELOAD = $preload
+  npm run test:memory -- --page-codec
+  npm run test:memory -- --page-codec-64
+}
+Remove-Item Env:ICP_MEMORY_PRELOAD, Env:ICP_MEMORY_IDLE_SECONDS
+
+# 打包媒体模拟器需要通过原站点回执校验。以下命令均不请求真实设备或远端服务。
+npm run build
+npm run verify:demo
+$env:ICP_CALL_ROUNDS = '8'
+$env:ICP_CALL_COOL_SECONDS = '30'
+foreach ($browser in @('chrome', 'firefox')) {
+  $env:ICP_BROWSER = $browser
+  npm run test:sdk -- --page-codec-64 --grep-invert '16 个播放器'
+  npm run test:sdk-bridge -- --page-codec-64
+}
+Remove-Item Env:ICP_BROWSER, Env:ICP_CALL_ROUNDS, Env:ICP_CALL_COOL_SECONDS
+```
+
+`test:sdk` 的独立宿主只允许读取 37 项 SDK 清单。`test:sdk-bridge` 先核验站点，再按独立 SDK 清单优先提供这 37 项，其余本机模拟器、页面和独立 UMP 仍来自原站点。无需常驻新端口，不能与 `--original`、`--no-surface`、`--wasm` 或弱音变速混用。用 `--page-codec` 复测 512 MiB 对照，省略复编参数回到默认独立候选。交替开停报告使用 `calls-*-sdk-page64-*-rounds8-cool30.json`。分档压力测试仍限定工作台组合的四或六个改件，开始前独立检查。
+
+## 十六路独立显示的资源保护
+
+`npm run test:sdk -- sdk-wall.spec.ts` 缺省仍为 16 个 1080p 已解码画面的 10 秒试验，不连接 RTP。可在命令前设置 `$env:ICP_SDK_WALL_HEIGHT = '540'` 选用 960 × 540。另可选 `360`、`720`、`1080`。执行后用 `Remove-Item Env:ICP_SDK_WALL_HEIGHT` 恢复缺省。同样适用于 `--original`、`--no-surface` 和显式页端复编实验。360p 缩至 320 × 180 正好两倍，走直接绘制，不测试中间画布。需要把其它 SDK 项目与高压组分开时用 `npm run test:sdk -- --grep-invert "16 个播放器"`。
+
+如需减少校验与浏览器同时运行时的测试开销，执行 `npm run test:display`。显式对照可用 `-- --original` 或 `-- --no-surface`。同样通过 `ICP_BROWSER` 和 `ICP_SDK_WALL_HEIGHT` 指定浏览器与高度。独立线程先核对 37 项文件和上级签名，退出后仅将已核验的播放器交给隔离页面。该页只拦截本机虚拟路径，不借用运行中的站点，报告另存 `dist/reports/display-*/`，保护未完成的退出码为 2。两种入口的绘制负载、断言、时长和余量门槛相同，单项入口不检验完整站点路径。
+
+- Windows 持续读取系统计数器。可用物理内存须保持至少 1792 MiB、可提交余量至少 3072 MiB。启动 1080p 时另按本机高压观察预留 3584 MiB，其余档按输入面积折算。计数器丢失或低于底线会停止本次用例，Playwright 记为跳过，不是通过。其它系统只能检查可用物理内存。
+- 在 `dist/reports/` 查找 `sdk-wall-浏览器-分组[-高度].json`，1080p 保留旧名。检查 `at`、`hash`、`resolution`，以及 `memory.samples`、`tail`、`tick` 和 `sample`。启动受阻或中途终止另存 `-incomplete.json`。旧同名完整报告可能早于当前批次，需按时间戳核对。像素断言失败仍保留本轮完整取样数据。
+- 页面渲染机会由 `requestAnimationFrame` 记录，末批读回另以 `performance.now()` 计时。两者均不能代替屏幕实拍。含 16 路真实 RTP 解析和解码的本机合成测试仍按原 `test:wall16` 入口和单独的完整内存保护执行。
 
 ## 独立 SDK 与工作台组合
 

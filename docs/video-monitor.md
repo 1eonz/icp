@@ -439,6 +439,34 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 按[复测说明](build-contract.md#等待中挂断与同号重开)查看 `video-cancel-*.json`。在 `permission` 行，`blocked` 时旧任务还没返回，`live` 应为 0，尚未交给 SDK 的两条合成轨道仍为 `live`。新路挂载后再放回旧结果，`reopened.tracks` 应都为 `ended`，`reopened.mounted` 为 1。另查 `video-failure-*.json` 的 `missing` 和 `closed` 两行，比较通知的字段和等待毫秒数。见[本机验证](validation.md#等待中挂断与同号重开)。
 
+## 48. 为什么摄像头灯灭了还可能收到视频包
+
+**输入和输出。** 监控下行接收远端画面，点呼和会议上行还要把本机视频交给对端。这里看多窗口 .090 的页端 `VideoCapture`。设备提供 `MediaStreamTrack`，支持轨道处理器时，每个 `VideoFrame` 交给转换器。原生编码使用 WebCodecs 的 H.264，仍按原序号和时间戳分片，不能从 API 名认定实际使用硬件。不支持时，软件分支将画布 RGBA 转成 I420（亮度每像素一份，色度各按宽高减半采样），复制到页面内联 WASM。旧实现将它编码为 H.264，用 RTP 包交给 `onData`。这里没有接入远端服务器。
+
+**为什么停止轨道还不够。** 画布回退先把相机轨道接到隐藏视频，等待 `play()`，再按帧率创建循环。设备在等待期间已经停止，旧 Promise 仍能恢复执行，重新定时绘制最后一帧。旧版还可能把 `VideoEncoder` 留在转换器对象里，或者只归还采集器登记的第一个回调编号。只看页面节点、摄像头灯或计时器的瞬时数量都可能漏掉它。
+
+**怎样释放。** [begin、finish 和 release](../ICP-React/src/sdk/bridge/camera-stream.ts) 按每次输入的对象识别代次。挂断先禁止旧写入，再关闭本轮编码器，撤销回调转发，解除隐藏视频与预览的 `srcObject`，收回画布。原入口继续停止设备。登记编号和堆地址的模块不能在异步恢复时换成另一个。每帧 `encode` 先申请再取当前堆视图，复制数据、同步编码并在 `finally` 里归还。C++ 自己的编码上下文另算。掉线后需要静默保活时仍沿用基础回调，不能把掉线等同主动挂断。
+
+**怎样观察。** 按[命令](build-contract.md#摄像头上行与同一采集器重开)运行，查看 `canvas / play` 行。先看挂断瞬间 `atStop.ended` 和 `atStop.timer`，再看放回 `play()` 结果后 280 ms 的 `timer`、`late` 和 `attached`。旧版停止瞬间也可以全部正常。再对照 `soft / normal` 的 `added`、`removed` 与 `slots`，以及 `hard / configure` 的 `created`、`configured`、`closed`。最后看 `reopened.silent` 是否在模拟移除轨道后仍有静默输出。观察值见[本机记录](validation.md#摄像头上行与同一采集器重开)。
+
+## 49. 函数表清空了，为什么反复开会还会占用内存
+
+**输入与去向。** 页端上行将 I420 原始像素、16 位单声道 PCM 样本复制到 WebAssembly（WASM）线性内存。同步调用返回前，RTP 回调必须完成需要的复制。页端纯语音下行反向将 RTP 交给原生解码器，回传的 PCM 地址只在回调期间有效。下载的解码 Worker 和页端各有实例，字节相同也不能共享编号或指针。
+
+**为什么两次停止要分开看。** JS 的 `removeFunction` 归还函数表编号，`_free` 归还调用者的输入地址。FFmpeg 在 `InitEncoder`、`InitDecoder` 内还会为编码器、解析器、帧与包分配自己的空间。旧全局结构被下一次初始化覆盖时，原分配可以一直留在堆内。线性内存 `HEAP8.byteLength` 只报告当前容量。即便它一直为 512 MiB，也不能说明堆内在用空间稳定，亦不能折算成每路的物理内存。
+
+**回调里立即挂断。** [CameraEncoder](../ICP-React/src/sdk/wasm/camera-encoder.h) 先让回调失效。解码时的 [PageDecodeCall](../ICP-React/src/sdk/wasm/page-decoder.h) 保留这次输入的所有者。下一窗口可立即初始化并接收自己的声音，旧栈在回调返回后仍要用原帧指针做收尾，最后一份引用离开才析构。若上级抛错，JS 转发器等同步调用结束再抛回同一对象。此逻辑只在显式复编组生效。
+
+**怎样观察。** 运行[页端实验](build-contract.md#页端原生编解码实验)，分别看 `rows[].ready`、`switched`、`stopped` 和下行 `idle`。单位为字节，来自测试专用 `mallinfo().uordblks`，表示整个实例分配器当前在用总量。再核对包长、摘要、PCM 与视频时间戳。只要吞掉一段语音或跳过初始化便可能降低占用，所以内容对照和资源统计必须同时成立。结果见[页端复编记录](validation.md#页端原生编解码实验)。
+
+## 50. 将页端初值改为 64 MiB，16 个窗口能节省多少
+
+**先数实例。** 多窗口页在主线程预热一次播放器内联的 WebAssembly 模块，后续通过 `loadWasm()` 复用。页端线性内存由独立的 8192 页缩至 1024 页，差 448 MiB。各路解码线程仍有自己的模块和回退策略。窗口、线程和实例是三个不同的计数。页端这一处改动在同一文档只算一次。
+
+**增长时要重新取视图。** WebAssembly 可以在原地址空间继续增长，但 JS 持有的旧 `HEAP8` 视图可能脱离。跨过分配、编码或上级同步回调后应从当前实例重新取视图。已经透传给上级的 PCM 则须有独立副本。否则在上一通同步挂断、另一通立即接管时，可能从旧视图读到空内容。增长后归还分配不等于立刻缩短线性内存。
+
+**观察方法。** [nestedDecoder](../ICP-React/tests/e2e/sdk-decoder.spec.ts) 在第二路回调中申请 64 MiB，再检查实际交付的每个字节、嵌套回调顺序和旧视图长度。在报告内看 `nested.growth.detached`，再与[同页复用后的进程读数](validation.md#页端预热与内存增长)对照。物理工作集和私有提交要分开看。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。
