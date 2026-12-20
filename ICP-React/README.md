@@ -27,6 +27,8 @@ Firefox 在部分 16 路显示短测里使用逐路画布更快。需要单独�
 
 测试摄像头挂断、异步迟到和静默保活可运行 `npm run test:sdk -- camera-input.spec.ts`，无需真实摄像头。只有显式的[页端复编实验](../docs/build-contract.md#页端原生编解码实验)才替换内联 WASM。默认独立候选保留原件内联模块。`--camera`、`--page-codec` 和 `--page-codec-64` 互斥。用 `npm run test:sdk-bridge -- --page-codec-64` 在本机模拟器验证独立 SDK 的实际通话链路，另用 `npm run test:memory -- --page-codec-64` 看 Chrome 页端预热，详见[准备与复测](../docs/build-contract.md#页端预热增长与真实打包链的本地回放)。解码后 16 路显示的分辨率与内存要求见[单独显示保护](../docs/build-contract.md#十六路独立显示的资源保护)，触发保护的组属于未完成。
 
+在 Demo 与独立候选都构建完成后，运行 `npm run test:sdk-bridge -- --grep '上行首包内挂断'`。对照原件用 `npm run test:audio -- --grep '上行首包内挂断'`。看[首包内停止和保活重开](../docs/build-contract.md#上行首包内停止和保活重开)，可核对同一采集器重开后的旧采样、定时器、保活缓存和真实内联编码器输出。
+
 复现挂断和同号重开可运行 `npm run test:sdk -- --grep '纯语音重开|同屏重开|原生页端解码器'`。对照加 `--original`，原件不做递归停止。纯语音通过本地 G.711 A 律小包实测解码，报告在 `dist/reports/decoder-*.json`。排程诊断另用 `npm run test:audio -- --grep '排程分项'`。指标说明与本轮内存边界见[页端回收验证](../docs/validation.md#页端解码器释放与长周期语音)。
 
 要复现上级在透传通知里同步挂断，以及一个窗口退出后下一窗口仍需播放的情况，运行 `npm run test:sdk -- --grep '透传中挂断'`。再按[完整组合](../docs/build-contract.md#独立-sdk-与工作台组合)运行 `npm run test:bridge -- @options --grep '点呼第一包'`。后者以合成 G.711 A 律包经过 RTP 和解码线程，核对点呼与同号会议的[交付顺序](../docs/video-monitor.md#44-上级在音频通知里挂断下一行还能继续播放吗)。

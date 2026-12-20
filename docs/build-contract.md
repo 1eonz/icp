@@ -4,6 +4,27 @@
 
 **默认构建只生成独立 React Demo。** 下文 npm 命令、资源输入和输出路径均以 [ICP-React/](../ICP-React/) 为根。旧源码路径相对同级的只读目录 [eSDK_JS/](../eSDK_JS/)。原 SDK、原 Demo 和业务接入文件按入口整套保留。源码恢复、样本复用、重新编译与正式交付分别记录结果。
 
+## 上行首包内停止和保活重开
+
+独立 SDK 候选和显式 `--capture` 组合的清单包含 `capture-reentry`。它只改变多窗口 .090 播放器的采集与保活。按[独立构建](#独立-sdk-与工作台组合)准备 RTP 组后执行以下命令。一次只运行一个浏览器。原件按[旧反例](validation.md#上行首包内停止和保活重开)验收。
+
+```powershell
+npm run build
+npm run verify:demo
+npm run build:sdk
+npm run verify:sdk
+foreach ($browser in @('chrome', 'firefox')) {
+  $env:ICP_BROWSER = $browser
+  npm run test:audio -- --grep '上行首包内挂断'
+  npm run test:sdk-bridge -- --grep '上行首包内挂断|停麦后再次开启|合成麦克风完整录音|采集挂断后轨道'
+}
+Remove-Item Env:ICP_BROWSER
+```
+
+在 `dist/reports/capture-reentry-浏览器-分组.json` 里看 `mic`、`silent`、`video` 与 `encoded`。前三项使用真实采集器配合合成输入和编码替身，最后一项将 320 × 180 黑帧交给所选播放器的内联 WASM。报告不存声音正文或帧内容。原件组名为 `original`，完整候选以 `sdk-default-` 开头。相同分组会覆盖，历史版本先另存。复编组需在 `build:sdk`、`verify:sdk` 和 `test:sdk-bridge` 分别指定同一[页端选项](#页端原生编解码实验)。
+
+回退可整组换回前一批清单，或切至锁定原件。工作台去掉 `--capture` 时也要去掉依赖它的绘制和语音选项，不能把多项变化归为一次单变量对照。常规开发站点、插件和正式交付不需要调整。
+
 ## 摄像头上行与同一采集器重开
 
 常速候选的 `--flow` 包含 `camera-stream-release`，独立 SDK 与逐路版均开启。原件、只加 `--capture` 和没有 `--flow` 的组合仍可单独对照。以下命令读取真实播放器，拦截设备申请并提供页面合成轨道。没有摄像头权限提示、登录、真实网络或对外发包。先按[独立构建](#独立-sdk-与工作台组合)准备各版。项目默认两轮，每次只运行一个浏览器。

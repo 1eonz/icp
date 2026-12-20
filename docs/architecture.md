@@ -16,6 +16,16 @@
 
 在播放端，[软件帧 112](../ICP-React/src/sdk/bridge/yuv-draw.ts)和 [VideoFrame 115](../ICP-React/src/sdk/bridge/video-draw.ts)共用连接的待绘位置，取消和归还按类型分开。前者按原序号回复 130，后者关闭当前句柄，不增加 131。定时任务开始后由同步绘制代码接管资源，清理不再按可复用的 `cid` 查找。音频短尾与断档补包由[每路播放队列](../ICP-React/src/sdk/audio/adaptive-output.ts)按设备时钟处理，未改变媒体通知字节或服务器时钟。见[实测与边界](validation.md#待绘撤销与断档恢复)。
 
+### 上行首包内停止和保活重开
+
+页面内的 `VideoCapture` 可以被重复使用。录音器的启动、音频保活和视频保活各自有单独的有效期。只按对象、计时器、活动标志或 WASM 地址判断，会把同一个对象的下一轮误认为上一轮还在运行。这里沿用原回调时机，在[采集器生命周期](../ICP-React/src/sdk/bridge/capture-lifecycle.ts)与[保活装配](../ICP-React/build/silent-capture.ts)内处理。
+
+- 录音器交付时先核对本次开麦。每个完整包都由[上行 PCM 分包器](../ICP-React/src/sdk/audio/capture-pcm.ts)在原模块内申请、复制、编码和归还，随后才决定能否发送下一包或保留余量。
+- 文件和零音保活共享一份按启动更新的判定。定时器登记、发送许可、文件降级和一次编码返回均可能跨过停止动作。正常首包仍立即发出，零音仍每 20 ms 触发，文件录音器沿用原解码和回退。
+- 视频保活复用原 `_silentVideoSession`。模块内临时记录同步编码中的帧归属，嵌套编码在 `finally` 恢复上层记录。旧会话的分片不写序号、不发给上级、不写进新缓存。缓存回放每个分片返回后再检查。单独停视频保留基础回调给语音使用，整通挂断仍走原释放逻辑。
+
+原始运行锁、插件、服务器、MSP、共享线程、上级签名和预览路径均不变。见[复测边界](validation.md#上行首包内停止和保活重开)。
+
 ### 摄像头上行的三种持有者
 
 从 [VideoCapture 装配](../ICP-React/build/camera-stream.ts)看，旧采集器管设备、预览与第一组回调。原生轨道转换器另管实际的 `VideoEncoder` 或软件编码回调。无轨道处理器的浏览器改用第二个视频标签、画布和定时器。仅靠采集器表面的 `videoEncoder` 字段无法找到转换器创建的原生对象。完整候选在同一播放器模块内创建 [createCameraStreams](../ICP-React/src/sdk/bridge/camera-stream.ts)，每次输入各持有一个对象。只在同一对象仍有效时配置设备、开始画布循环或交付数据。按原 `onData` 同步交付，回调中主动挂断也会让本帧的剩余分片停止交付。

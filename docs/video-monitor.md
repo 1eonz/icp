@@ -467,6 +467,16 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 **观察方法。** [nestedDecoder](../ICP-React/tests/e2e/sdk-decoder.spec.ts) 在第二路回调中申请 64 MiB，再检查实际交付的每个字节、嵌套回调顺序和旧视图长度。在报告内看 `nested.growth.detached`，再与[同页复用后的进程读数](validation.md#页端预热与内存增长)对照。物理工作集和私有提交要分开看。
 
+## 51. 第一包里已经停止，为什么还会收到下一包
+
+**一批声音会分成几个包。** 多窗口 .090 的录音器把单声道样本送到主线程。PCM 是还没压缩的采样值，这里每个值占 2 字节。8 kHz 下每 20 ms 有 160 个采样，一次交来 479 个就够两包，剩 159 个留到下次。正常录音必须保留这段尾音。若上级在第一包的同步 `onData` 里挂断，旧的分包函数还在调用栈上。它返回后若继续分包、写回尾音，再次开麦就可能听到上一通的内容。
+
+**停止要同时管住队列和正在执行的代码。** [sendCapturePcm](../ICP-React/src/sdk/audio/capture-pcm.ts) 将 320 字节复制到申请它的 WASM 模块，编码返回或抛错都由同一模块归还地址。每包返回后再看启动录音时取得的判定函数。旧调用只做清理，不发送第二包，不覆盖新一轮余量。保活有自己的判定函数。零音先发首包，再登记 20 ms 间隔，停止时可能还没有可清除的定时器。必须在登记之前再确认一次。
+
+**一帧图像也会有多个包。** 黑帧采用 I420，主线程用内联 WASM 编码成 H.264。编码器传给 JS 的临时地址只在同步回调内可读，原播放器先复制，再改写保活序号与 90 kHz 时间戳。只停保活视频时语音仍要使用同一个回调。[encodeSilentVideo 和 acceptSilentVideo](../ICP-React/src/sdk/bridge/capture-lifecycle.ts) 给正在编码的帧记住采集器和保活会话号。回调里如果重开，新一帧单独登记，返回时恢复外层记录。旧帧之后的分片在改序号和交付之前退出。缓存回放不经过编码器，须在每个分片发送后另查一次会话。新会话按原逻辑从自己的关键帧重新建缓存。
+
+**自己验证。** 按[复测命令](build-contract.md#上行首包内停止和保活重开)对照 `capture-reentry-*.json`。查看 `mic.oldSamples`、`silent.restart.remaining` 和 `encoded.firstUnits`。用 320 × 180 合成黑帧时，正常重开的 `nextUnits` 依次为 7、8、5，对应序列参数集、图像参数集和可独立解码的 IDR 图像。首包后停止则只应看见 7，中间的语音仍为载荷类型 8。此处是[本机上行重入实验](validation.md#上行首包内停止和保活重开)，不测量下行延迟。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。
