@@ -1,4 +1,4 @@
-"""在本机从已核验的源文件、库和工具包复编免插件单线程 Worker 的 JS 与 WASM。
+"""在本机从已核验的源文件、库和工具包复编免插件单线程 Worker 或页端实验的 JS 与 WASM。
 
 仅供离线验证。依赖 Python 3.12、Windows x64 及已放入项目缓存的工具压缩包。
 入口不调旧脚本、不联网、不更新 vendor、运行锁或正式产物。编译输出须再经 TS 侧核验才能加入测试响应。
@@ -132,7 +132,129 @@ def adapt_rtp(source: Path) -> None:
     shutil.copyfile(PROJECT / 'src/sdk/wasm/rtp-frame.h', source / 'rtp-frame.h')
 
 
-def build(root: Path, node: str, rtp: bool) -> None:
+def adapt_camera(source: Path) -> None:
+    """仅改临时 C++ 副本。原音视频参数、分包、序号、时标和回调形参都由 .090 本体提供。"""
+    target = source / 'WasmEncoder.cpp'
+    data = target.read_bytes().replace(b'\r\n', b'\n')
+
+    def replace(before: bytes, after: bytes, count: int = 1) -> None:
+        """只认可核验过的定义和调用数。新的函数必须逐个核对其返回值和引用存活范围。"""
+        nonlocal data
+        if data.count(before) != count:
+            raise ValueError(f'上行编码装配位置不唯一 {before!r}')
+        data = data.replace(before, after)
+
+    replace(b'WasmEncoder ENCODER;', b'#include "camera-encoder.h"')
+    replace(b'int InitEncoder(EncoderCallback callback,', b'int prepareEncoder(WasmEncoder &ENCODER, EncoderCallback callback,')
+    # 原申请失败分支已返回 -1，视频帧结构体和音频编解码器缺失时也应在解引用前按相同方式退出。
+    frame = b'ENCODER.VideoFrame = av_frame_alloc();'
+    replace(frame, frame + b'\n\t\tif (!ENCODER.VideoFrame) return -1;')
+    amr = b'ENCODER.AudioCtx = avcodec_alloc_context3(ENCODER.AudioCodec);'
+    replace(amr, b'if (!ENCODER.AudioCodec) return -1;\n\t\t' + amr)
+
+    # 局部引用让 stop 在 JS 首包回调中重入时仍可安全返回旧栈，剩余的分片由 send 识别失效状态。
+    # 不使用跨模块句柄。没有当前编码器时三条 void 路径直接返回，其余按原失败值 -1 返回。
+    methods = [
+        b'void YUVToRTP(uint8_t *arr, int length, int ssrc)',
+        b'void input_yuv_buffer(uint8_t *arr, int width, int height)',
+        b'int H264ToRTP(AVPacket *packet, int32_t ssrc)',
+        b'int encode_pcm(const uint8_t* input_pcm, int pcm_size, int32_t ssrc, int dsttype)',
+        b'void EncodePcmToAmr(unsigned char *input_pcm, int size, int ssrc)',
+        b'int WebH264ToRTP(AVPacket *packet, int32_t ssrc, bool is_last_nal)',
+    ]
+    for method in methods:
+        index = data.index(method)
+        opening = data[index:data.index(b'{', index) + 1]
+        result = b'' if method.startswith(b'void ') else b' -1'
+        replace(opening, opening + b'\n  auto camera = currentCamera;\n  if (!camera) return' +
+                result + b';\n  auto &ENCODER = camera->state;')
+    replace(b'ENCODER.Callback(', b'camera->send(', 19)
+    target.write_bytes(data)
+    shutil.copyfile(PROJECT / 'src/sdk/wasm/camera-encoder.h', source / 'camera-encoder.h')
+
+
+def adapt_page_decoder(source: Path) -> None:
+    """仅为独立页端复编实验管理解码器寿命。保留原音频、分片、时钟和解码函数，不引入 Worker 的队列版本。"""
+    target = source / 'web_player_wasm.cpp'
+    data = target.read_bytes().replace(b'\r\n', b'\n')
+
+    def replace(before: bytes, after: bytes, count: int = 1) -> None:
+        """逐处核对原片段出现次数，避免未来备份新增入口后只接管一部分资源。"""
+        nonlocal data
+        if data.count(before) != count:
+            raise ValueError(f'页端解码装配位置不符 {before!r}')
+        data = data.replace(before, after)
+
+    # 原函数为 void。保留成功调用顺序，未完整分配时退出本次初始化，局部引用析构收回部分资源。
+    replace(b'WasmDecoder DECODER;', b'#include "page-decoder.h"')
+    start = b'DECODER.DecodingMode = mode;'
+    replace(start, b'auto next = std::make_shared<PageDecoder>();\n\t\tauto &DECODER = next->state;\n\t\t' + start)
+    for field in [b'VideoCodec', b'HevcCodec', b'AudioCodec', b'AudioCodecPCMU', b'AudioCodecPCMA',
+                  b'VideoCtx', b'HevcCtx', b'AudioCtx', b'AudioCtxPCMU', b'AudioCtxPCMA',
+                  b'VideoFrame', b'AudioFrame', b'AVPkt']:
+        key = b'DECODER.' + field
+        offset = data.index(key + b' = av')
+        allocation = data[offset:data.index(b';', offset) + 1]
+        replace(allocation, allocation + b'\n\t\tif (!' + key + b') return;')
+    end = b'DECODER.IsFirstIFrame = false;'
+    replace(end, end + b'\n\t\tRetirePageDecoder();\n\t\tcurrentPageDecoder = std::move(next);')
+
+    # 回调中可以立即关闭、重开、再次送包。每层 Push 使用自己的同步借用，不能在回调返回后改写新帧。
+    left, rest = data.split(b'void decoder_audio_to_pcma(')
+    if rest.count(b'DECODER.') != 32:
+        raise ValueError('页端解码读取位置已变化')
+    data = left + b'void decoder_audio_to_pcma(' + rest.replace(b'DECODER.', b'readingPageDecoder->state.')
+    entry = b'void PushVideoRTPPacket(int cid, char *data, int length)\n\t{'
+    replace(entry, entry + b'\n\t\tPageDecodeCall call;\n\t\tif (!call.owner) return;')
+    for method, count in [(b'AudioCallback', 1), (b'VideoCallback', 1), (b'RtpDemuxCallback', 4)]:
+        call = b'readingPageDecoder->state.' + method + b'('
+        replace(call, b'if (readingPageDecoder->active) ' + call, count)
+
+    # 按原 cid 删除和恢复，不把停止其中一条路等同整份模块退出。队列保留到当次 push 返回。
+    replace(b'map<int, deque<buffer_data *> *> rtpmap;', b'map<int, std::shared_ptr<PageRtpQueue>> rtpmap;')
+    replace(b'delete rtpitem->second;', b'rtpitem->second->active = false;')
+    replace(b'deque<buffer_data *> *rtp_packetlist = new deque<buffer_data *>();',
+            b'auto queue = std::make_shared<PageRtpQueue>();\n\t\t\tauto rtp_packetlist = &queue->packets;')
+    replace(b'rtpmap.insert(make_pair(cid, rtp_packetlist));', b'rtpmap.insert(make_pair(cid, queue));')
+    replace(b'auto rtp_packetlist = item->second;', b'auto queue = item->second;\n\t\t\tauto rtp_packetlist = &queue->packets;', 2)
+    replace(b'delete[] out;', b'delete[] out;\n\t\t\t\tif (!queue->active) { delete p_buf; return; }')
+    # 原组帧函数正常会删掉已消耗的包。边消费边出队，提前返回也不会留下已被释放的旧指针。
+    replace(b'for (buffer_data *buff : packlist)\n\t{', b'while (!packlist.empty())\n\t{')
+    origin = b'auto origin = buff->buf + sizeof(RTP_FIXED_HEADER);'
+    replace(origin, b'auto buff = packlist.front();\n\t\tpacklist.pop_front();\n\t\t' + origin)
+    target.write_bytes(data)
+    shutil.copyfile(PROJECT / 'src/sdk/wasm/page-decoder.h', source / 'page-decoder.h')
+
+
+def compile_camera(source: Path, compiler: list[str], env: dict[str, str], output: Path, page: bool) -> None:
+    """仅构建指定的页端对照。上行组逐步替换编码器，完整页端组在相同编码器上继续处理解码生命周期。"""
+    if page:
+        adapt_camera(source)
+        adapt_page_decoder(source)
+    for name in (['measured', 'page'] if page else ['before', 'after', 'camera']):
+        if name == 'after':
+            adapt_camera(source)
+        exports = list(EXPORTS)
+        if name != 'before':
+            exports.append('_RetireCameraEncoder')
+        if page:
+            exports.append('_RetirePageDecoder')
+        args = arguments(512)
+        if name not in ('camera', 'page'):
+            exports.append('_CameraAllocatedBytes')
+            shutil.copyfile(PROJECT / 'src/sdk/wasm/camera-heap.h', source / 'camera-heap.cpp')
+            args.insert(0, 'camera-heap.cpp')
+        position = next(index for index, arg in enumerate(args) if arg.startswith('-sEXPORTED_FUNCTIONS='))
+        args[position] = '-sEXPORTED_FUNCTIONS=' + json.dumps(exports)
+        subprocess.run(compiler + args, cwd=source, env=env, check=True)
+        group = output / name
+        group.mkdir()
+        for filename in ['sdk.js', 'sdk.wasm']:
+            (source / filename).rename(group / filename)
+            print(f'{name} {filename} {digest(group / filename)}', flush=True)
+
+
+def build(root: Path, node: str, rtp: bool, camera: bool, page: bool) -> None:
     """从相同路径依次编译，只有完整成对的结果才能进入隔离缓存。失败时不碰先前已核验的输出。"""
     source = root / 'source'
     source.mkdir()
@@ -150,6 +272,16 @@ def build(root: Path, node: str, rtp: bool) -> None:
     subprocess.run(compiler + ['--version'], cwd=root, env=env, check=True)
     output = root / 'pair'
     output.mkdir()
+    if camera or page:
+        compile_camera(source, compiler, env, output, page)
+        check = [node, str(PROJECT / 'build/camera-pair.ts')] + (['--page-codec'] if page else [])
+        subprocess.run(check + ['--staging', str(output)], cwd=PROJECT, check=True)
+        destination = CACHE / ('page-codec-v1' if page else 'camera-encoder-v1')
+        if destination.exists():
+            subprocess.run(check, cwd=PROJECT, check=True)
+        else:
+            output.rename(destination)
+        return
     for size in ([64] if rtp else [512, 64]):
         print(f'开始离线复编 {size} MiB 组', flush=True)
         subprocess.run(compiler + arguments(size), cwd=source, env=env, check=True)
@@ -184,9 +316,9 @@ def main() -> None:
         root = Path(folder).resolve()
         if root.parent != CACHE or not root.name.startswith('wasm-build-'):
             raise ValueError('编译临时目录不在本项目缓存内')
-        if sys.argv[1:] not in ([], ['--rtp']):
-            raise ValueError('复编仅接受独立的 --rtp 选项')
-        build(root, node, bool(sys.argv[1:]))
+        if sys.argv[1:] not in ([], ['--rtp'], ['--camera'], ['--page-codec']):
+            raise ValueError('复编只允许单独给出 --rtp、--camera 或 --page-codec')
+        build(root, node, '--rtp' in sys.argv, '--camera' in sys.argv, '--page-codec' in sys.argv)
 
 
 if __name__ == '__main__':

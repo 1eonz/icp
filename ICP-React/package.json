@@ -35,6 +35,8 @@
     "test:sdk": "node build/browser-tests.ts sdk",
     "build:media": "node build/media-candidate.ts",
     "build:wasm": "python -I -B build/wasm-rebuild.py",
+    "verify:camera": "node build/camera-pair.ts",
+    "verify:page-codec": "node build/camera-pair.ts --page-codec",
     "verify:wasm": "node build/wasm-pair.ts",
     "verify:media": "node build/media-candidate.ts --verify",
     "build:bridge": "node build/media-candidate.ts --bridge",

@@ -11,10 +11,14 @@ import { createPreview } from './preview.ts';
 import { project, sha256 } from './runtime.ts';
 import { verifiedWorker, workerOption } from './wasm-pair.ts';
 import { suiteFilter } from './suite-filter.ts';
+import { nativeCameraMode } from './native-camera.ts';
 
 const [kind, ...options] = process.argv.slice(2);
 // 独立 SDK 不依赖调试台。原件组和候选组各自从已校验的独立目录生成响应表。
 const standalone = kind === 'sdk';
+// 仅在明确选择独立页端复编时才运行带计量的模块对照，不让可选编译缓存成为常规测试的前提。
+const codec = nativeCameraMode(options.includes('--camera'), options.includes('--page-codec'));
+if (codec && !standalone) throw new Error('--camera 和 --page-codec 仅用于 test:sdk');
 const original = standalone && options.includes('--original');
 // 单独验证使用逐路画布的 SDK。不得与组合站点开关混用，防止同一份报告标错绘制路径。
 const noSurface = standalone && options.includes('--no-surface');
@@ -43,6 +47,8 @@ const args = options.filter(
   (option) =>
     !option.startsWith('--wasm=') &&
     !(standalone && option === '--original') &&
+    !(standalone && option === '--camera') &&
+    !(standalone && option === '--page-codec') &&
     !(standalone && option === '--no-surface') &&
     option !== '--surface' &&
     option !== '--speech' &&
@@ -78,7 +84,7 @@ async function openServer() {
   }
   // 候选测试只使用重算摘要后通过的独立产物，其它套件仍直接读取锁定 Demo。
   const candidates = standalone
-    ? await (await import('./sdk-runtime.ts')).sdkRuntime(false, original, noSurface)
+    ? await (await import('./sdk-runtime.ts')).sdkRuntime(false, original, noSurface, codec)
     : candidate
       ? await (
           await import('./media-candidate.ts')
@@ -143,6 +149,8 @@ try {
         ICP_TEST_TRANSFER: transfer ? '1' : '0',
         ICP_TEST_CAPTURE: capture ? '1' : '0',
         ICP_TEST_SURFACE: surface ? '1' : '0',
+        ICP_TEST_CAMERA: codec ? '1' : '0',
+        ICP_TEST_PAGE_CODEC: codec === 'page' ? '1' : '0',
         ICP_SDK_NO_SURFACE: noSurface ? '1' : '0',
         ICP_TEST_SPEECH: speech ? '1' : '0',
         ICP_TEST_WEAK_PACE: weakPace ? '1' : '0',

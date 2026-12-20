@@ -5,6 +5,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { playerBaseline, playerPath } from '../../build/player-candidate';
+import { installCameraProbe, type CameraProbeWindow } from './camera-probe';
 
 type Decoder = {
   HEAP8: Int8Array;
@@ -190,6 +191,84 @@ async function runDecoderCycles({ url, rounds }: { url: string; rounds: number }
   }
 }
 
+/**
+ * 在完整页端实验内验证同步异常与重入。第二位消费者在 PCM 回调中关闭自己，并让第一位立即送包。
+ * 退出旧栈之前要完成第一位输出。旧错误仍以同一对象返回，随后再开同号也必须可收音。
+ */
+async function nestedDecoder(url: string) {
+  const { MspPlayer } = await import(url);
+  const order: string[] = [];
+  const failure = new Error('上级同步中断');
+  const players = new Set<Player>();
+  const contexts: AudioContext[] = [];
+  const data = new Uint8Array(172).fill(0xd5);
+  data[0] = 128;
+  data[1] = 8;
+  const header = new DataView(data.buffer);
+  header.setUint32(8, 8911);
+  let sequence = 0;
+
+  /** 只出本机一包 20 ms 的 A 律数据，每次新建输入避免嵌套时改变外层字节。 */
+  function send(player: Player) {
+    header.setUint16(2, ++sequence);
+    header.setUint32(4, sequence * 160);
+    player.play(data.slice().buffer);
+  }
+
+  function stop(player: Player) {
+    if (!players.delete(player)) return;
+    player.stop();
+  }
+
+  /** 三个播放器都使用安静的同一套参数。只允许收到本路完整的 320 字节 PCM。 */
+  function open(id: number, label: string, notify?: () => void) {
+    const player: Player = new MspPlayer({
+      rtpConfig: { cid: id },
+      showControls: false,
+      audioDecodedInWorker: false,
+      playerConfig: {
+        audioConfig: { inputCodec: 'Int16', channels: 1, sampleRate: 8000, flushTime: 20, audioVolume: 0 },
+        playConfig: { decodeType: true, systemType: 'window' },
+        mediaMode: { audio: true, video: false },
+      },
+    });
+    players.add(player);
+    contexts.push(player.pcmPlayer.audioCtx);
+    player.setMediaMode({ value: { cid: id } }, ({ value }) => {
+      if (value.cid !== id || value.format !== 'PCM' || value.data.length !== 320) throw new Error('同步交付串路');
+      order.push(label);
+      notify?.();
+    });
+    return player;
+  }
+
+  try {
+    const first = open(801, '第一路');
+    const second = open(802, '第二路', () => {
+      stop(second);
+      send(first);
+      throw failure;
+    });
+    try {
+      send(second);
+    } catch (error) {
+      if (error !== failure) throw error;
+      order.push('同步捕获');
+    }
+    send(first);
+    stop(first);
+    const next = open(802, '同号重开');
+    send(next);
+    stop(next);
+    const deadline = performance.now() + 2000;
+    while (contexts.some((item) => item.state !== 'closed') && performance.now() < deadline)
+      await new Promise((done) => setTimeout(done, 5));
+    return { order, closed: contexts.filter((item) => item.state === 'closed').length };
+  } finally {
+    for (const player of players) stop(player);
+  }
+}
+
 test('@media-sdk 纯语音重开、解码回调复用和透传中同步挂断', async ({ page, browserName, browser, baseURL }) => {
   test.setTimeout(90000);
   const hash = JSON.parse(process.env.ICP_TEST_FILES!)[playerPath];
@@ -204,6 +283,8 @@ test('@media-sdk 纯语音重开、解码回调复用和透传中同步挂断', 
   await page.route('**/sdk/multi/decoder.html', (route) =>
     route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }),
   );
+  const native = process.env.ICP_TEST_PAGE_CODEC === '1';
+  if (native) await page.addInitScript(installCameraProbe);
   await page.goto('sdk/multi/decoder.html');
   // 同页累计 99 个播放器。每轮三路开停、四次输出（含一次恢复），末尾另做同步中断、再开与预热前挂断。
   const rounds = 32;
@@ -223,13 +304,26 @@ test('@media-sdk 纯语音重开、解码回调复用和透传中同步挂断', 
     }
   }
   mkdirSync('dist/reports', { recursive: true });
-  const report = { browser: browser.version(), hash, ...result, reachable, errors };
+  const probe = await page.evaluate(() => {
+    const state = window as unknown as CameraProbeWindow & Runtime;
+    const module = state.MSP_GLOBAL_WASM_INSTANCE;
+    if (!state.nativeCamera || !module) return null;
+    return { ...state.nativeCamera.decoder, privateVisible: '_RetirePageDecoder' in module };
+  });
+  // 基础计数已经完成。单列嵌套试验，不能把它的额外初始化算入上面的 32 轮。
+  const nested = native ? await page.evaluate(nestedDecoder, new URL(playerPath, baseURL!).href) : null;
+  const report = { browser: browser.version(), hash, ...result, reachable, errors, probe, nested };
   writeFileSync(
     'dist/reports/decoder-' + browserName + '-' + hash.slice(0, 12) + '.json',
     JSON.stringify(report, null, 2) + '\n',
   );
   console.log('纯语音回收', JSON.stringify(report));
   expect(errors).toEqual([]);
+  // 每轮第 2 个窗口退出时恢复第 1 个窗口，只有第 3 个窗口最后离开才走释放。末尾另有回调内挂断和重开。
+  if (native) {
+    expect(probe).toEqual({ initialized: rounds * 4 + 2, retired: rounds + 2, ignored: 0, privateVisible: false });
+    expect(nested).toEqual({ order: ['第二路', '第一路', '同步捕获', '第一路', '同号重开'], closed: 3 });
+  }
   expect(result).toMatchObject({
     opened: rounds * 3 + 3,
     closed: rounds * 3 + 3,
