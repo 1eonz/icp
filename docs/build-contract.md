@@ -4,6 +4,39 @@
 
 **默认构建只生成独立 React Demo。** 下文 npm 命令、资源输入和输出路径均以 [ICP-React/](../ICP-React/) 为根。旧源码路径相对同级的只读目录 [eSDK_JS/](../eSDK_JS/)。原 SDK、原 Demo 和业务接入文件按入口整套保留。源码恢复、样本复用、重新编译与正式交付分别记录结果。
 
+## 视频建链与登记后失败
+
+多窗口 .090 的独立候选和带 `--flow` 的组合增加 `video-worker-construction` 与 `registered-video-rollback`。构建器 [withVideoSetup](../ICP-React/build/video-setup.ts) 核对建链、等待结束、初始化 1 和 2、挂载与停止的装配位置。锚点缺失、重复或顺序不符会中止构建。只在已验证的多窗口页端装配。插件、单窗口、UMP 和不带 `--flow` 的采集对照组不启用。
+
+先按[独立 SDK 与工作台组合](#独立-sdk-与工作台组合)准备 RTP 复编缓存和依赖。进入 `ICP-React/`，用新 PowerShell 窗口串行运行以下命令。两个测试页面均只使用本机数据。
+
+```powershell
+npm run build
+npm run verify:demo
+npm run build:sdk
+npm run verify:sdk
+$options = @('--capture','--transfer','--wasm=rtp','--surface','--speech','--flow')
+npm run build:bridge -- @options
+npm run verify:bridge -- @options
+npm test -- tests/unit/frame-flow.test.ts tests/unit/worker-stop.test.ts
+$failures = '建链失败保留旧通知|登记后初始化或挂载失败|初始化出错后不等退出确认'
+foreach ($browser in @('chrome', 'firefox')) {
+  $env:ICP_BROWSER = $browser
+  npm run test:sdk -- --grep '建链返回前|十六路监控'
+  npm run test:sdk-bridge -- --grep $failures
+  npm run test:bridge -- @options --grep $failures
+}
+Remove-Item Env:ICP_BROWSER
+```
+
+1. [空白宿主](../ICP-React/tests/e2e/sdk-build-failure.ts)用替身记录两只线程的构造、管道创建、两端握手和首次建连。成功送出的命令与抛错时尝试的最后一条命令均计入 `sent`。未返回连接前不能依赖外层挂断查表。
+2. [打包链](../ICP-React/tests/e2e/failed-video.ts)在原打开事件中注入指定异常。先等 800 毫秒，在主动关闭前记录资源，再同号重开并送达旧错误和关闭事件。检查 `dist/reports/video-registered-浏览器-组合-页端摘要前12位.json` 中每行的 `remaining`、`failed`、`reopened` 和 `closed`。若浏览器一直列出线程，另查带 `-failure-时间戳` 的记录。测试不把计数器里的 terminate 当成实际退出。
+3. 立即重开用例在首次异常的拒绝回调中启动下一代。检查两只新线程已经创建时，旧路只投递了解码停止且还未收到确认。收到两次旧确认再重放旧错误，确保新路仍可独立关闭。
+4. 原生 `DataCloneError` 组使用浏览器自己的两只 Worker 和消息端口。在零、一、两个端点成功转移后，分别让下一条消息包含不能克隆的函数，核对原异常、两次 terminate 和浏览器线程列表。建连命令不能送达。
+5. [十六格混合故障](../ICP-React/tests/e2e/sdk-opening-wall.ts)经原 3003 处理器访问真实 DOM 和消息端口，使用线程替身与空画布。四路解码初始化失败，四路挂载后失败。只重开这八路，回放迟到事件，核对其余八个画布对象与所有宿主按钮均未替换。结束后逐个核对线程和播放器的释放次数。此组不执行十六路解码。
+
+**回退**时停止本机组合预览，切回锁定站点或整套上一轮候选。不要将单个改件放进原交付目录。失败现象、输入范围和组合清单见[验证记录](validation.md#视频建链与登记后失败)。
+
 ## 软件帧上传与同批绘制异常
 
 独立候选和带 `--flow` 的工作台组合增加 `yuv-webgl-input` 和 `yuv-reader-recovery`。先按[独立 SDK 与工作台组合](#独立-sdk-与工作台组合)准备 Demo、RTP 组与默认独立候选。以下操作在本机使用合成输入，不请求真实设备。逐个运行浏览器，避免同时写入报告或争用图形资源。

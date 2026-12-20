@@ -14,6 +14,17 @@
 
 独立构建在写出文件前比对多窗口 .090 的 314 项 `dispatch` 静态签名，包括 262 个常规方法及 52 个 `noplugin` 内部方法。独立宿主再从旧全局对象发起 12 项调用，隔离端口只负责回送合成响应。SDK 无需知道 Demo 的回放状态，也不依赖 React 卸载来释放媒体。
 
+**视频建链失败时谁负责释放**取决于当时哪些对象已经交出。以下分段仅用于多窗口 .090 独立候选和完整 `--flow` 组合的免插件路径。
+
+| 阶段 | 持有者 | 失败时的本地处理 |
+| --- | --- | --- |
+| `buildWebsocketCon` 尚未返回 | [原建链函数的局部变量](../ICP-React/build/video-setup.ts) | 逐项终止已构造的专用 Worker，关闭已创建的通道两端，保留原同步抛错 |
+| 正在等待 DOM、采集或能力探测 | [installOpeningRelease](../ICP-React/src/runtime/media/opening-release.ts) | 按连接代次取消等待，归还已有采集器与自建预览，保留原超时通知 |
+| 3003 或 3006 已登记，仍在初始化或挂载 | [rollbackRegisteredVideo](../ICP-React/src/sdk/bridge/retire-link.ts) | 比较原连接、登记项与播放器身份，停止本次资源。只有表内仍为同一对象时才摘表。旧通知不再按号码清除画面 |
+| 正常播放后停止或异常断线 | 原关闭、异常处理与 [retireMediaLink](../ICP-React/src/sdk/bridge/retire-link.ts) | 仍按原回调区分主动释放、异常断开与监控重建。纯采集组呼的合法空播放器不进入视频回滚 |
+
+解码初始化刚投递就同步失败时，[stopFailedVideoWorkers](../ICP-React/src/sdk/bridge/worker-stop.ts) 先隔离旧 RTP 回调，再从解码端退出回调发起 RTP 停止。两步共用 500 毫秒的本地等待预算，定时器实际执行仍受主线程调度影响。正常通话途中的挂断不增加这一等待。见[复测与回退](build-contract.md#视频建链与登记后失败)。
+
 在播放端，[软件帧 112](../ICP-React/src/sdk/bridge/yuv-draw.ts)和 [VideoFrame 115](../ICP-React/src/sdk/bridge/video-draw.ts)共用连接的待绘位置，取消和归还按类型分开。前者按原序号回复 130，后者关闭当前句柄，不增加 131。定时任务开始后由同步绘制代码接管资源，清理不再按可复用的 `cid` 查找。音频短尾与断档补包由[每路播放队列](../ICP-React/src/sdk/audio/adaptive-output.ts)按设备时钟处理，未改变媒体通知字节或服务器时钟。见[实测与边界](validation.md#待绘撤销与断档恢复)。
 
 ### 软件帧从连接交给 WebGL
