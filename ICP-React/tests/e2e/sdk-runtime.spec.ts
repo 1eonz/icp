@@ -6,6 +6,8 @@ import { expect, test, type Page } from '@playwright/test';
 import { sha256, targets } from '../../build/runtime';
 import { installPort, type TestWindow } from './legacy-port';
 import { exercisePendingWall } from './sdk-pending';
+import { exerciseOpeningWall } from './sdk-opening-wall';
+import { mediaMessages } from '../../src/sdk/protocol/media-messages';
 
 /** 仅将合成参数交给页端原方法。固定编号来自锁定版 ReqEnum，重复号码、前导零与省略字段不得重写。 */
 const operations = [
@@ -232,6 +234,30 @@ if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256) {
       actions: ['130/7', '130/8', '101'],
       retired: 4,
       closed: 6,
+    });
+    expect(errors).toEqual([]);
+  });
+
+  /** 两代十六路监控均停在播放器登记之前，覆盖主动挂断、迟到的异步返回与换页。 */
+  test('@media-sdk 十六路监控等待时逆序撤销，原位重开再换页', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const types = mediaMessages.DATA_TYPE;
+    const result = await page.evaluate(exerciseOpeningWall, {
+      open: types.WEBSOCKET_TO_BDC_GET_ONPEN,
+      stop: types.CMD_STOP,
+      decoder: types.INIT_WORKER_VIDEO_DECODER,
+      encoder: types.INIT_CAMERA_VIDEO_ENCODER,
+    });
+    expect(result).toEqual({
+      dom: 16,
+      decode: 16,
+      overlapping: 16,
+      active: 16,
+      created: 64,
+      stoppedOnce: 64,
+      acknowledgements: 32,
+      initialized: 0,
+      owned: 16,
     });
     expect(errors).toEqual([]);
   });

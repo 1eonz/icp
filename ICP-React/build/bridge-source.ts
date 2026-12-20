@@ -11,31 +11,91 @@ import { confirmWorkerStop, stopMediaWorker } from '../src/sdk/bridge/worker-sto
 import { replaceOnce as substitute } from './replace-once.ts';
 
 /**
- * 原处理器局部的采集实例在登记前外部不可见。只在 3003/3006 中声明所有权并检查异步返回后的代次。
- * 取消时返回原处理器已有的 null，外层按原失败路径收尾，不伪造 onMediaNotify 或服务器回执。
+ * 只处理已核对的 3003/3006 函数体。先由 SDK 创建预览，再由当前连接登记所有权。
+ * 不能等到 init 前才登记，构造函数本身也可能抛错或同步要求挂断。上级已有的同名节点仍归上级。
  */
-export function withOpeningChecks(source: string) {
+function withVideoWaiting(body: string) {
+  // 旧处理器即使被提前挂断，也要完成原来最多 3 秒的 DOM 等待并在超时时通知上级。
+  // 此处只标记等待，后面的原 readyState 判断会阻止已取消的连接创建新对象。
+  const dom = 'if (!(await cloudICP.dispatch.noplugin.waitForDom(playerContainerID))) {';
+  const marked = substitute(body, dom, '_mediaSDKServerWs.checkOpening?.(undefined, "wait");\n' + dom);
+  const create = 'captureContainerID = cloudICP.dispatch.noplugin.createDom(playerContainerID);';
+  const preview = substitute(
+    marked,
+    create,
+    [
+      'const ownsNewPreview = _mediaSDKServerWs.checkOpening && !document.getElementById("captureContainer_" + playerContainerID);',
+      create,
+      'if (ownsNewPreview) {',
+      '  const parent = document.getElementById(playerContainerID);',
+      '  const node = document.getElementById(captureContainerID);',
+      '  if (parent && node?.parentNode === parent &&',
+      '      !_mediaSDKServerWs.checkOpening(undefined, "wait", { parent, node })) return null;',
+      '}',
+    ].join('\n'),
+  );
+  // 初始化前可能执行上级提供的采集方法。先交出采集器，绑定完成后仍要核对本代是否有效。
+  const gate = 'bindCaptureSendGate(VideoCapture, value["cid"]);';
+  const capture = 'if (_mediaSDKServerWs.checkOpening?.(VideoCapture, "wait") === false) return null;\n';
+  const guarded = substitute(preview, gate, capture + gate);
+  const probe = 'await cloudICP.dispatch.noplugin.checkVideoDecodeSupport(mspPlayConfig);';
+  return substitute(
+    guarded,
+    probe,
+    'if (_mediaSDKServerWs.checkOpening?.(undefined, "wait") === false) return null;\n' + probe,
+  );
+}
+
+/**
+ * 取消后旧处理器的 null 可能晚于下一次同号开通，onclose 也可能已经将外层变量置空。
+ * 用 await 前的连接身份判断是否已经清理。保留原失败日志，跳过跨代查表和第二次释放。
+ * 1006 纯语音只有采集时合法返回 null，必须继续执行原有的登记判定。
+ */
+function withCancelledVideoResult(source: string) {
+  const open = 'MspPlayer = await hanndleData(_mediaSDKServerWs, param, mspPlayConfig);';
+  const owner = substitute(
+    source,
+    open,
+    [
+      'const openingOwner = _mediaSDKServerWs;',
+      open,
+      'const cancelledVideo = MspPlayer === null && openingOwner.busnessType === "audioAndVideo" &&',
+      '    openingOwner.skipDecoderStart && openingOwner.closedByRelease;',
+    ].join('\n'),
+  );
+  const lookup = 'const mediaItem = _mediaWssMap.get(param["cid"]);';
+  const guarded = substitute(
+    owner,
+    lookup,
+    'const mediaItem = cancelledVideo ? undefined : _mediaWssMap.get(param["cid"]);',
+  );
+  const cleanup = 'releaseMediaSdkServerWs(_mediaSDKServerWs);';
+  return substitute(guarded, cleanup, 'if (!cancelledVideo) ' + cleanup);
+}
+
+/**
+ * 原处理器局部的采集实例在登记前外部不可见。只在 3003/3006 中声明所有权并检查异步返回后的代次。
+ * cancelVideo 只在有采集保护的完整组合启用。取消仍返回原来的 null，不伪造媒体通知或服务器回执。
+ */
+export function withOpeningChecks(source: string, cancelVideo = false) {
   const start = source.indexOf('ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_3003_3006 =');
   const end = source.indexOf('ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_1006 =', start);
   if (start < 0 || end <= start) throw new Error('缺少 .090 处理器');
   let body = source.slice(start, end);
+  if (cancelVideo) body = withVideoWaiting(body);
+  // 完整组合在构造后已经登记本路，迟到轨道由播放器采集保护处理。init 返回后不可再次 stop。
+  // 没有采集保护的对照仍须在两个位置传回原采集器，才能收回 stop 后迟到的设备。
   const check = 'if (_mediaSDKServerWs.checkOpening?.() === false) return null;\n';
-  const before = 'await VideoCapture.init(';
-  body = substitute(
-    body,
-    before,
-    'if (_mediaSDKServerWs.checkOpening?.(VideoCapture) === false) return null;\n' + before,
-  );
-  // init 期间可能发生断链。把晚到的采集器交还给旧连接检查，不能让它开始发送或写入新路。
-  const startCapture = 'VideoCapture.start();';
-  body = substitute(
-    body,
-    startCapture,
-    'if (_mediaSDKServerWs.checkOpening?.(VideoCapture) === false) return null;\n' + startCapture,
-  );
+  const capture = 'if (_mediaSDKServerWs.checkOpening?.(VideoCapture) === false) return null;\n';
+  for (const step of ['await VideoCapture.init(', 'VideoCapture.start();']) {
+    body = substitute(body, step, (cancelVideo ? check : capture) + step);
+  }
+  // 开始构造播放器后，原逻辑将同步把实例写入媒体表。此时的重入挂断要等到挂载后交给原关闭入口。
+  const commit = 'if (_mediaSDKServerWs.checkOpening?.(undefined, "commit") === false) return null;\n';
   const play = 'MspPlayer = new window.MspPlayer(mspPlayConfig);';
-  body = substitute(body, play, check + play);
-  return source.slice(0, start) + body + source.slice(end);
+  body = substitute(body, play, (cancelVideo ? commit : check) + play);
+  const updated = source.slice(0, start) + body + source.slice(end);
+  return cancelVideo ? withCancelledVideoResult(updated) : updated;
 }
 
 /**
@@ -107,8 +167,9 @@ export function withPageShutdown(source: string, diagnose = false) {
 }
 
 /** 仅在已核对的多窗口免插件模式启用建链状态管理。适配器和状态表只在闭包内，旧命名空间不增加成员。 */
-export function withMediaBridge(source: string, voice = false) {
-  const script = withPageShutdown(withFrameOwner(withOpeningChecks(source)));
+export function withMediaBridge(source: string, voice = false, cancelVideo = false) {
+  if (cancelVideo && !voice) throw new Error('提前释放视频等待需要采集保护接管迟到的设备');
+  const script = withPageShutdown(withFrameOwner(withOpeningChecks(source, cancelVideo)));
   const enabled = '() => typeof cloudICP !== "undefined" && cloudICP?.config?.mode === "explore_more"';
   // 语音组呼只有本端讲话时可以没有播放器。按原 map 键和连接、采集实例的身份判断，不以非空代替。
   const registration = voice

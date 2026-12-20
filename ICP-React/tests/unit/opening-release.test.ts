@@ -307,3 +307,94 @@ test('语音登记只在指定组合和对应消息启用，不拦截其他原�
     expect(release).not.toHaveBeenCalled();
   }
 });
+
+/** 主动挂断发生在明确的等待点时，当前任务内先退预览、再停采集，旧 Promise 不能触碰同号新路。 */
+test('视频等待点立即停止本代，已移动的预览与同号重开的连接保留', async () => {
+  const { open, runtime, release, close } = harness();
+  for (const moved of [false, true]) {
+    const first = open(9, 3006);
+    const parent = {} as Element;
+    const order: string[] = [];
+    const node = { parentNode: moved ? {} : parent, remove: () => order.push('撤下预览') } as unknown as Element;
+    const stop = vi.fn(() => order.push('停止采集'));
+    expect(first.link.checkOpening?.(undefined, 'wait')).toBe(true);
+    expect(first.link.checkOpening?.({ stop }, 'wait', { parent, node })).toBe(true);
+    runtime.closeMspPlayerAndDom(9);
+    expect(order).toEqual(moved ? ['停止采集'] : ['撤下预览', '停止采集']);
+    expect(first.link.skipDecoderStart).toBe(true);
+    expect(first.link.closedByRelease).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    const next = open(9);
+    expect(first.link.checkOpening?.()).toBe(false);
+    expect(first.link.checkOpening?.(undefined, 'commit')).toBe(false);
+    first.resolve(null);
+    next.resolve({});
+    await vi.runAllTimersAsync();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(next.link.closedByRelease).toBeUndefined();
+    expect(release).toHaveBeenLastCalledWith(first.link);
+    expect(close).not.toHaveBeenCalled();
+  }
+  expect(release).toHaveBeenCalledTimes(2);
+});
+
+/** 用户更早点击挂断时，抵达首个受保护的等待点即可收回空闲线程，不再等兜底；其它旧处理器仍按原时序。 */
+test('挂断请求早于等待点时撤销原兜底，并保持数字与字符串通话号隔离', async () => {
+  const { open, runtime, release } = harness();
+  const pending = open(7);
+  const other = open('7');
+  runtime.closeMspPlayerAndDom(7);
+  expect(vi.getTimerCount()).toBe(1);
+  expect(pending.link.checkOpening?.(undefined, 'wait')).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(other.link.checkOpening?.(undefined, 'wait')).toBe(true);
+  pending.resolve(null);
+  other.resolve({});
+  await vi.runAllTimersAsync();
+  expect(release).toHaveBeenCalledExactlyOnceWith(pending.link);
+  expect(other.link.skipDecoderStart).toBeUndefined();
+});
+
+/** 浏览器异步探测已经返回并进入构造时，正常流程接管资源。此刻同步挂断仍延后到原挂载任务之后。 */
+test('播放器构造期间不能提前销毁已交接的采集或 DOM', async () => {
+  const { open, runtime, release, close } = harness();
+  const pending = open(9);
+  const stop = vi.fn();
+  const remove = vi.fn();
+  const parent = {} as Element;
+  const node = { parentNode: parent, remove } as unknown as Element;
+  expect(pending.link.checkOpening?.({ stop }, 'wait', { parent, node })).toBe(true);
+  expect(pending.link.checkOpening?.(undefined, 'commit')).toBe(true);
+  runtime.closeMspPlayerAndDom(9);
+  expect(release).not.toHaveBeenCalled();
+  pending.resolve({});
+  await pending.promise;
+  expect(close).not.toHaveBeenCalled();
+  await vi.runAllTimersAsync();
+  expect(close).toHaveBeenCalledExactlyOnceWith(9);
+  expect(remove).not.toHaveBeenCalled();
+  expect(stop).not.toHaveBeenCalled();
+  expect(release).not.toHaveBeenCalled();
+});
+
+/** 节点由宿主扩展时可能同步抛错，不能让这次异常把麦克风和专用线程一起留在后台。 */
+test('撤下预览出错时仍回收采集与连接，向上保留同步异常', async () => {
+  const { open, runtime, release } = harness();
+  const pending = open(7, 3006);
+  const stop = vi.fn();
+  const failure = new Error('预览撤下失败');
+  const parent = {} as Element;
+  const node = {
+    parentNode: parent,
+    remove: () => {
+      throw failure;
+    },
+  } as unknown as Element;
+  pending.link.checkOpening?.({ stop }, 'wait', { parent, node });
+  expect(() => runtime.closeMspPlayerAndDom(7)).toThrow(failure);
+  expect(stop).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledExactlyOnceWith(pending.link);
+  pending.resolve(null);
+  await vi.runAllTimersAsync();
+  expect(vi.getTimerCount()).toBe(0);
+});

@@ -58,7 +58,7 @@ function assemble(path: string, input: string, transform: (source: string) => st
 function buildBridge(transfer: boolean, capture: boolean, flow: boolean) {
   const { page, transport, decoder } = bridgeFiles;
   const script = assemble(page.path, page.input, (source) => {
-    const guarded = withMediaBridge(source, capture);
+    const guarded = withMediaBridge(source, capture, flow);
     const voice = capture ? withDeviceSwitch(withVoiceSessions(guarded)) : guarded;
     if (!flow) return voice;
     const drawing = withLatestFrame(withYuvDraw(voice));
@@ -146,6 +146,7 @@ export async function compileMedia({
         'software-copy-limit',
         'latest-pending-frame',
         'link-retirement',
+        'cancel-video-opening',
         'yuv-draw-release',
         'video-draw-release',
         'pcm-delivery',

@@ -425,6 +425,20 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 按[构建规范](build-contract.md#连续弱音的恢复实验)运行，在 `call-recovery.html` 点「定位到实验组恢复点」，按左方向键。查看两包之间「名义合计」从达到 200 ms 到持续低于 200 ms 的变化。数值显示到一位小数，判定使用未取整的记录。这是整段观测结束后的回看指标，与 SDK 退出时使用的 180 ms 队列水位含义不同。另打开 `weak-audio-*.json`，用 `renderings` 检查两种输出采样率下的频率，用 `disconnected` 与 `atStop` 检查挂断时归还的节点数。见[本机验证](validation.md#连续弱音的恢复实验)。
 
+## 47. 等待设备时挂断，谁来收走还没登记的播放器资源
+
+旧版多窗口 .090 收到 3003 或 3006 后，页面会先创建收包和解码用的两个专用 Worker，再等容器、摄像头、麦克风及解码能力。直到播放器构造完成，页面才把连接、采集器和播放器写进按 `cid` 查找的媒体表。等待期间用户已挂断，查不到这一行，单靠媒体表无法回收资源。连续打开会议或电话时，可以留下多组尚未开始解码的线程。
+
+[withVideoWaiting](../ICP-React/build/bridge-source.ts) 只为完整组合的上述处理器标注等待阶段。[installOpeningRelease](../ICP-React/src/runtime/media/opening-release.ts) 在页面主线程保存每次创建的记录。原生设备申请、画面探测和 DOM 轮询都在各自原来的时钟下完成。等待时挂断会按以下顺序处理。
+
+1. 先从等待表摘掉本代，标记尚未发送编解码初始化。只移除 SDK 本次新建且仍在原父节点下的预览。若等到初始化开始才登记预览，构造函数抛错时会留下黑框。
+2. 停止已取得的采集器。授权框不一定能关闭。若用户稍后允许设备，播放器的 [prepare](../ICP-React/src/sdk/bridge/capture-lifecycle.ts) 会停掉迟到流中不属于当前流的音轨和视频轨。后面已失效的处理器不能再次启动采集、挂载播放器或按号码清理新路。
+3. 两个线程仍分别收到原消息 `{ type: 101 }`。空闲解码器没有初始化，无需等待退出回报。收包线程仍要清网络和定时器，沿用原私有端口确认和 500 ms 的本地兜底。主线程同步交还原消息通道。这里没有转移任何帧或改变关键帧、解码和重试策略。
+
+开始构造播放器后，播放器即将写入原媒体表。此时回调中同步要求挂断要让当前挂载任务先结束，再走原关闭入口。还没到已核对的等待点时，先记下请求，原 60 秒兜底仍在。容器一直缺失时，独立执行原有的三秒轮询并给上级一次 `onMediaNotify`。不能用线程已经退出推断通知应该被撤回。
+
+按[复测说明](build-contract.md#等待中挂断与同号重开)查看 `video-cancel-*.json`。在 `permission` 行，`blocked` 时旧任务还没返回，`live` 应为 0，尚未交给 SDK 的两条合成轨道仍为 `live`。新路挂载后再放回旧结果，`reopened.tracks` 应都为 `ended`，`reopened.mounted` 为 1。另查 `video-failure-*.json` 的 `missing` 和 `closed` 两行，比较通知的字段和等待毫秒数。见[本机验证](validation.md#等待中挂断与同号重开)。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。

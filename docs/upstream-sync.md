@@ -1,5 +1,9 @@
 # 旧工程更新与 React 对照
 
+## 2026-12-20 等待中挂断
+
+基于 `7274a88` 执行 `git fetch origin main`，本地与远端左右提交数均为 0。`git diff 687af2e..origin/main -- eSDK_JS` 为空，`verify:upstream` 复核 100 项，仅原登记的 5 项不同。无需新增业务或协议映射。修复只进入隔离候选，保留原快照和运行锁。当前仍缺少 `restore-eSDK_JS.txt`，没有将上游抽查当成整树原件验收。
+
 ## 2026-12-20 弱音与多窗口回归
 
 在 `d4439ed` 执行 `git fetch origin main`，本地与远端无分叉，`git diff 687af2e..origin/main -- eSDK_JS` 仍为空。`verify:upstream` 的 100 项中仍仅有下方已登记的 5 项不同，没有需要新增匹配的业务或协议。未切换原件或更新运行锁。

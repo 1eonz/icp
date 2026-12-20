@@ -33,7 +33,8 @@ export interface MediaWindow extends Window {
   callStats: Counts;
   chooseCall: (kind: MediaBusiness, early: boolean, rsp?: number) => void;
   closeCall: () => void;
-  startEarly: () => void;
+  /** 指定复用已有容器时保留 DOM 对象，以便核对迟到的清理不会移除新一代。 */
+  startEarly: (reuseBox?: boolean) => void;
 }
 type Method = (...args: never[]) => unknown;
 type Constructor = new (...args: never[]) => Record<string, Method>;
@@ -203,12 +204,15 @@ export function observeBusiness() {
   };
   // 提前挂断没有首帧可等。单独调用原建链逻辑，使用已装好的本地 MockWebSocket，不启动喂包定时器。
   // 每次复用同一个容器和号码，可以检测上一轮播放器、定时任务或通话条目没有收干净的情况。
-  host.startEarly = () => {
-    const box = document.createElement('div');
-    box.id = 'early-test-player';
-    box.style.cssText = 'width:480px;height:270px';
-    document.getElementById(box.id)?.remove();
-    document.body.appendChild(box);
+  host.startEarly = (reuseBox = false) => {
+    const previous = document.getElementById('early-test-player');
+    const box = (reuseBox && previous) || document.createElement('div');
+    if (box !== previous) {
+      box.id = 'early-test-player';
+      box.style.cssText = 'width:480px;height:270px';
+      previous?.remove();
+      document.body.appendChild(box);
+    }
     const param = {
       rsp: 3003,
       cid: 4001,

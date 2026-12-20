@@ -1,6 +1,7 @@
 /**
  * .090 多窗口免插件的可选实验。原 3003 / 3006 在等 DOM、采集与解码探测时先创建两个 Worker，
  * 完成后才登记播放器。若原本地释放入口先被调用，会因为没有登记而直接返回。
+ * 完整组合标记可撤销的异步等待，主动挂断不必等采集授权或解码探测返回。已开始构造播放器时仍先完成登记。
  * 保存每次建链的对象身份，成功登记后走原本地清理，失败或取消时仅回收未登记的专用资源。不会调用 video.release，
  * 不发送第二次信令，不替换旧脚本、播放器、Worker、浏览器原型，也不接管别的标签。
  */
@@ -15,11 +16,13 @@ interface Link {
   /** 仅在建链已取消，且尚未投递编解码初始化时标记。组合候选跳过启动并直接回收闲置解码线程。 */
   skipDecoderStart?: boolean;
   /** 由组合候选或隔离测试在异步边界调用，原运行文件不识别此属性。 */
-  checkOpening?: (capture?: Capture) => boolean;
+  checkOpening?: (capture?: Capture, phase?: 'wait' | 'commit', preview?: Preview) => boolean;
   onclose?: (event: unknown) => void;
   onerror?: (event: unknown) => void;
 }
 type Capture = { stop: () => void };
+// 只有本次 SDK 新建的本地预览才能在未登记挂断时撤下。记录节点本身，不通过 id 重新查找。
+type Preview = { parent: Element; node: Element };
 type CreatePlayer = (connection: Link, data: MediaParams, config: unknown) => Promise<unknown>;
 interface LocalMedia {
   buildWebsocketCon: (params: MediaParams, type: string, create: CreatePlayer) => Link | undefined;
@@ -35,6 +38,9 @@ interface Opening {
   deferred?: number;
   /** 仅用于显式接入的语音连接。先挂断时可以取消尚未登记的上行，不改变视频等待策略。 */
   voice?: boolean;
+  /** 仅完整视频组合显式声明。进入播放器构造后取消权限交还原有的登记与挂断流程。 */
+  videoWaiting?: boolean;
+  preview?: Preview;
 }
 
 /** 只有 .090 多窗口采集组合提供此判断。1006 本端只建采集，即使返回 null 也属合法接通。 */
@@ -85,14 +91,23 @@ export function installOpeningRelease(
     // 这时 RTP 线程仍需清理网络和计时器，空闲解码线程无需创建停止确认端口。
     if (!entry.registered) link.skipDecoderStart = true;
     link.readyState = 0;
+    // 先摘下本代预览，避免 stop 中同步重开时 createDom 复用待删除的旧节点。
+    // 上级借给 SDK 的节点没有登记。上级已经挪到别处的预览也不能再删除。
+    const preview = entry.preview;
+    entry.preview = undefined;
+    const capture = entry.capture;
+    entry.capture = undefined;
     try {
-      entry.capture?.stop();
+      if (preview && preview.node.parentNode === preview.parent) preview.node.remove();
     } finally {
-      entry.capture = undefined;
-      // 原工具函数只结束这两个专用 Worker 和消息端口，不走异常断线的重拨分支。
-      if (!link.closedByRelease) {
-        if (releaseConnection) releaseConnection(link);
-        else host.releaseMediaSdkServerWs?.(link);
+      try {
+        capture?.stop();
+      } finally {
+        // 原工具函数只结束这两个专用 Worker 和消息端口，不走异常断线的重拨分支。
+        if (!link.closedByRelease) {
+          if (releaseConnection) releaseConnection(link);
+          else host.releaseMediaSdkServerWs?.(link);
+        }
       }
     }
   }
@@ -105,11 +120,12 @@ export function installOpeningRelease(
     pending.requested = true;
     // 1006 本端等待录音权限时还未入表，但已经收到连接打开事件。直接回收该代可避免设备迟到后开麦。
     // 2003/2007 则先入表、后异步开麦，保留原外层登记和挂断顺序。
-    if (pending.voice && pending.capture && !pending.registered) {
+    // 3003/3006 在特定 await 期间尚未登记。取消只针对当前连接，迟到结果须在创建或启动前再核对。
+    if (!pending.registered && (pending.videoWaiting || (pending.voice && pending.capture))) {
       cancel(cid, pending);
       return;
     }
-    // 60 秒从用户明确要求本地关闭开始计算。等待权限本身没有新增的超时，重复点击也不续期。
+    // 未到可确认的等待点、其它旧处理器以及构造中的播放器仍使用原 60 秒兜底。重复点击不续期。
     pending.expiry = window.setTimeout(() => cancel(cid, pending), 60000);
   };
 
@@ -129,14 +145,17 @@ export function installOpeningRelease(
       // 建链刚返回即同号重开时，旧 Worker 的打开消息可能还没处理。返回原失败值，禁止再次采集。
       if (opening.get(cid) !== entry || entry.retired) return Promise.resolve(null);
       entry.connection = connection;
-      connection.checkOpening = (capture) => {
+      connection.checkOpening = (capture, phase, preview) => {
         if (opening.get(cid) !== entry) {
           // init 可能在 stop 之后才获得设备或创建资源。仅当初始化确实返回时，再收回本代的采集器。
           capture?.stop();
           return false;
         }
         if (capture) entry.capture = capture;
-        if (voice && entry.requested && capture) {
+        // 保留原入口没有标明阶段时的延后释放语义。语音处理器不会收到视频等待点。
+        if (video && phase) entry.videoWaiting = phase === 'wait';
+        if (video && preview) entry.preview = preview;
+        if (entry.requested && (entry.videoWaiting || (voice && capture))) {
           cancel(cid, entry);
           return false;
         }
@@ -171,6 +190,9 @@ export function installOpeningRelease(
             return;
           }
           entry.registered = true;
+          // 登记后由播放器的正常视图清理接管预览。等待记录不能再持有 DOM 或参与这次停止。
+          entry.videoWaiting = false;
+          entry.preview = undefined;
           // 原处理器的外层 await 尚未返回，Worker 的初始化命令还没发出。保留登记与挂断顺序，
           // 让已经请求关闭的这一路避免先冷启动 WASM 再立即终止，正常通话不写入此属性。
           if (entry.requested) connection.skipDecoderStart = true;

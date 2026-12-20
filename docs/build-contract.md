@@ -38,6 +38,36 @@ npm run preview:bridge -- @options
 
 `--flow` 的清单另记 `pcm-delivery` 和 `yuv-player-ownership`，前者在 114 透传后检查连接与播放器，后者固定 112 同步绘制时的接收者。115 的多窗口保护位于原有帧归还函数，使用该函数的对照也包含它。无需添加脚本、方法、回调或协议字段。独立候选用 `npm run test:sdk -- --grep '透传中挂断'` 检查合成回调。组合候选用上方六项参数执行 `npm run test:bridge -- @options --grep '点呼第一包'`，用实际双 Worker 在首包同步挂断，再以同一号码入会。查看[交付与归还](video-monitor.md#44-上级在音频通知里挂断下一行还能继续播放吗)。
 
+### 等待中挂断与同号重开
+
+多窗口 .090 完整组合由 `--flow` 启用 `cancel-video-opening`，随独立 SDK 候选装配。只在 `explore_more` 的 3003 / 3006 本地建链等待点生效，依赖采集候选对迟到轨道的回收。未增加上级参数。复测先按上文构建独立候选及完整组合，分别在 Chrome 和 Firefox 串行运行。
+
+```powershell
+$options = @('--capture', '--transfer', '--wasm=rtp', '--surface', '--speech', '--flow')
+$browserBefore = $env:ICP_BROWSER
+$roundsBefore = $env:ICP_CALL_ROUNDS
+$coolBefore = $env:ICP_CALL_COOL_SECONDS
+try {
+  $env:ICP_CALL_ROUNDS = '20'
+  $env:ICP_CALL_COOL_SECONDS = '60'
+  foreach ($browser in @('chrome', 'firefox')) {
+    $env:ICP_BROWSER = $browser
+    npm run test:sdk -- --grep '十六路监控等待' --repeat-each=4
+    if ($LASTEXITCODE -ne 0) { throw '独立页端等待与换页失败' }
+    npm run test:bridge -- @options --grep '主动挂断不等容器|建链失败保留旧通知|交替开停|建链探测时断开'
+    if ($LASTEXITCODE -ne 0) { throw '组合挂断与重开失败' }
+  }
+} finally {
+  $env:ICP_BROWSER = $browserBefore
+  $env:ICP_CALL_ROUNDS = $roundsBefore
+  $env:ICP_CALL_COOL_SECONDS = $coolBefore
+}
+```
+
+- 独立页端只用本地线程替身和原生端口。16 个监控窗口一半等容器，一半等解码探测。主动关闭后在同一个任务中按原号重开，旧结果归还后检查第二代仍在，再用合成 `pagehide` 撤销。不能用这组结果验收 16 路吞吐或内存。
+- 组合测试使用实际专用线程。`dist/reports/video-cancel-*.json` 内每行记录挂断前、同步返回、800 ms 后、重开后和最终释放的差值。设备组只在测试文档内生成合成流。`video-failure-*.json` 检查原容器轮询、异常对象与回收。`calls-*-rounds20-cool60.json` 记录 60 次开停以及同页静置，需同时查看线程、停止端口、采集、帧和音频计数。
+- 握手尚未进入已确认等待点、播放器已开始构造以及纯语音沿用各自原策略。需要回退本次改动时，使用上一批完整候选或整份锁定原件。移除 `--flow` 会同时退掉待绘、解码器和断链等保护，不可将其当成单变量对照。参见[本轮验证](validation.md#等待中挂断与同号重开)。
+
 ### 视频点呼下行计时
 
 在 `npm run build` 和上方完整组合构建、验证通过后运行。选择 `steady` 正常送包、`stall` 主线程阻塞且全程弱音、`quiet` 主线程阻塞且有静音、`delivery` 延迟送包且有静音，或 `all` 依次执行四项。普通套件不设置这个变量。第二轮报告加 `-run2`，重新执行同名组会覆盖对应轮次。两种 SDK 都从本机站点提供整组运行文件，测试只在当前文档观测播放入口和节点。

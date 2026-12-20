@@ -14,6 +14,8 @@ import { playbackSample, playbackDelta } from './playback-sample';
 import { trackMediaResources, observeBusiness, type MediaBusiness, type MediaWindow } from './call-probe';
 import { exerciseVoice } from './voice-probe';
 import { watchCallAudio } from './call-audio';
+import { parkVideoOpening } from './pending-video';
+import { failVideoOpening } from './failed-video';
 import { callTimingReport, feedCallAudio, observeCallTiming } from './call-timing';
 import { mediaMessages } from '../../src/sdk/protocol/media-messages';
 import { prepareRetirement, retirementOptions, retireCalls } from './retire-calls';
@@ -178,6 +180,211 @@ for (const callTiming of requestedModes) {
 }
 
 if (process.env.ICP_TEST_FLOW === '1') {
+  /**
+   * 主动挂断发生在 await 已开始但播放器尚未登记时，既不能等到用户允许设备后才释放，
+   * 也不能在同号重开后让原处理器重新创建播控对象。先保存各个等待位置的现场再断言。
+   */
+  test('@media-bridge 主动挂断不等容器、采集或解码探测，同号原位重开', async ({ page, browserName }) => {
+    test.setTimeout(130000);
+    await page.addInitScript(trackMediaResources);
+    await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
+    await open(page);
+    await start(page);
+    await finishWarmup(page);
+    await page.evaluate(observeBusiness);
+    const rows = [];
+    for (const stage of ['dom', 'permission', 'capture', 'decode', 'borrowed'] as const) {
+      for (const meeting of [false, true]) {
+        const call = await page.evaluateHandle(parkVideoOpening, { stage, meeting });
+        const read = () => call.evaluate((item) => item.read());
+        try {
+          await expect.poll(async () => (await read()).ready).toBe(true);
+          const held = await read();
+          const before = new Set(page.workers());
+          expect(before.size).toBe(2);
+          const requested = await call.evaluate((item) => item.close());
+          // 先让停止确认窗口过去，旧 Promise 仍不返回。不能把第二次开通时顺带的回收算给第一次挂断。
+          await wait(800);
+          const blocked = await read();
+          const live = page.workers().filter((worker) => before.has(worker)).length;
+          await call.evaluate((item) => item.openNext());
+          await expect.poll(async () => (await read()).mounted, { timeout: 16000 }).toBe(1);
+          await expect.poll(() => page.workers().filter((worker) => before.has(worker)).length).toBe(0);
+          await call.evaluate((item) => item.resume());
+          await expect.poll(async () => (await read()).returned).toBe(true);
+          await expect.poll(() => page.workers().length).toBe(2);
+          const reopened = await read();
+          await call.evaluate((item) => item.close());
+          await expect.poll(() => page.workers().length).toBe(0);
+          await expect.poll(async () => (await read()).activeAudio).toBe(0);
+          const done = await read();
+          rows.push({ stage, meeting, held, requested, blocked, live, reopened, done });
+          writeFileSync(
+            'dist/reports/video-cancel-' + browserName + '-' + bridgeLabel + '.json',
+            JSON.stringify(
+              { ...environment(page), source: '3003 / 3006 合成建链，主动挂断后同一容器重开，不喂媒体包', rows },
+              null,
+              2,
+            ) + '\n',
+          );
+        } finally {
+          await call.evaluate((item) => item.dispose());
+          await call.dispose();
+        }
+      }
+    }
+    for (const { stage, meeting, held, requested, blocked, live, reopened, done } of rows) {
+      const label = stage + (meeting ? ' 会议' : ' 点呼');
+      const captures = stage === 'dom' ? 0 : 1;
+      const borrowed = stage === 'borrowed';
+      const starts = stage === 'decode' || borrowed ? 1 : 0;
+      const tracks = stage === 'permission' ? ['live', 'live'] : [];
+      const retired = stage === 'permission' ? ['ended', 'ended'] : [];
+      expect(held, label).toMatchObject({
+        workers: 2,
+        stopped: 0,
+        captures,
+        starts,
+        releases: 0,
+        mounted: 0,
+        preview: !!captures,
+        tracks,
+      });
+      expect(requested.releases, label).toBe(captures);
+      expect(blocked, label).toMatchObject({
+        returned: false,
+        stopped: 2,
+        sent: 2,
+        earlyDecoders: 1,
+        acknowledged: 1,
+        releases: captures,
+        starts,
+        stopCalls: captures,
+        preview: borrowed,
+        borrowed,
+        tracks,
+        activeAudio: 0,
+        intervals: 0,
+      });
+      expect(live, label).toBe(0);
+      expect(reopened, label).toMatchObject({
+        workers: 4,
+        stopped: 2,
+        captures: captures + 1,
+        releases: captures,
+        starts: starts + 1,
+        mounted: 1,
+        unmounted: 0,
+        decoders: 1,
+        preview: true,
+        stopCalls: captures,
+        tracks: retired,
+      });
+      expect(done, label).toMatchObject({
+        workers: 4,
+        stopped: 4,
+        captures: captures + 1,
+        releases: captures + 1,
+        starts: starts + 1,
+        mounted: 1,
+        unmounted: 1,
+        earlyDecoders: 1,
+        stopCalls: captures + 1,
+        tracks: retired,
+        requested: 0,
+        sent: 4,
+        acknowledged: 3,
+        invalid: 0,
+        preview: false,
+        intervals: 0,
+        activeAudio: 0,
+      });
+    }
+  });
+
+  /** 以真实计时检查原容器超时通知。构造失败、异步拒绝与同步重入必须分别放弃本代所有的资源。 */
+  test('@media-bridge 建链失败保留旧通知与异常，采集构造前后都归还预览', async ({ page, browserName }) => {
+    test.setTimeout(95000);
+    await page.addInitScript(trackMediaResources);
+    await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
+    await open(page);
+    await start(page);
+    await finishWarmup(page);
+    await page.evaluate(observeBusiness);
+    const rows = [];
+    for (const reason of ['missing', 'closed', 'constructor', 'init', 'player', 'reentry'] as const) {
+      const call = await page.evaluateHandle(failVideoOpening, {
+        reason,
+        openType: mediaMessages.DATA_TYPE.WEBSOCKET_TO_BDC_GET_ONPEN,
+      });
+      const read = () => call.evaluate((entry) => entry.read());
+      try {
+        if (reason === 'closed') {
+          await expect.poll(async () => (await read()).waiting).toBe(true);
+          await call.evaluate((entry) => entry.close());
+          // 确认先退出旧线程，再由原等待逻辑给出缺少容器通知，二者不可混为一件事。
+          await expect.poll(async () => (await read()).stopped).toBe(2);
+          expect((await read()).notices).toEqual([]);
+        }
+        await expect.poll(async () => (await read()).settled, { timeout: 15000 }).toBe(true);
+        await expect.poll(() => page.workers().length).toBe(0);
+        await expect.poll(async () => (await read()).audio).toBe(0);
+        rows.push({ reason, ...(await read()) });
+        writeFileSync(
+          'dist/reports/video-failure-' + browserName + '-' + bridgeLabel + '.json',
+          JSON.stringify(
+            { ...environment(page), source: '3003 本地初始化故障与真实容器超时，不送媒体包', rows },
+            null,
+            2,
+          ) + '\n',
+        );
+      } finally {
+        await call.evaluate((entry) => entry.dispose());
+        await call.dispose();
+      }
+    }
+    for (const row of rows) {
+      const { reason } = row;
+      const dom = reason === 'missing' || reason === 'closed';
+      const captures = dom || reason === 'constructor' ? 0 : 1;
+      expect(row, reason).toMatchObject({
+        settled: true,
+        rejected: !dom && reason !== 'reentry',
+        unexpected: 0,
+        preview: false,
+        workers: 2,
+        stopped: 2,
+        sent: 2,
+        acknowledged: 1,
+        earlyDecoders: 1,
+        invalid: 0,
+        captures,
+        releases: captures,
+        starts: reason === 'player' ? 1 : 0,
+        mounted: 0,
+        audio: 0,
+        intervals: 0,
+        devices: 0,
+      });
+      if (dom) expect(row.waitMs, reason).toBeGreaterThanOrEqual(2990);
+      expect(row.notices, reason).toEqual(
+        dom
+          ? [
+              {
+                eventName: 'onMediaNotify',
+                rsp: '-1',
+                value: {
+                  cid: 4001,
+                  playerContainerID: 'early-test-player',
+                  desc: 'playerContainerID dom not found in 3000ms',
+                },
+              },
+            ]
+          : [],
+      );
+    }
+  });
+
   /** 经真实 RTP 线程和解码器交付 PCMA，在第一包通知内挂断点呼，再用相同号码入会。 */
   test('@media-bridge 点呼第一包 PCM 透传中挂断后同号入会不串音', async ({ page, browserName }) => {
     test.setTimeout(120000);
@@ -882,9 +1089,17 @@ for (const group of builtBridge ? [bridgeLabel] : ['baseline', 'guard', 'confirm
           early,
           rsp,
         });
+        // 完整组合在 waitForDom 的同步入口收到挂断，此时未申请采集或画布。
+        // 按本次实际停止请求定位测试时刻，并在收尾核对这一路确实没有挂载，不能用未开始的空测通过。
+        const beforeMount = early && builtBridge && process.env.ICP_TEST_FLOW === '1';
         if (early) {
           await page.evaluate(() => (window as unknown as MediaWindow).startEarly());
-          await expect.poll(async () => (await read()).mounted, { timeout: 16000 }).toBeGreaterThan(before.mounted);
+          if (beforeMount) {
+            await expect
+              .poll(async () => (await read()).earlyRequests, { timeout: 16000 })
+              .toBe(before.earlyRequests + 1);
+            await expect.poll(async () => (await read()).stopsSent).toBe(before.stopsSent + 2);
+          } else await expect.poll(async () => (await read()).mounted, { timeout: 16000 }).toBe(before.mounted + 1);
         } else await start(page);
         const active = await read();
         const workersBeforeClose = page.workers().length;
@@ -992,7 +1207,15 @@ for (const group of builtBridge ? [bridgeLabel] : ['baseline', 'guard', 'confirm
         }
         expect(closed.captures).toBe(closed.capturesStopped);
         expect(closed.playersStopped).toBe(closed.mounted);
-        expect(active.capturesStarted - before.capturesStarted).toBe(kind === 'monitor' ? 0 : 1);
+        expect(active.capturesStarted - before.capturesStarted).toBe(beforeMount || kind === 'monitor' ? 0 : 1);
+        if (beforeMount) {
+          expect(closed.mounted).toBe(before.mounted);
+          expect(closed.captures).toBe(before.captures);
+          expect(closed.audioCreated).toBe(before.audioCreated);
+          expect(closed.initializedDecoders).toBe(before.initializedDecoders);
+          expect(closed.workersCreated - before.workersCreated).toBe(2);
+          expect(closed.workersClosed - before.workersClosed).toBe(2);
+        }
         expect(closed.intervals).toBe(baseline.intervals);
         expect(end.frames.frameReceived).toBe(end.frames.frameClosed);
         expect(end.frames.objectUrls).toBe(end.frames.revokedUrls);
