@@ -223,6 +223,72 @@ test('@media-sdk 十二种业务逆序回执与同号重复失败只触发各自
 const pagePath = 'sdk/multi/js/huaweiSDK/ICPSDK_ALL.js';
 const hashes = JSON.parse(process.env.ICP_TEST_FILES ?? '{}') as Record<string, string>;
 if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256) {
+  /**
+   * 只给真实 RTP 专用线程装本地套接字替身，既不模拟停止分支，也不向外建连。
+   * 停在消息 3 已送达而解码就绪 11 还没到的位置。手动扣住私有放行信号以区分网络关闭与端口拆除。
+   */
+  test('@media-sdk 解码启动中先关闭网络再等待本地数据端口', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    await page.route('**/sdk/multi/stop-host.js', (route) =>
+      route.fulfill({
+        contentType: 'text/javascript',
+        body: `
+          // 不派发 onopen，无首包、真实 WebSocket 或设备。close 只观察已撤下接收回调和清空缓存的时机。
+          self.MozWebSocket = self.WebSocket = class {
+            close() {
+              self.postMessage({ closed: true, detached: this.onmessage === null, buffered: this.msgBuffer.length });
+            }
+          };
+          importScripts('js/worker/rtp.handle.worker.js');
+        `,
+      }),
+    );
+    const result = await page.evaluate(async (types) => {
+      const worker = new Worker('stop-host.js');
+      const media = new MessageChannel();
+      const control = new MessageChannel();
+      const order: string[] = [];
+      try {
+        const stopped = new Promise<unknown>((resolve, reject) => {
+          worker.onerror = () => reject(new Error('本地 RTP 线程装载失败'));
+          worker.onmessage = ({ data }) => {
+            order.push('网络关闭');
+            resolve(data);
+          };
+        });
+        const acknowledged = new Promise<unknown>((resolve) => {
+          control.port1.onmessage = ({ data }) => {
+            order.push('停止确认');
+            resolve(data);
+          };
+        });
+        worker.postMessage({ type: types.INIT_MESSAGE_CHANNEL, port: media.port2 }, [media.port2]);
+        worker.postMessage({
+          type: types.CREATE_WEBSOCKET_TO_BDC,
+          websocketParam: { wssUrl: 'wss://127.0.0.1:8443', type: 'audioAndVideo', cid: 4103 },
+        });
+        worker.postMessage({ type: types.CMD_STOP }, [control.port2]);
+        const socket = await stopped;
+        // 让已经排队的提前回报有机会送达，避免跨通道消息顺序偶然使同时关闭看起来符合预期。
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        order.push('解码退出');
+        control.port1.postMessage(true);
+        return { socket, ok: await acknowledged, order };
+      } finally {
+        media.port1.close();
+        control.port1.close();
+        worker.terminate();
+      }
+    }, mediaMessages.DATA_TYPE);
+    expect(result).toEqual({
+      socket: { closed: true, detached: true, buffered: 0 },
+      order: ['网络关闭', '解码退出', '停止确认'],
+      ok: true,
+    });
+    await expect.poll(() => page.workers().length).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
   /** 逐个截断两只线程、管道、两端握手和首次建连，确认抛出同一异常且未发送多余命令。 */
   test('@media-sdk 建链返回前抛错只关闭已创建的专用线程与端口', async ({ page, baseURL }) => {
     const errors = await openHost(page, baseURL!);

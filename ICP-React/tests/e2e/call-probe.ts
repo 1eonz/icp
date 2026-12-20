@@ -39,6 +39,34 @@ export interface MediaWindow extends Window {
 type Method = (...args: never[]) => unknown;
 type Constructor = new (...args: never[]) => Record<string, Method>;
 
+/**
+ * 在真实 mount 已成功、尚未喂首包时走原关闭。分别覆盖同一调用栈、同一轮微任务和下一个定时任务。
+ * 由调用者先完成 observeBusiness。此处只选择挂断时机，不能代替原停止工具关端口、终止线程或应答。
+ */
+export function closeAfterMount({ kind, phase }: { kind: MediaBusiness; phase: 'mount' | 'microtask' | 'timer' }) {
+  const host = window as unknown as MediaWindow & { MspPlayer: Constructor };
+  const Player = host.MspPlayer;
+  const before = { ...host.callStats };
+  host.chooseCall(kind, false, kind === 'conference' ? 3006 : 3003);
+  host.MspPlayer = new Proxy(Player, {
+    construct(original, args) {
+      const player = Reflect.construct(original, args) as Record<string, Method>;
+      host.MspPlayer = Player;
+      const mount = player.mount!;
+      player.mount = function (...params) {
+        const result = Reflect.apply(mount, player, params);
+        if (phase === 'mount') host.closeCall();
+        if (phase === 'microtask') queueMicrotask(host.closeCall);
+        if (phase === 'timer') window.setTimeout(host.closeCall, 0);
+        return result;
+      };
+      return player;
+    },
+  });
+  host.startEarly(true);
+  return before;
+}
+
 /** 先于原模拟页加载，统计定时器、线程与音频上下文生命周期。仅保存计数和仍在使用的定时器编号。 */
 export function trackMediaResources() {
   const host = window as unknown as MediaWindow;

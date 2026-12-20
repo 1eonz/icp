@@ -62,8 +62,6 @@ interface VideoConnection {
   readyState?: number;
   closedByRelease?: boolean;
   skipDecoderStart?: boolean;
-  /** 仅本次登记后抛错且已投递解码初始化时设置，正常停流与断线从不写入。 */
-  failedVideoSetup?: boolean;
   MspPlayer?: LocalEntry['player'];
   videoPlayers?: NonNullable<LocalEntry['player']>[];
 }
@@ -105,7 +103,6 @@ export function rollbackRegisteredVideo(
   owner.readyState = 0;
   owner.closedByRelease = true;
   if (!decoderStarted) owner.skipDecoderStart = true;
-  else owner.failedVideoSetup = true;
   // 常规 stop 会清空整个容器。挂载尚未成功时上级可能仍在使用其中的按钮和预置预览。
   // 只撤下能够核对父元素和对象身份的本代节点，不按 ID 查找替身，也不先移走再放回上级控件。
   // 原 stop 仍须执行，它负责撤销监听、断开观察器和销毁 WebGL、音频与中间画布。

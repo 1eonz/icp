@@ -1,36 +1,56 @@
 /**
- * 多窗口 .090 已登记视频的同步失败处理。只在完整的页端建链、断线与停止保护装配后使用。
- * 所有状态随本次 buildWebsocketCon 闭包释放。对外脚本接口、成功路径和 await 次序保持原样。
+ * 多窗口 .090 视频启动和挂断保护。完整组合配套装入页端与 RTP 线程，处理建链失败、挂载失败和启动中停止。
+ * 每代建链只保存本次资源，停止时按端口身份完成本地交接。对外脚本接口、成功路径和 await 次序保持原样。
  */
 import { rollbackRegisteredVideo } from '../src/sdk/bridge/retire-link.ts';
-import { stopFailedVideoWorkers } from '../src/sdk/bridge/worker-stop.ts';
+import { closeStartingVideoPort, createVideoStopSignal } from '../src/sdk/bridge/worker-stop.ts';
 import { replaceOnce } from './replace-once.ts';
 
 /**
- * 复用原释放函数中的停止工具、待绘帧回收和端口清理。提前脱开两个实例引用，防止后续分支重复停止。
- * 只在页端回滚已投递过解码初始化的两线程连接时执行，正常关闭、提前取消和语音都保持原停止顺序。
+ * 只改完整候选的本地停止。复用原 101 的传递端口，两个线程仍按原顺序收到请求并各自保留停止计时器。
+ * 页端每次释放均只绑定这一次传给 RTP 的端口，禁止通过连接号查找已换代的 Worker。
  */
-function withFailedVideoStop(source: string) {
+function withVideoStopSignal(source: string) {
   const release = 'function releaseMediaSdkServerWs(_mediaWs) {';
   const begin = source.indexOf(release);
-  const before = '_mediaWs.closedByRelease = true;';
-  const send = 'stopMediaWorker(_mediaWs.rtpHandleWorker, {type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP}, 500,';
-  const until = source.indexOf(send, begin);
+  const transport = 'stopMediaWorker(_mediaWs.rtpHandleWorker, {type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP}, 500,';
+  const decoder = 'stopMediaWorker(_mediaWs.videoDecodeWorker, {type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP}, 500,';
+  const until = source.indexOf(decoder, begin);
   const prefix = source.slice(begin, until);
-  if (begin < 0 || until <= begin || !prefix.includes('function stopMediaWorker('))
-    throw new Error('无法核对 .090 本地停止入口和超时');
-  const recovery = [
-    before,
-    'if (_mediaWs.failedVideoSetup && _mediaWs.rtpHandleWorker && _mediaWs.videoDecodeWorker) {',
-    '  const transport = _mediaWs.rtpHandleWorker, decoder = _mediaWs.videoDecodeWorker;',
-    '  _mediaWs.rtpHandleWorker = null;',
-    '  _mediaWs.videoDecodeWorker = null;',
-    '  (' +
-      stopFailedVideoWorkers.toString() +
-      ')(transport, decoder, {type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP}, 500, stopMediaWorker);',
-    '}',
+  if (begin < 0 || until <= begin || !prefix.includes(transport + ' undefined, false);'))
+    throw new Error('无法核对 .090 停止顺序');
+  const post = 'worker.postMessage(command, [channel.port2]);';
+  // 纯语音没有这对线程，保持原单向确认。局部函数只引用独立信号，不通过旧连接查找上级对象。
+  const signal =
+    'const icpStopSignal = _mediaWs.busnessType === "audioAndVideo" ? (' +
+    createVideoStopSignal.toString() +
+    ')(!!_mediaWs.videoDecodeWorker) : undefined;';
+  const before = '_mediaWs.closedByRelease = true;';
+  const marked = replaceOnce(prefix, before, before + '\n' + signal);
+  // 只有 RTP 的停止没有 onSettled。解码端在下方显式传入 release，不能把自己的端口也绑定进来。
+  const bound = replaceOnce(marked, post, post + '\nif (!onSettled) icpStopSignal?.attach(local);');
+  return replaceOnce(replaceOnce(source, prefix, bound), decoder + ' undefined,', decoder + ' icpStopSignal?.release,');
+}
+
+/**
+ * 只在 RTP 的最终停止分支中拆分「停止接收」和「关闭数据端口」。绝不改动降级重建时的旧端口关闭。
+ * 队列销毁和网络关闭在本次消息内完成，不受解码器的加载时间影响。
+ */
+export function withTransportStopSignal(source: string) {
+  const begin = source.indexOf('case ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP: {');
+  const end = source.indexOf('break;', begin);
+  const body = source.slice(begin, end);
+  const confirm = 'workerPort = null;\nconfirmWorkerStop(event, true);';
+  if (begin < 0 || end <= begin || !body.includes('_mediaSDKServerWs.close();'))
+    throw new Error('无法核对 .090 RTP 停止分支');
+  const detached = replaceOnce(body, 'workerPort.close();', 'workerPort.onmessage = null;');
+  const completed = [
+    'const icpDataPort = workerPort;',
+    'workerPort = null;',
+    '(' + closeStartingVideoPort.toString() + ')(icpDataPort, event.ports?.[0], g_DecoderWorkerIsReady,',
+    '  completed => confirmWorkerStop(event, completed));',
   ];
-  return replaceOnce(source, prefix, replaceOnce(prefix, before, recovery.join('\n')));
+  return replaceOnce(source, body, replaceOnce(detached, confirm, completed.join('\n')));
 }
 
 /**
@@ -135,5 +155,5 @@ export function withVideoSetup(source: string) {
     '}',
   ];
   const setup = replaceOnce(script, body, guarded.join('\n'));
-  return withWorkerConstruction(withFailedVideoStop(setup));
+  return withWorkerConstruction(withVideoStopSignal(setup));
 }

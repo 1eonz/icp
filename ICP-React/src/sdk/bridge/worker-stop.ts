@@ -7,31 +7,68 @@
 type StopResult = 'acknowledged' | 'failed' | 'timeout' | 'unavailable' | 'unstarted';
 
 /**
- * 仅用于解码初始化刚投递、页端同步挂载就失败的连接。Firefox 实测此时并发停止可能留下
- * 无法执行任务的解码线程记录，单纯调换投递顺序仍会复现。先切断旧 RTP 回调，等解码端退出
- * 后立即通知 RTP 端清理，两个阶段共用原有的本地超时预算（毫秒），不依赖固定的启动等待。
- * 只捕获这两只专用线程，既不保留连接和播放器，也不按号码查找后来重开的通话。
+ * 页端只为这次主动停止保存 RTP 的确认端口，不捕获播放器、号码或下一代连接。
+ * 原 101 仍按 RTP、解码的顺序立即投递。解码端确认、失败或超时后，才允许另一端拆掉尚在握手的数据通道。
+ * 已就绪的 RTP 不等待此信号。没有专用解码器时直接放行，语音连接不创建额外的端口。
  */
-export function stopFailedVideoWorkers(
-  transport: Worker,
-  decoder: Worker,
-  command: { type: number },
-  timeoutMs: number,
-  stop: typeof stopMediaWorker,
+export function createVideoStopSignal(hasDecoder: boolean) {
+  let control: MessagePort | undefined;
+  /** 只在本次终止后放行一次。RTP 可能已退出或已超时，不补发 101，也不延长原有 500 毫秒。 */
+  function release() {
+    const port = control;
+    control = undefined;
+    try {
+      port?.postMessage(true);
+    } catch {
+      // 对端已撤销时继续由各自原有的停止计时器和终止回调收尾。
+    }
+  }
+  return {
+    /** 仅在 RTP 的 101 成功投递后绑定页端的本地端点。失败时原停止工具已经终止该线程。 */
+    attach(port: MessagePort) {
+      control = port;
+      if (!hasDecoder) release();
+    },
+    release,
+  };
+}
+
+/**
+ * RTP 专用线程已经停队列、停止派包并关闭 WebSocket。仅对尚未收到解码端 11 的私有数据通道，
+ * 等候页面在原 101 确认端口上放行。Firefox 可能在对端初始化期间过早关闭通道后仍列出无响应的线程。
+ * 已收到 11、没有通道或原来的无确认调用仍同步结束。页端保留原有超时，线程内不再加一轮等待。
+ */
+export function closeStartingVideoPort(
+  dataPort: MessagePort | null,
+  control: MessagePort | undefined,
+  ready: boolean,
+  confirm: (completed: boolean) => void,
 ) {
-  const deadline = performance.now() + timeoutMs;
-  transport.onmessage = null;
-  stop(decoder, command, timeoutMs, () => {
-    // 解码端超时或确认端口创建失败也会进入本回调。剩余时间耗尽仍投递一次原 101 并安排立即回收。
-    const remaining = Math.max(0, deadline - performance.now());
-    stop(transport, command, remaining);
-  });
+  let closed = false;
+  /** 无论关闭失败还是本地信号无法解读都要给出一次结果，不能继续持有旧端口。 */
+  function finish(completed: boolean) {
+    if (closed) return;
+    closed = true;
+    if (control) {
+      control.onmessage = null;
+      control.onmessageerror = null;
+    }
+    try {
+      dataPort?.close();
+    } catch {
+      completed = false;
+    }
+    confirm(completed);
+  }
+  if (!dataPort || !control || ready) return finish(true);
+  control.onmessage = ({ data }) => finish(data === true);
+  control.onmessageerror = () => finish(false);
 }
 
 /**
  * 发出原 CMD_STOP 并给专用线程一次执行清理分支的机会。默认 500 ms 为本地实验兜底时间，
  * 非服务器超时。每次调用的闭包只持有该 Worker 和私有端口，绝不按 cid 回查或终止下一代会话。
- * 可选的 onSettled 只供隔离实验记录原因。旧线程不认识附带端口时由超时强制回收。
+ * 可选的 onSettled 用于释放本代数据通道或记录隔离实验结果。旧线程不认识附带端口时由超时强制回收。
  * unstarted 仅限上层已取消且从未投递编解码初始化的专用线程，直接按原时序结束。
  */
 export function stopMediaWorker(

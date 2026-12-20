@@ -12,7 +12,13 @@ import { sampleProcesses } from './process-memory';
 import { observeTransfer, readTransfer, transferDelta } from './transfer-probe';
 import { observeYuvDecoder, summarizeYuvTiming, yuvGaps } from './yuv-timing';
 import { playbackSample, playbackDelta } from './playback-sample';
-import { trackMediaResources, observeBusiness, type MediaBusiness, type MediaWindow } from './call-probe';
+import {
+  closeAfterMount,
+  trackMediaResources,
+  observeBusiness,
+  type MediaBusiness,
+  type MediaWindow,
+} from './call-probe';
 import { exerciseVoice } from './voice-probe';
 import { watchCallAudio } from './call-audio';
 import { parkVideoOpening } from './pending-video';
@@ -182,6 +188,72 @@ for (const callTiming of requestedModes) {
 }
 
 if (process.env.ICP_TEST_FLOW === '1') {
+  /** 真实挂载后、解码尚在启动时立即挂断。两个确认都返回也不能代替实际的浏览器线程列表。 */
+  test('@media-bridge 成功挂载后立即挂断，三种时机均退出两只线程', async ({ page, browserName }) => {
+    test.setTimeout(100000);
+    await page.addInitScript(trackMediaResources);
+    await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
+    await open(page);
+    await start(page);
+    await finishWarmup(page);
+    await page.evaluate(observeBusiness);
+    const read = () => page.evaluate(() => (window as unknown as MediaWindow).callStats);
+    const config = environment(page);
+    const version = config.overrides['sdk/multi/js/huaweiSDK/ICPSDK_ALL.js']!.slice(0, 12);
+    const report = 'dist/reports/video-mounted-' + browserName + '-' + bridgeLabel + '-' + version + '.json';
+    const rows = [];
+    for (const phase of ['mount', 'microtask', 'timer'] as const) {
+      for (const kind of ['video', 'conference', 'monitor', 'video', 'conference', 'monitor'] as const) {
+        const before = await page.evaluate(closeAfterMount, { kind, phase });
+        await expect.poll(async () => (await read()).closeCalls, { timeout: 15000 }).toBe(before.closeCalls + 1);
+        // 该窗口覆盖 500 ms 原有强停预算，不能用调用 terminate 的次数推断线程实际退出。
+        await wait(800);
+        const after = await read();
+        const delta = (name: keyof typeof after) => after[name] - before[name];
+        const counts = {
+          created: delta('workersCreated'),
+          initialized: delta('initializedDecoders'),
+          sent: delta('stopsSent'),
+          acknowledged: delta('stopAcknowledged'),
+          invalid: delta('invalidStops'),
+          stopped: delta('workersClosed'),
+          remaining: page.workers().length,
+          mounted: delta('mounted'),
+          unmounted: delta('playersStopped'),
+          started: delta('capturesStarted'),
+          released: delta('capturesStopped'),
+          audio: delta('audioCreated') - delta('audioClosed'),
+          intervals: delta('intervals'),
+          devices: delta('requestedDevices'),
+          children: await page.locator('#early-test-player > *').count(),
+        };
+        rows.push({ phase, kind, ...counts });
+        writeFileSync(
+          report,
+          JSON.stringify({ ...config, source: '成功挂载后立即挂断，不送媒体包', rows }, null, 2) + '\n',
+        );
+        const captures = kind === 'monitor' ? 0 : 1;
+        expect(counts, phase + ' ' + kind).toEqual({
+          created: 2,
+          initialized: 1,
+          sent: 2,
+          acknowledged: 2,
+          invalid: 0,
+          stopped: 2,
+          remaining: 0,
+          mounted: 1,
+          unmounted: 1,
+          started: captures,
+          released: captures,
+          audio: 0,
+          intervals: 0,
+          devices: 0,
+          children: 0,
+        });
+      }
+    }
+  });
+
   /**
    * 主动挂断发生在 await 已开始但播放器尚未登记时，既不能等到用户允许设备后才释放，
    * 也不能在同号重开后让原处理器重新创建播控对象。先保存各个等待位置的现场再断言。
@@ -526,7 +598,7 @@ if (process.env.ICP_TEST_FLOW === '1') {
     }
   });
 
-  /** 在旧解码器回报之前立即复用同号。第一代只发了一次停止时，新路两只 Worker 必须已经创建。 */
+  /** 在旧解码器回报之前立即复用同号。第一代已同步发出两次停止但尚未退出时，新路两只 Worker 必须已经创建。 */
   test('@media-bridge 初始化出错后不等退出确认，同号立即切换电话和会议', async ({ page }) => {
     test.setTimeout(90000);
     await page.addInitScript(trackMediaResources);
@@ -549,7 +621,7 @@ if (process.env.ICP_TEST_FLOW === '1') {
         await expect.poll(() => page.workers().length).toBe(2);
         await call.evaluate((entry) => entry.replay());
         expect(await read()).toMatchObject({
-          overlap: { sent: 1, stopped: 0, workers: 4 },
+          overlap: { sent: 2, stopped: 0, workers: 4 },
           detached: true,
           failures: 1,
           rejected: true,

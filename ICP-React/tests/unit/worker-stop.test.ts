@@ -4,7 +4,12 @@
  */
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { guardDecoderShutdown } from '@/sdk/bridge/decoder-lifecycle';
-import { confirmWorkerStop, stopFailedVideoWorkers, stopMediaWorker } from '@/sdk/bridge/worker-stop';
+import {
+  closeStartingVideoPort,
+  confirmWorkerStop,
+  createVideoStopSignal,
+  stopMediaWorker,
+} from '@/sdk/bridge/worker-stop';
 import { mediaMessages } from '@/sdk/protocol/media-messages';
 
 const stop = { type: mediaMessages.DATA_TYPE.CMD_STOP };
@@ -37,42 +42,92 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** 两步都只向原线程投递一次 101。RTP 停止之前必须已撤销监听，故障期间不能继续向旧业务交付。 */
-test('登记失败的解码器先退出，RTP 端只使用剩余停止预算', () => {
-  const transport = mockWorker();
-  const decoder = mockWorker();
-  stopFailedVideoWorkers(transport.worker, decoder.worker, stop, 500, stopMediaWorker);
-  expect(transport.worker.onmessage).toBeNull();
-  expect(transport.sent).not.toHaveBeenCalled();
-  expect(decoder.sent).toHaveBeenCalledExactlyOnceWith({ type: 101 }, [channels[0]!.port2]);
-  const respond = channels[0]!.port1.onmessage!;
-  vi.advanceTimersByTime(135);
-  respond({ data: true });
-  respond({ data: true });
-  expect(decoder.terminated).toHaveBeenCalledOnce();
-  expect(transport.sent).toHaveBeenCalledExactlyOnceWith({ type: 101 }, [channels[1]!.port2]);
-  vi.advanceTimersByTime(364);
-  expect(transport.terminated).not.toHaveBeenCalled();
-  vi.advanceTimersByTime(1);
-  expect(transport.terminated).toHaveBeenCalledOnce();
-  expect(vi.getTimerCount()).toBe(0);
+/** 页端在旧解码端完成前只保存自己的私有端口，不按号码取后来创建的端口。 */
+test('未就绪的两路视频逆序停止，各自仅在本路解码端退出后放行一次', () => {
+  const first = createVideoStopSignal(true);
+  const second = createVideoStopSignal(true);
+  const a = { postMessage: vi.fn() };
+  const b = { postMessage: vi.fn() };
+  first.attach(a as unknown as MessagePort);
+  second.attach(b as unknown as MessagePort);
+  second.release();
+  expect(b.postMessage).toHaveBeenCalledExactlyOnceWith(true);
+  expect(a.postMessage).not.toHaveBeenCalled();
+  first.release();
+  first.release();
+  expect(a.postMessage).toHaveBeenCalledExactlyOnceWith(true);
 });
 
-/** 不论解码器完全无应答、明确报告失败还是端口无法转移，另一端都不能被遗忘或多发停止。 */
-test.each(['超时', '失败确认', '投递异常'])('登记失败后解码器%s也能结束 RTP 专用线程', (reason) => {
+/** 解码器异常也走原停止工具的收尾。RTP 没等到信号时仍要按本地上限停，不能另加 500 毫秒。 */
+test.each(['超时', '失败确认', '投递异常'])('解码器%s仍通知 RTP 端且保留共同停止上限', (reason) => {
   const transport = mockWorker();
   const decoder = mockWorker();
+  const signal = createVideoStopSignal(true);
+  const notify = vi.fn();
+  stopMediaWorker(transport.worker, stop);
+  signal.attach({ postMessage: notify } as unknown as MessagePort);
   if (reason === '投递异常')
     decoder.sent.mockImplementation(() => {
       throw new Error('模拟无法转移端口');
     });
-  stopFailedVideoWorkers(transport.worker, decoder.worker, stop, 500, stopMediaWorker);
-  if (reason === '失败确认') channels[0]!.port1.onmessage!({ data: false });
-  vi.advanceTimersByTime(501);
-  expect(decoder.sent).toHaveBeenCalledOnce();
+  stopMediaWorker(decoder.worker, stop, 500, signal.release);
+  if (reason === '失败确认') channels[1]!.port1.onmessage!({ data: false });
+  expect(transport.sent).toHaveBeenCalledExactlyOnceWith({ type: 101 }, [channels[0]!.port2]);
+  expect(decoder.sent).toHaveBeenCalledExactlyOnceWith({ type: 101 }, [channels[1]!.port2]);
+  vi.advanceTimersByTime(499);
+  expect(transport.terminated).not.toHaveBeenCalled();
+  if (reason === '超时') expect(notify).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(notify).toHaveBeenCalledExactlyOnceWith(true);
   expect(decoder.terminated).toHaveBeenCalledOnce();
-  expect(transport.sent).toHaveBeenCalledExactlyOnceWith({ type: 101 }, [channels[1]!.port2]);
   expect(transport.terminated).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+/** 没有解码端的半连接必须立即放行。已被另一端撤走的端口也不能阻断当前页面收尾。 */
+test('无解码器不等待，私有端口发送失败后不重发', () => {
+  const signal = createVideoStopSignal(false);
+  const postMessage = vi.fn(() => {
+    throw new Error('端口已关闭');
+  });
+  signal.attach({ postMessage } as unknown as MessagePort);
+  expect(postMessage).toHaveBeenCalledExactlyOnceWith(true);
+  signal.release();
+  expect(postMessage).toHaveBeenCalledOnce();
+});
+
+/** 101 的确认端口与原数据端口分开；本地信号是布尔值，异常不能伪造成功回报。 */
+test.each(['完成', '信号错误', '无法解读', '关闭失败'])('RTP 启动中收到%s，只关闭旧数据端口一次', (mode) => {
+  const data = { close: vi.fn() };
+  if (mode === '关闭失败')
+    data.close.mockImplementation(() => {
+      throw new Error('关闭失败');
+    });
+  const control = {} as MessagePort;
+  const confirm = vi.fn();
+  closeStartingVideoPort(data as unknown as MessagePort, control, false, confirm);
+  expect(data.close).not.toHaveBeenCalled();
+  expect(confirm).not.toHaveBeenCalled();
+  const queued = control.onmessage!;
+  if (mode === '无法解读') control.onmessageerror!(new MessageEvent('messageerror'));
+  else control.onmessage!(new MessageEvent('message', { data: mode === '信号错误' ? 1 : true }));
+  queued.call(control, new MessageEvent('message', { data: true }));
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(mode === '完成');
+  expect(data.close).toHaveBeenCalledOnce();
+  expect(control.onmessage).toBeNull();
+  expect(control.onmessageerror).toBeNull();
+});
+
+/** 已就绪的 11、未提供私有端口或没有数据通道时直接关闭，不引入延迟或新的计时器。 */
+test('已就绪的 RTP、旧式无确认和纯音频不等待本地信号', () => {
+  const data = { close: vi.fn() };
+  const port = data as unknown as MessagePort;
+  const confirm = vi.fn();
+  closeStartingVideoPort(port, {} as MessagePort, true, confirm);
+  closeStartingVideoPort(port, undefined, false, confirm);
+  closeStartingVideoPort(null, {} as MessagePort, false, confirm);
+  expect(confirm.mock.calls).toEqual([[true], [true], [true]]);
+  expect(data.close).toHaveBeenCalledTimes(2);
   expect(vi.getTimerCount()).toBe(0);
 });
 

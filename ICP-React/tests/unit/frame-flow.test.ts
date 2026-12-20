@@ -144,7 +144,7 @@ test('挂载中换代、停止重入并抛错，仍然只归还旧播放器与�
     throw new Error('设备停止失败');
   });
   rollback();
-  expect(duringStop).toMatchObject({ readyState: 0, closedByRelease: true, failedVideoSetup: true });
+  expect(duringStop).toMatchObject({ readyState: 0, closedByRelease: true });
   expect(retire).toHaveBeenCalledOnce();
   expect(player.stop).toHaveBeenCalledOnce();
   expect(capture.stop).toHaveBeenCalledOnce();
