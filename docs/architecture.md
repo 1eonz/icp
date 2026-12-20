@@ -16,6 +16,14 @@
 
 在播放端，[软件帧 112](../ICP-React/src/sdk/bridge/yuv-draw.ts)和 [VideoFrame 115](../ICP-React/src/sdk/bridge/video-draw.ts)共用连接的待绘位置，取消和归还按类型分开。前者按原序号回复 130，后者关闭当前句柄，不增加 131。定时任务开始后由同步绘制代码接管资源，清理不再按可复用的 `cid` 查找。音频短尾与断档补包由[每路播放队列](../ICP-React/src/sdk/audio/adaptive-output.ts)按设备时钟处理，未改变媒体通知字节或服务器时钟。见[实测与边界](validation.md#待绘撤销与断档恢复)。
 
+### 软件帧从连接交给 WebGL
+
+只对多窗口 .090 的独立候选和带 `--flow` 的工作台组合启用。[装配器](../ICP-React/build/yuv-upload.ts)先核对原播放器的来源分支和三处纹理上传。来源 0 仍从页端 WASM 堆复制。来源 1 来自解码线程消息 112，主线程的连接持有这块紧凑 I420 数据，播放器只在同步绘制期间读取。
+
+[createYuvUpload](../ICP-React/src/sdk/bridge/yuv-upload.ts) 核对原渲染器、模块加载时的上传方法、尺寸和字节范围。未旋转、未开启调试保存、独占完整定长缓冲时，原 WebGL 方法直接用三个子视图提交 Y、U、V。上级替换绘制或上传方法、使用子区间、共享或可调整长度的缓冲等情况继续复制。2D 降级、硬解帧、原采集预览与上级回调都不经过这项优化。没有跨帧缓存，也不要求图形设备完成显示后再确认。
+
+同一连接下的 [visitYuvPlayers](../ICP-React/src/sdk/bridge/yuv-draw.ts) 只调用本批开始时已登记、轮到它时仍在的播放器。前窗抛错时，先让其余有效窗口完成，再抛回首个原异常。`queueYuvDraw` 在 `finally` 中清理并按原序号回一次 130。新窗口从下一帧开始。见[软件帧绘制验证](validation.md#软件帧上传与同批绘制异常)。
+
 ### 共享缩放画布的重置和复用
 
 多窗口 .090 的 [createVideoSurfaces](../ICP-React/src/sdk/bridge/video-surface.ts) 按输入尺寸保存同步缩放用的画布。显示目标仍独立，每个播放器只登记一个尺寸。缩放倍数大于 2 时先画中间表面，再按原变换交给窗口。直接绘制、换尺寸或停止时撤销原登记，最后一位离开才将画布宽度归零。已在同步绘制中时延至 `finally`，重入借用临时画布。
@@ -161,6 +169,10 @@ ICP-React/
 ### 怎样选择入口、编辑和切换画面
 
 [首页](../ICP-React/src/pages/home/index.tsx)分开提供手动 SDK 调试、自动监控演示、独立 UMP 和媒体实验。[工作台](../ICP-React/src/pages/workbench/index.tsx)按旧多窗口 Demo 默认选中统一登录，主动运行演示或已继承登录的次标签页可直接进入监控。PC 左侧查接口或设备，中间按顺序显示接口、输入、执行、输出和监控墙，右侧查日志。窄屏先显示当前表单，通过分区按钮定位目录、画面和记录。使用方式见[操作指南](demo-quick-start.md)。
+
+页面宽度在 761 至 1100 像素时，左侧目录跨两行，日志只占右列。顶部的分区栏和目录各自吸顶，布局为分区栏保留高度，选择接口时按实测栏高判断是否需要回到参数区。760 像素及以下恢复单列。分区跳转只改焦点和滚动位置，不替换容器或重发调用。
+
+[日志面板](../ICP-React/src/pages/workbench/components/log-panel.tsx)的「复制详情」只取当前 `LogEntry.content`。它和详情区共用[脱敏与截断后的字符串](../ICP-React/src/diagnostics/safe-log.ts)，不会回查原始参数或媒体数据。写入失败时只在按钮仍有焦点的情况下选中详情，保留手动复制。重复点击、切换条目、清空和卸载会使旧反馈失效，无法取消浏览器已经接收的写入请求。
 
 多窗口离线免插件页的[手动步骤](../ICP-React/src/pages/workbench/components/monitor-steps.tsx)从本次接口、查询编号和页面快照推导。登录回执与共享线程广播分开到达，焦点只在本次操作号匹配、登录状态已更新且旧控件卸载后移交。次标签、自动演示、轮巡和手动 JSON 按各自入口处理。[执行栏进度](../ICP-React/src/pages/workbench/components/media-status.tsx)复用通话的 `status` 和 `firstDraw`，只定位已有窗口，不改变参数、执行顺序、挂载点或分组规则。
 

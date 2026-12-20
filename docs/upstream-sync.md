@@ -1,5 +1,9 @@
 # 旧工程更新与 React 对照
 
+## 2026-12-21 软件帧绘制与调试台分区
+
+以 `56eeaed` 为起点执行 `git fetch origin main`，本地与远端左右提交数均为 0。`git diff 687af2e..origin/main -- eSDK_JS` 为空，`npm run verify:upstream` 核对 100 个样本，仍只有下文登记的 5 项差异。旧版 Multi-Window 无新增业务需要匹配。本次修改留在独立工程和文档中，未同步覆盖还原目录、运行锁或插件。
+
 ## 2026-12-21 摄像头上行与显示诊断
 
 从 `ae14415` 抓取 `origin` 后与 `origin/main` 同步，`687af2e..origin/main` 的 `eSDK_JS/` 仍无差异。再次核验 100 个上游样本，只有已登记的 5 项差异。无需变更业务映射或复制旧文件。隔离候选仍从同一运行锁装配。当前播放器内联二进制解码后为 12,136,094 字节，SHA-256 与多窗口原件 `worker/wasm/sdk.wasm` 一致，前 12 位 `fbbbb9ed0e3b`。两处 JS 加载器与实例各自独立，替换 Worker 的复编件不改变页端。

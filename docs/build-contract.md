@@ -4,6 +4,46 @@
 
 **默认构建只生成独立 React Demo。** 下文 npm 命令、资源输入和输出路径均以 [ICP-React/](../ICP-React/) 为根。旧源码路径相对同级的只读目录 [eSDK_JS/](../eSDK_JS/)。原 SDK、原 Demo 和业务接入文件按入口整套保留。源码恢复、样本复用、重新编译与正式交付分别记录结果。
 
+## 软件帧上传与同批绘制异常
+
+独立候选和带 `--flow` 的工作台组合增加 `yuv-webgl-input` 和 `yuv-reader-recovery`。先按[独立 SDK 与工作台组合](#独立-sdk-与工作台组合)准备 Demo、RTP 组与默认独立候选。以下操作在本机使用合成输入，不请求真实设备。逐个运行浏览器，避免同时写入报告或争用图形资源。
+
+```powershell
+npm test -- tests/unit/yuv-draw.test.ts tests/unit/yuv-upload.test.ts tests/unit/yuv-timing.test.ts
+foreach ($browser in @('chrome', 'firefox')) {
+  $env:ICP_BROWSER = $browser
+  npm run test:sdk -- --grep '软件帧首窗绘制异常|112 原 WebGL 上传'
+  npm run test:sdk-bridge -- --grep 'WASM 独占 I420|首张软件帧待绘'
+}
+Remove-Item Env:ICP_BROWSER
+```
+
+[独立播放器对照](../ICP-React/tests/e2e/yuv-upload.spec.ts)在同一页面加载两份播放器，用独立 WebGL 画布逐张读回。检查 `dist/reports/yuv-upload-浏览器-播放器摘要前12位.json` 的 `different`、`invalid`、`loans`。打包链的 `wasm-浏览器-分组.json` 中，`frames.yuvUpload` 记录上传的平面总数和引用线程输入的平面数。另查 112 接收与 130 确认。测量脚本只用弱引用识别缓冲，不写入播放器，不保留像素。没有可用 WebGL 的环境不能用此测试证明上传结果。
+
+**同一连接交错测量。** 单独执行以下命令。单路 1080p25 H.264、4 Mbps、无音频，走实际打包的 .090 页端、RTP 线程和 WASM 解码线程。每款浏览器、每个时基分别打开一条连接，在连接内对照六对，交替先后。每段切换后等待 500 ms，再按页面时钟采样 5 秒。
+
+```powershell
+$env:ICP_YUV_COMPARE = '1'
+try {
+  foreach ($browser in @('chrome', 'firefox')) {
+    $env:ICP_BROWSER = $browser
+    foreach ($clock in @('original', 'aligned')) {
+      $env:ICP_YUV_CLOCK = $clock
+      npm run test:sdk-bridge -- --grep '同一连接软解上传交错对照'
+      if ($LASTEXITCODE) { throw "软解对照失败 $browser $clock" }
+    }
+  }
+} finally {
+  Remove-Item Env:ICP_BROWSER, Env:ICP_YUV_COMPARE, Env:ICP_YUV_CLOCK -ErrorAction SilentlyContinue
+}
+```
+
+在 `dist/reports/yuv-compare-浏览器-分组-时基.json` 按 `rows[].pair` 配对。`copy=true` 利用模块加载后替换上传方法的副本保护，`false` 恢复模块加载时的方法。两边都经一层相同的计数代理调用同一个 WebGL 方法，SDK 不读取测试开关。先核对每次绘制上传三个平面、`fromWorker` 分别为 0 和全部，再比较每段 `meanRenderMs` 与 `receiveFps`。`uploadGapMs` 统计稳定段内相邻两次 V 平面上传返回的间隔，P95 按从小到大排列的第 `ceil(间隔数 × 0.95)` 个值取样。该间隔还受喂流、解码和页面调度影响。
+
+`original` 用锁定模拟器，`aligned` 只对该页的模拟器响应应用 [withFeedClock](../ICP-React/build/monitor-clock.ts)。两种时基用同一份 SDK。看 [continuous](../ICP-React/tests/e2e/yuv-timing.ts) 核对整段相邻间隔、累计送帧时差和线程原有的 RTP 跳帧告警。解码线程从首帧后才开始观察。长间隔覆盖预热和切换，报告按源首帧对齐起止时刻，`sent` 统计该区间内的 112 发送数，`ack` 统计页面发出的 130 数。两端用 `performance.timeOrigin` 对齐，浏览器计时精度可能带来少量跨线程负差。
+
+报告同名覆盖，跨版本先另存。回退用[上一批整组清单](validation.md#共享缩放画布重置与恢复)或锁定原件。工作台移除 `--flow` 还会一并退回其它流量和停止保护，不适合作为单项性能对照。
+
 ## 共享缩放画布重置与恢复
 
 按[独立 SDK 与工作台组合](#独立-sdk-与工作台组合)准备好默认候选和 Demo 后，在同一台电脑依次运行以下命令。浏览器试验用合成帧，比对像素和帧句柄，不启动 16 路独立解码。
@@ -122,7 +162,7 @@ Remove-Item Env:ICP_BROWSER, Env:ICP_CALL_ROUNDS, Env:ICP_CALL_COOL_SECONDS
 
 如需减少校验与浏览器同时运行时的测试开销，执行 `npm run test:display`。显式对照可用 `-- --original` 或 `-- --no-surface`。同样通过 `ICP_BROWSER` 和 `ICP_SDK_WALL_HEIGHT` 指定浏览器与高度。独立线程先核对 37 项文件和上级签名，退出后仅将已核验的播放器交给隔离页面。该页只拦截本机虚拟路径，不借用运行中的站点，报告另存 `dist/reports/display-*/`，保护未完成的退出码为 2。两种入口的绘制负载、断言、时长和余量门槛相同，单项入口不检验完整站点路径。
 
-- Windows 持续读取系统计数器。可用物理内存须保持至少 1792 MiB、可提交余量至少 3072 MiB。启动 1080p 时另按本机高压观察预留 3584 MiB，其余档按输入面积折算。计数器丢失或低于底线会停止本次用例，Playwright 记为跳过，不是通过。其它系统只能检查可用物理内存。
+- Windows 持续读取系统计数器。可用物理内存须保持至少 1792 MiB、可提交余量至少 3072 MiB。按[实际启动检查](../ICP-React/tests/e2e/sdk-wall-memory.ts)另留固定 1280 MiB，再按画面面积加 `ceil(2304 × (高度 / 1080)²)` MiB。360p、540p、720p 和 1080p 的启动提交余量下限分别为 4608、4928、5376 和 6656 MiB。计数器丢失或低于底线会停止本次用例，Playwright 记为跳过。其它系统只能检查可用物理内存。
 - 在 `dist/reports/` 查找 `sdk-wall-浏览器-分组[-高度].json`，1080p 保留旧名。检查 `at`、`hash`、`resolution`，以及 `memory.samples`、`tail`、`tick` 和 `sample`。启动受阻或中途终止另存 `-incomplete.json`。旧同名完整报告可能早于当前批次，需按时间戳核对。像素断言失败仍保留本轮完整取样数据。
 - 页面渲染机会由 `requestAnimationFrame` 记录，末批读回另以 `performance.now()` 计时。两者均不能代替屏幕实拍。含 16 路真实 RTP 解析和解码的本机合成测试仍按原 `test:wall16` 入口和单独的完整内存保护执行。
 
