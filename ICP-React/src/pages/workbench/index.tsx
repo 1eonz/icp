@@ -38,7 +38,8 @@ import LogPanel from './components/log-panel';
 import Editor from './components/editor';
 import ResponsePanel from './components/response-panel';
 import SessionForm from './components/session-form';
-import { selectCameraWindow } from './monitor-selection';
+import OperationGuide, { type GuideTarget } from './components/operation-guide';
+import { canLocateCamera, selectCameraWindow } from './monitor-selection';
 import styles from './index.module.less';
 
 interface Props {
@@ -206,6 +207,39 @@ export default function Workbench({ session, runtime, demo }: Props) {
     revealSection('device-directory');
   }
 
+  /**
+   * 指引入口只选择已有的目录、表单或画面。不调用服务，不改手填号码、JSON 草稿和日志筛选。
+   * 明确返回点呼或会议时带回其实际窗口，让用户能找到对应的挂断或离会按钮。
+   */
+  function jumpFromGuide(target: GuideTarget) {
+    let section = 'operation';
+    if (target === 'directory' || target === 'devices') {
+      setApiDirectory(target === 'directory');
+      section = 'device-directory';
+    } else if (target === 'logs') {
+      section = 'debug-log';
+    } else if (target === 'wall') {
+      // 已有画面时无需切换当前编辑的接口。只有墙被收起时才通过原监控表单使它可见。
+      if (!showWall) chooseMethod('video.monitorVideo');
+      section = 'monitor-wall';
+    } else if (target === 'login') {
+      setApiDirectory(true);
+      chooseMethod('auth.unifiedLogin');
+    } else {
+      setAdvanced(false);
+      if (target === 'monitor') chooseMethod('video.monitorVideo');
+      else {
+        const phone = target === 'phone';
+        const call = state.calls.find((row) => isActive(row) && row.preview === (phone ? 'video' : 'conference'));
+        const index = call ? monitorHosts(state).indexOf(call.container) : -1;
+        if (index >= 0) setSlot(index);
+        chooseMethod(phone ? 'video.dialVideo' : 'conf.joinConf');
+      }
+    }
+    // 等 React 完成隐藏区切换，再按新布局定位。移动端和桌面都把键盘焦点交给目标分区。
+    requestAnimationFrame(() => revealSection(section));
+  }
+
   /** 从目录选择设备只更新监控表单与选框。重复点击可回到原路，不自动发起或释放业务。 */
   function chooseDevice(to: string, revealWindow: boolean) {
     setAdvanced(false);
@@ -328,9 +362,16 @@ export default function Workbench({ session, runtime, demo }: Props) {
         ) : (
           <span>{state.mode}</span>
         )}
-        <span>
-          {mock ? '本地样例，不连接服务器或 MSP。切换模式将刷新。' : '原版联调可能连接真实服务，仅使用获准的测试环境。'}
-        </span>
+        <div className={styles.modeHint}>
+          {canLocateCamera(state) && services && (
+            <OperationGuide state={state} monitorSelected={method === 'video.monitorVideo'} onJump={jumpFromGuide} />
+          )}
+          <span>
+            {mock
+              ? '本地样例，不连接服务器或 MSP。切换模式将刷新。'
+              : '原版联调可能连接真实服务，仅使用获准的测试环境。'}
+          </span>
+        </div>
         <div className={styles.spacer} />
         {mock && (
           <Button
@@ -362,7 +403,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
       </div>
       {mock && state.profile === 'ump' && (
         <div className={styles.note}>
-          此页回放 UMP 底层接口样例。要按旧版 Multi-Window 操作或查看 16 路监控，请进入
+          独立 UMP 提供 4 个窗口。要按旧版 Multi-Window 操作或查看 16 路监控，请在新标签页打开
           <a href="../../sdk/multi/index.html" target="_blank" rel="noreferrer">
             多窗口 SDK ↗
           </a>

@@ -152,6 +152,148 @@
     gap: 6px;
   }
 }
+// 指引与模式说明共用原工具栏位置。小屏保留首屏登录按钮，避免额外挤出一行。
+.modeHint,
+.guideLink {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.guideLink {
+  flex-shrink: 0;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  border: 0;
+  padding: 0 2px;
+  min-height: 32px;
+  color: @accent;
+  background: transparent;
+  &:hover {
+    text-decoration: underline;
+  }
+}
+// 浏览器顶层对话框不移动正在播放的容器。限制高度并让内部滚动，底层页面保留原滚动位置。
+.guide {
+  // 显式保留 calc，避免 Less 把百分比与像素提前相减，导致 320px 手机只剩 76% 屏宽。
+  width: min(552px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 28px);
+  margin: auto;
+  padding: 0 20px 20px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid @line;
+  border-radius: 10px;
+  color: @ink;
+  background: white;
+  font-size: 14px;
+  line-height: 1.5;
+  text-align: left;
+  &::backdrop {
+    background: fade(@panel, 56%);
+  }
+  h2 {
+    font-size: 18px;
+  }
+  h3 {
+    margin: 16px 0 2px;
+    font-size: 15px;
+  }
+  p,
+  small {
+    display: block;
+    color: @quiet;
+    font-size: 13px;
+  }
+  button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: transparent;
+    color: @ink;
+    text-align: left;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 9px;
+    line-height: inherit;
+    scroll-margin-block: 64px 8px;
+    &:hover {
+      background: #f4f7ff;
+    }
+    &:focus-visible {
+      outline: 2px solid @accent;
+      outline-offset: -2px;
+    }
+  }
+  .guideHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    position: sticky;
+    top: 0;
+    padding-block: 12px 6px;
+    background: white;
+    z-index: 1;
+    button {
+      min-height: 36px;
+      min-width: 36px;
+      justify-content: center;
+    }
+  }
+  @media (max-width: 540px) {
+    padding: 0 12px 12px;
+    button {
+      gap: 8px;
+    }
+  }
+}
+// 建议位置由当前会话推导。保留步骤编号和文字，避免只靠颜色表达状态。
+.guideSteps,
+.guideTasks {
+  display: grid;
+  margin-top: 8px;
+  gap: 4px;
+  button {
+    > span:last-child {
+      margin-inline-start: auto;
+      color: @quiet;
+      font-size: 12px;
+    }
+    &[aria-current='step'] {
+      background: @selected;
+      border-color: #b1c8fe;
+      color: @accent;
+      b {
+        background: @accent;
+        color: white;
+      }
+    }
+  }
+  b {
+    display: grid;
+    place-content: center;
+    min-width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: #eff3f9;
+    color: @quiet;
+  }
+  em {
+    margin-inline-start: 10px;
+    font-size: 12px;
+    font-style: normal;
+  }
+}
+.guideTasks {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  button {
+    border-color: @line;
+  }
+  @media (max-width: 540px) {
+    grid-template-columns: 1fr;
+  }
+}
 .connect,
 .note {
   padding: 13px 20px;
@@ -221,6 +363,8 @@
   display: grid;
   // 多窗口免插件增加轮巡，离线额外提供音量和位置。中等宽度先去图标，保留完整业务名。
   @media (min-width: 761px) and (max-width: 1320px) {
+    // 平板上四字业务名比音量、位置需要更多空间，先按文字长度分配再均分余量。
+    grid-auto-columns: minmax(max-content, 1fr);
     &:has(button:nth-child(8)) button span {
       display: none;
     }
@@ -1284,9 +1428,14 @@
     flex-wrap: wrap;
     // 平板横屏为说明文字留两行宽度，不把最后一个入口挤到下一行。
     @media (min-width: 761px) {
-      > span:nth-child(2) {
+      .modeHint {
         flex: 1 1 140px;
         line-height: 1.5;
+        @media (max-width: 940px) {
+          flex-direction: column;
+          align-items: flex-start;
+          gap: 0;
+        }
       }
       .spacer {
         display: none;
@@ -1404,10 +1553,15 @@
       padding-inline: 9px;
     }
   }
-  .bar > span:nth-child(2) {
+  .bar .modeHint {
     order: 4;
     grid-column: 1/-1;
     width: 100%;
+    gap: 6px;
+    line-height: 1.5;
+    .guideLink {
+      min-height: 28px;
+    }
   }
   .layout {
     grid-template-columns: minmax(0, 1fr);

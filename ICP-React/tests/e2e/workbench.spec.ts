@@ -1118,6 +1118,112 @@ test('离线按通话号挂断、退出组呼、查音量与位置订阅不打�
   await expect(page.locator('canvas')).toHaveCount(0);
 });
 
+/** 从指引跳转只改视图和焦点。逐次核对请求数，避免把选中监控误当成已经调用。 */
+test('操作指引按会话定位下一步，保留监控画面、日志和接口草稿', async ({ page }) => {
+  await page.goto(sdk);
+  const help = page.getByRole('button', { name: '操作指引', exact: true });
+  const dialog = page.getByRole('dialog', { name: '多窗口操作指引' });
+  const requests = page.getByTestId('event-feed').locator('[data-phase="request"]');
+  const action = (name: string) => page.getByRole('button', { name, exact: true }).press('Enter');
+  const show = async (step: string) => {
+    await help.press('Enter');
+    await expect(dialog.locator('[aria-current="step"]')).toHaveAccessibleName('定位到' + step);
+  };
+  await show('登录');
+  await page.screenshot({ path: 'dist/reports/' + prefix + 'operation-guide.png' });
+  await page.keyboard.press('Tab');
+  await expect(dialog.getByRole('button', { name: '定位到登录' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(help).toBeFocused();
+  await expect(requests).toHaveCount(0);
+  await action('离线登录');
+  await expect(page.getByText('登录成功', { exact: true })).toBeVisible();
+  await show('选择摄像头');
+  await action('定位到选择摄像头');
+  await expect(page.locator('#device-directory')).toBeFocused();
+  await expect(requests).toHaveCount(1);
+  await action('查询摄像头');
+  await page
+    .getByTestId('camera-list')
+    .getByRole('button', { name: /园区大道/ })
+    .press('Enter');
+  await show('开始监控');
+  await action('定位到开始监控');
+  await expect(page.locator('#operation')).toBeFocused();
+  await expect(page.getByLabel('目标号码')).toHaveValue('8801002');
+  await expect(requests).toHaveCount(2);
+  await action('开始监控');
+  await expect(page.getByTestId('monitor-stage')).toContainText(/首绘 \d+ ms/);
+  const canvas = await page.locator('canvas').elementHandle();
+  await action('编辑 JSON');
+  const draft = page.getByLabel('接口参数 JSON');
+  await draft.fill('{"to":"00025"}');
+  for (const [task, id] of [
+    ['查看或释放画面', 'monitor-wall'],
+    ['查回执和事件', 'debug-log'],
+    ['找接口', 'device-directory'],
+  ]) {
+    await show('查看或释放画面');
+    await action('定位到' + task);
+    await expect(page.locator('#' + id)).toBeFocused();
+    await expect(draft).toHaveValue('{"to":"00025"}');
+    expect(await canvas.evaluate((node) => node.isConnected)).toBe(true);
+    await expect(requests).toHaveCount(3);
+  }
+  await expect(page.getByTestId('api-list')).toBeVisible();
+  await action('释放窗口 1');
+  await expect(page.locator('canvas')).toHaveCount(0);
+});
+
+/** 窄屏和旧入口分开核对。独立 UMP 只提供切换链接，不能让旧插件或原版页面接入离线指引。 */
+test('操作指引在小屏可用，点呼或会议切换窗口后仍能回到原通话', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const help = page.getByRole('button', { name: '操作指引', exact: true });
+  for (const entry of [ump, sdk + '?mode=window', sdk + '?mode=wssflow']) {
+    await page.goto(entry);
+    await expect(page.getByRole('button', { name: '离线登录' })).toBeEnabled();
+    await expect(help).toHaveCount(0);
+    if (entry === ump) {
+      const link = page.getByRole('link', { name: /多窗口 SDK/ });
+      await expect(link).toHaveAttribute('href', '../../sdk/multi/index.html');
+      await expect(link).toHaveAttribute('target', '_blank');
+    }
+  }
+  await page.goto(sdk);
+  await page.getByRole('button', { name: '离线登录', exact: true }).click();
+  await expect(page.getByText('登录成功', { exact: true })).toBeVisible();
+  const dialog = page.getByRole('dialog');
+  const choose = async (task: string) => {
+    await help.click();
+    const button = dialog.getByRole('button', { name: '定位到' + task, exact: true });
+    await button.scrollIntoViewIfNeeded();
+    await expect(button).toBeInViewport({ ratio: 1 });
+    expect(await dialog.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await button.click();
+    await expect(page.locator('#operation')).toBeFocused();
+  };
+  const requests = page.getByTestId('event-feed').locator('[data-phase="request"]');
+  let count = 1;
+  for (const [name, start, stop] of [
+    ['视频电话', '发起点呼', '挂断点呼'],
+    ['视频会议', '加入会议', '离开会议'],
+  ] as const) {
+    await choose(name);
+    const slot = page.getByLabel('播放窗口');
+    await slot.selectOption('15');
+    await expect(requests).toHaveCount(count);
+    await page.getByRole('button', { name: start, exact: true }).click();
+    await slot.selectOption('1');
+    await choose(name);
+    await expect(slot).toHaveValue('15');
+    await expect(requests).toHaveCount(++count);
+    await page.getByRole('button', { name: stop, exact: true }).click();
+    await expect(page.getByTestId('monitor-stage')).toContainText('已释放');
+    await expect(requests).toHaveCount(++count);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+});
+
 /** 从旧 Demo 的默认鉴权开始，实际点过登录、查询、播放、查看当前调用及挂断。每个阶段单独验收。 */
 test('旧版菜单手动登录、摄像头查询、监控和输出定位可仅用键盘完成', async ({ page }) => {
   await page.goto('./');
