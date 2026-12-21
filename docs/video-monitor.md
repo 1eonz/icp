@@ -11,8 +11,8 @@
 | 请求监控 | [monitorVideo](../eSDK_JS/JS_SDK/ICPSDK_Dispatch_Video.js#L449) | 哪些参数交给服务器？为什么回执里还没有画面？ |
 | 接收与排队 | [RTP Worker 的 onmessage](../eSDK_JS/JS_SDK/NoPlugin/install/worker/rtp.handle.worker.js#L456) | 浏览器收到的是视频包还是完整画面？ |
 | 组装压缩数据 | [PushVideoRTPPacket](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm/web_player_wasm.cpp#L636) | 什么条件触发上一组包的处理？ |
-| 解码 | [handleDemuxData](../eSDK_JS/JS_SDK/NoPlugin/install/worker/video.play.worker.js#L779) 和 [VideoDecoder](../eSDK_JS/JS_SDK/NoPlugin/install/worker/webcodecs.js#L132) | 提交压缩数据后，何时拿到可绘制的帧？ |
-| 绘制与释放 | [页面消费帧](../eSDK_JS/JS_SDK/NoPlugin/ICPSDK_Dispatch_NoPlugin.js#L1106) 和 [播放器 handleFrame](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm-player/lib/player/video-player.js#L1479) | 谁绘制，谁释放，谁通知解码线程？ |
+| 解码 | [handleDemuxData](../eSDK_JS/JS_SDK/NoPlugin/install/worker/video.play.worker.js#L802) 和 [VideoDecoder](../eSDK_JS/JS_SDK/NoPlugin/install/worker/webcodecs.js#L132) | 提交压缩数据后，何时拿到可绘制的帧？ |
+| 绘制与释放 | [页面消费帧](../eSDK_JS/JS_SDK/NoPlugin/ICPSDK_Dispatch_NoPlugin.js#L1334) 和 [播放器 handleFrame](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm-player/lib/player/video-player.js#L1638) | 谁绘制，谁释放，谁通知解码线程？ |
 
 ### 1. 一帧可以分成多个包
 
@@ -29,10 +29,10 @@ RTP 是实时传输协议。假设一帧 H.264 画面被拆成三个包，下一
 
 ### 2. 为什么有 WebCodecs 还会加载 WASM
 
-WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收压缩视频数据块。网络送来的 RTP 分片要先去掉包头、重新组装，才能送入解码器。项目把这部分处理放在 WebAssembly（WASM）模块中，所以 [初始化解码 Worker](../eSDK_JS/JS_SDK/NoPlugin/install/worker/video.play.worker.js#L1155) 时，即使选择了 WebCodecs，也会加载 WASM。
+WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收压缩视频数据块。网络送来的 RTP 分片要先去掉包头、重新组装，才能送入解码器。项目把这部分处理放在 WebAssembly（WASM）模块中，所以 [初始化解码 Worker](../eSDK_JS/JS_SDK/NoPlugin/install/worker/video.play.worker.js#L1161) 时，即使选择了 WebCodecs，也会加载 WASM。
 
 - **WebCodecs 路径**将压缩数据包装成 `EncodedVideoChunk`，调用 [decoder.decode](../eSDK_JS/JS_SDK/NoPlugin/install/worker/webcodecs.js#L350) 提交。解码器随后通过 `output` 回调交出 `VideoFrame`。浏览器可能采用硬件或软件解码。
-- **WASM 软解路径**在模块里解码，通过 [handleYUVData](../eSDK_JS/JS_SDK/NoPlugin/install/worker/video.play.worker.js#L601) 交出像素数据。Y 表示亮度，U、V 表示色度。页面需要结合宽、高和像素布局才能正确绘制。
+- **WASM 软解路径**在模块里解码，通过 [handleYUVData](../eSDK_JS/JS_SDK/NoPlugin/install/worker/video.play.worker.js#L624) 交出像素数据。Y 表示亮度，U、V 表示色度。页面需要结合宽、高和像素布局才能正确绘制。
 
 **为什么丢帧后可能要等关键帧？** 许多压缩帧仅记录相对参考画面的变化。如果参考帧丢失，后面的差异数据可能无法还原完整画面。解码器重新配置时还需要相应的编码参数。可对照 [等待关键帧的逻辑](../eSDK_JS/JS_SDK/NoPlugin/install/worker/webcodecs.js#L337)，观察此时数据包仍在到达，解码输出却可能暂时为零。
 
@@ -40,13 +40,13 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 假设每秒解码 25 帧，主线程每秒只来得及处理 15 帧。若每帧都排队、不限流也不丢弃，10 秒后就会积压 100 帧。紧凑存储的 8 位 I420 画面每四个像素有四个亮度样本和两个色度样本。单帧 1080p 数据量约为 `1920 × 1080 × 1.5 = 3,110,400` 字节，100 帧约 297 MiB。这是帮助理解数量级的假设，实际占用还取决于对齐、共享、解码器和显存。
 
-[Worker 发送 VideoFrame](../eSDK_JS/JS_SDK/NoPlugin/install/worker/video.play.worker.js#L688) 时把帧放进转移列表，接收方接手资源。页面使用完帧需要释放它。另一个独立动作是向 Worker 发送消费确认（ACK），让它知道可以继续发送。释放解决资源占用，确认控制发送节奏。此处 ACK 只说明页面处理完这条消息，无法证明屏幕已经显示了这一帧。
+[Worker 发送 VideoFrame](../eSDK_JS/JS_SDK/NoPlugin/install/worker/video.play.worker.js#L719) 时把帧放进转移列表，接收方接手资源。页面使用完帧需要释放它。另一个独立动作是向 Worker 发送消费确认（ACK），让它知道可以继续发送。释放解决资源占用，确认控制发送节奏。此处 ACK 只说明页面处理完这条消息，无法证明屏幕已经显示了这一帧。
 
-读 [确认处理](../eSDK_JS/JS_SDK/NoPlugin/install/worker/video.play.worker.js#L1331) 时，可以给这段判断配上这样的注释。
+读 [确认处理](../eSDK_JS/JS_SDK/NoPlugin/install/worker/video.play.worker.js#L1361) 时，可以给这段判断配上这样的注释。
 
 > 主线程首次返回确认后，才启用在途帧限制，以兼容不会发送确认的旧页面。若第 7 帧超时后已放行第 8 帧，迟到的第 7 帧确认不能解除第 8 帧的限制。没有序号的确认保留现有兼容分支。这里的序号标识一次跨线程发送，与 RTP 包序号分开计数。
 
-可对照 [源码中的确认发送点](../eSDK_JS/JS_SDK/NoPlugin/ICPSDK_Dispatch_NoPlugin.js#L1161) 与 [多窗口 Demo 副本](../eSDK_JS/JS_DEV/Multi-Window/html/js/huaweiSDK/ICPSDK_ALL.js#L5652)。多窗口打包链实测会关闭 WebCodecs 帧，没有发出对应的 131。WASM 路径能观察到 YUV 消费确认 130。这里的 112、115、130、131 都是本项目的消息编号。
+可对照 [源码中的确认发送点](../eSDK_JS/JS_SDK/NoPlugin/ICPSDK_Dispatch_NoPlugin.js#L1399) 与 [多窗口 Demo 副本](../eSDK_JS/JS_DEV/Multi-Window/html/js/huaweiSDK/ICPSDK_ALL.js#L5652)。多窗口打包链实测会关闭 WebCodecs 帧，没有发出对应的 131。WASM 路径能观察到 YUV 消费确认 130。这里的 112、115、130、131 都是本项目的消息编号。
 
 ### 4. 逐帧确认为什么可能让视频更卡
 
@@ -530,6 +530,17 @@ Chrome [这轮对照](validation.md#软解上传与合成源的两种时钟)里�
 3. 解码线程执行原有的异步清理。主线程收到确认或处理失败、超时后终止这只线程，再由同文件的 `createVideoStopSignal` 向本次 RTP 控制端口发送一次布尔值。RTP 关闭旧数据端口后再确认。若端口已失效，原来的超时仍能回收线程。全程不按号码查找后来重开的连接。
 
 **如何复查？** 运行[停止回归](build-contract.md#视频建链与登记后失败)。在 [closeAfterMount](../ICP-React/tests/e2e/call-probe.ts) 中，挂断分别发生在同一调用栈、微任务和下一次定时任务。核对 `video-mounted` 报告中的 `sent`、`acknowledged`、`stopped` 和 `remaining`。前三项都是 2 仍可能出现最后一项为 1 的情况。浏览器列出的线程也可能已无法执行脚本，不能据此测得它还占用多少内存。查看[Firefox 反例与控制变量](validation.md#挂载后立即挂断)。
+
+## 57. 同一帧送到多个窗口时由谁关闭
+
+本节只读 `f452c4a` 补齐的旧工程分散源码。旧 Demo 的多窗口副本与 React 锁定运行件仍是此前版本。
+
+1. **选择通道。** 解码 Worker 的 [notifyDecodeTierChanged](../eSDK_JS/JS_SDK/NoPlugin/install/worker/video.play.worker.js#L341) 发内部消息 132。档位 1 表示 WebCodecs 选中软解偏好，档位 2 表示将转入 WASM。偏好无法证明浏览器底层实际使用的硬件。该消息不改变 RTP 数据、服务器或 MSP 请求，也不设置帧率。
+2. **显示和关闭。** 消息 115 将一张 `VideoFrame` 转给主线程。[页面的逐窗绘制](../eSDK_JS/JS_SDK/NoPlugin/ICPSDK_Dispatch_NoPlugin.js#L1334)调用 `handleFrame(frame, false)`。第二个参数让各窗口借用这张帧。若第一个窗口就关闭，第二个窗口拿到的宽高会变成零。页面最后在 `finally` 关闭一次并回送 131，跳过某一路或绘制异常也要完成。消息 112 的紧凑 YUV 像素另回送 130。
+3. **切换和重画。** [installGLFrameRenderer](../eSDK_JS/JS_SDK/NoPlugin/ICPSDK_Dispatch_NoPlugin.js#L88) 复用原来的顶点及坐标缓冲，Y、U、V 使用纹理单元 0、1、2，单张视频帧使用 3。绘制结束还原原程序及活动纹理单元，避免再切到 YUV 后颜色错乱。缩放首次生效后，连续拖动结束等 200 ms 再按最终尺寸刷新，[重绘](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm-player/lib/player/video-player.js#L865)使用现有纹理、临时位图或独立像素，不延长 `VideoFrame` 的生命期。
+4. **恢复和停流。** 上下文丢失时，[单路恢复](../eSDK_JS/JS_SDK/NoPlugin/ICPSDK_Dispatch_NoPlugin.js#L228)用主线程定时器等待 500 ms 后尝试重建，失败按秒增加间隔，最长 5 秒。重试期间跳过该窗口的帧，其他窗口继续。成功后恢复绘制。[销毁渲染器](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm-player/lib/player/video-player.js#L1300)先取消重试和尺寸任务，再解绑监听、释放上下文与本路节点。重建的是显示通道，压缩帧解码依赖没有改变。
+
+运行[双浏览器测试](validation.md#旧工程补齐验证)，在 [sendFrame](../ICP-React/tests/baseline/media.ts) 观察 `closed` 和 `answers`。同一帧被两个窗口看到，只会让这两个计数分别增加一次。16 窗口用例检查独立上下文和像素，不测解码吞吐量。
 
 ## 不改代码也能做的阅读练习
 

@@ -2,7 +2,13 @@
 
 2026-12-21 · 免插件 SDK 和调试工具 · [独立工程使用说明](../ICP-React/README.md)
 
-**React 工程位于 `ICP-React/`，与只读还原目录 `eSDK_JS/` 同级。** 单工程统一管理适配层、会话、业务、Demo、原运行文件和媒体实验。React 负责调试页面，原 SDK 继续负责业务和通信，原播放器负责真实媒体。上级应用继续按原路径引入原文件，无需安装 React、npm 或改调用方式。
+**免插件 SDK 后续以 `ICP-React/` 为维护入口，`eSDK_JS/` 为兼容基线。** 旧工程平时只读，2026-12-21 按授权[补齐五份代码并重建播放器](upstream-sync.md#2026-12-21-补齐多窗口兼容基线)。React 负责编排调试页面，SDK 负责业务、通信和媒体。插件模式继续使用原 SDK，上级应用按原路径加载文件，无需安装 React、npm 或更改调用方式。
+
+### 完整 SDK 源码化的含义
+
+现有优化已经有可编辑的 TypeScript 模块，构建仍需在锁定的旧脚本中定位并替换部分代码。源码化指逐步让页端、传输 Worker、解码 Worker 和播放器由可维护的模块直接构建，保留原脚本类型、导出、路径和回调语义。比如这次旧版播放器能从 `lib` 复编，但 React 候选中的播放器改件仍通过 [player-candidate.ts](../ICP-React/build/player-candidate.ts) 装配。
+
+**本次没有启动整套迁移。** 若决定启动，第一步应只选一个模块，先复现当前行为并验证可回退。随后再按模块迁移，逐批对照消息字段、调用顺序、错误回调、绘制和停流释放。编解码算法改造、切换 Demo 默认运行件、替换上级应用文件和正式发布各自独立验收。
 
 首版已打通多窗口的离线登录、摄像头查询、监控、事件、释放和重开。原 SDK 与独立 UMP 有各自的联调入口，已分层验证页端、共享线程与原媒体样本，仍需真实接口和设备验收。具体文件和命令见[构建与交付规范](build-contract.md)，测试边界见[验证记录](validation.md)。
 
@@ -170,7 +176,7 @@ ICP-React/
 1. **选入口和环境。** 导航页只展示入口。开发优先使用模拟数据。选择真实联调后再加载对应组合、请求必要权限和连接。保留原配置的缺省规则，页面不要猜测服务器、端口或账号。
 2. **准备运行环境。** 先提供原脚本需要的挂载点、全局依赖和语言环境，再按入口加载。新 SDK 页由一个启动函数负责构造，不同时执行会自动构造的旧 `script.js`。UMP 页让 UMP 完成自己的内部初始化。具体依赖见[交付规范](build-contract.md#三资源解析与加载)。
 3. **建立页面级会话。** 一个文档、一个运行组合、一个初始化过程。并发调用复用同一次初始化。把“脚本就绪、SDK 握手、登录状态、通话状态”分开。新标签可能继承登录态，不自动重登。失败后先辨明已创建的对象，再决定重试或整页重载，避免定时重复构造。
-4. **分发事件。** 先挂本地监听，再按该版本握手时机向 SDK 注册。[注册逻辑](../eSDK_JS/JS_SDK/JSSDK_interface/ICPSDK_ALL.js#L2709)在初始化前可能直接返回，并按 `eventType + eventName` 保存回调。同一事件保留一个底层订阅，向多个组件分发。原 Demo 的直接注册路径及媒体专用回调要分别核对，避免重复注册或覆盖内置处理。
+4. **分发事件。** 先挂本地监听，再按该版本握手时机向 SDK 注册。[注册逻辑](../eSDK_JS/JS_SDK/JSSDK_interface/ICPSDK_ALL.js#L2733)在初始化前可能直接返回，并按 `eventType + eventName` 保存回调。同一事件保留一个底层订阅，向多个组件分发。原 Demo 的直接注册路径及媒体专用回调要分别核对，避免重复注册或覆盖内置处理。
 5. **结束与清理。** 组件卸载只清理自己的订阅、定时器和视图资源。活动窗口跨面板切换保持挂载。用户明确停止时调用原释放接口，等释放事件或按原失败路径处理后再回收节点。页面关闭遵循原握手和移交逻辑。主窗口登出、关闭标签、隐藏面板是三种动作。
 
 会话由 [app/main.tsx](../ICP-React/src/app/main.tsx) 在 React 树外创建，以 props 传递稳定引用。[useWorkbench](../ICP-React/src/hooks/use-workbench.ts) 用 `useSyncExternalStore` 订阅低频状态快照。播放器、DOM 用稳定的 ID 和 ref 对接。页面离开时解绑观察者、撤销延迟任务，后退缓存恢复时重新握手。原 SDK 自己处理注销。开发模式的严格检查和返回重进已纳入测试，真实业务会话中的热更新仍应避免。
@@ -218,7 +224,7 @@ ICP-React/
     → 播放器绘制与释放 → 页面只观察每路状态和统计
 ```
 
-- [页端方法](../eSDK_JS/JS_SDK/JSSDK_interface/ICPSDK_ALL.js#L1379)可能同步拒绝重复容器，返回 `rsp: "-2"`。进入 Worker 后，[多窗口免插件重复监控同一目标](../eSDK_JS/JS_SDK/ICPSDK_Dispatch_Video.js#L405)可返回 `"-5"`。单窗口 `explore_one` 有自己的重复监控处理和数量限制。不能合并成通用去重规则。
+- [页端方法](../eSDK_JS/JS_SDK/JSSDK_interface/ICPSDK_ALL.js#L1403)可能同步拒绝重复容器，返回 `rsp: "-2"`。进入 Worker 后，[多窗口免插件重复监控同一目标](../eSDK_JS/JS_SDK/ICPSDK_Dispatch_Video.js#L405)可返回 `"-5"`。单窗口 `explore_one` 有自己的重复监控处理和数量限制。不能合并成通用去重规则。
 - [多窗口样本](../eSDK_JS/JS_DEV/Multi-Window/html/js/huaweiSDK/worker.js#L25358)和[请求构造源码](../eSDK_JS/JS_SDK/ICPSDK_Dispatch_Video.js#L449)均由 SDK 发起 `PUT /sdkserver/v1/video/{isdn}`。`opt`、`to`、`param` 及 `fmt`、`mute`、`confirm`、`camera`、`videooffer`、`reqId` 按原始类型和省略规则传递。`reqId` 由原逻辑关联标签页。表单尤其要区分字符串 `"0"`、数字 `0`、空串和未提供。原生 SDK 和 UMP 的入参分别建模。
 - SDK 会改写部分参数，例如[保存并删除配置回调](../eSDK_JS/JS_DEV/Multi-Window/html/js/huaweiSDK/ICPSDK_ALL.js#L835)。每次调用按契约构造独立参数，包含会被改写的嵌套对象。保留函数、文件、二进制引用。禁用 JSON 序列化式深拷贝。
 - 普通 Promise 请求优先扁平的 `.then()`、`.catch()`、`.finally()`。只有已验证单次结束的操作才在新内部服务适配为 Promise。原接口保留同步返回和回调时序。状态通知、持续事件、媒体流各走原有通道。组件用本地操作序号忽略过期展示结果，不能吞掉释放事件或改变对外返回。
@@ -248,7 +254,7 @@ ICP-React/
 
 | 顺序 | 现有证据与待验证问题 | 隔离实验与判断依据 |
 | --- | --- | --- |
-| 1. 核对每路在途帧 | 多窗口 [Worker](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/video.play.worker.js#L1366)支持消费确认 `DEMUX_DATA_ACK`，对应[页面副本](../eSDK_JS/JS_DEV/Multi-Window/html/js/huaweiSDK/ICPSDK_ALL.js#L5652)未看到配套发送。[另一份源码](../eSDK_JS/JS_SDK/NoPlugin/ICPSDK_Dispatch_NoPlugin.js#L1161)有发送逻辑 | 先确认实际走的是 `VideoFrame` 还是 YUV 分支，记录发送、消费、确认、超时与丢帧。获准后对照同版本配套确认机制，核对慢绘制、迟到确认、旧页无确认时的行为 |
+| 1. 核对每路在途帧 | 多窗口 [Worker](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/video.play.worker.js#L1366)支持消费确认 `DEMUX_DATA_ACK`，对应[页面副本](../eSDK_JS/JS_DEV/Multi-Window/html/js/huaweiSDK/ICPSDK_ALL.js#L5652)未看到配套发送。[另一份源码](../eSDK_JS/JS_SDK/NoPlugin/ICPSDK_Dispatch_NoPlugin.js#L1399)有发送逻辑 | 先确认实际走的是 `VideoFrame` 还是 YUV 分支，记录发送、消费、确认、超时与丢帧。获准后对照同版本配套确认机制，核对慢绘制、迟到确认、旧页无确认时的行为 |
 | 2. 收齐资源生命周期 | 画面停止后，帧、解码器、音频、定时器、事件和 Worker 可能仍有持有方 | 逐路跟踪创建与销毁，覆盖绘制失败、丢帧、切流、断流和重进。由最后持有者释放或转移 `VideoFrame`，停止单路不得终止其他页仍依赖的共享线程 |
 | 3. 减少复制与排队 | [多窗口解码线程](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/video.play.worker.js#L688)含临时 I420 像素复制分支。解码可用不等于硬件加速已生效 | 用同一输入比较直接转移帧与复制像素的延迟、CPU 和内存。优先限制已解码待绘制帧，拥塞时处理过期画面。压缩帧有参考依赖，丢弃前要设计关键帧恢复和音画同步 |
 | 4. 降低每路线性内存 | 当前多窗口胶水代码中单线程初始线性内存配置为 512 MiB，多线程为 1,024 MiB。WebCodecs 路径也会加载 WASM 处理 RTP | 区分 WASM 线性内存容量、进程常驻内存、JS 堆和显存。先测使用峰值和实例数，再评估拆分轻量组帧模块、延迟加载软解或调整初始内存。需要覆盖内存不足、增长、回退与长稳 |
