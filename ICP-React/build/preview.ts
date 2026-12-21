@@ -49,6 +49,9 @@ export function createPreview(base: string, candidates?: ReadonlyMap<string, Buf
 if (import.meta.main) {
   // 诊断构建只承载无声的自动化输入。预览误传该参数时明确中止，不能返回未开启实验的普通站点。
   if (process.argv.includes('--weak-pace')) throw new Error('弱音速率实验仅供本地 test:bridge 静音对照');
+  const integrated = process.argv.includes('--integrated');
+  if (integrated && process.argv.slice(2).some((option) => option !== '--integrated'))
+    throw new Error('源码组合只能整套预览，不与旧版实验开关混用');
   const bridge = process.argv.includes('--bridge');
   const previewMedia = bridge || process.argv.includes('--media');
   const aligned = process.argv.includes('--aligned');
@@ -67,16 +70,25 @@ if (import.meta.main) {
   const playerOffset = 20 * Number(surface) + 40 * Number(speech) + 80 * Number(flow);
   const mediaPort = bridge ? 4175 + Number(transfer) + 2 * Number(capture) + offset + playerOffset : 4174;
   // 校时预览在对应默认端口上增加 10，便于同时打开两个完全隔离的页面对照。
-  const port = Number(process.env.ICP_PORT || (previewMedia ? mediaPort : 4173) + (aligned ? 10 : 0));
+  // 与原版、历史实验使用不同的源，避免同名 SharedWorker 被其它预览复用。
+  const port = Number(
+    process.env.ICP_PORT || (integrated ? 4517 : (previewMedia ? mediaPort : 4173) + (aligned ? 10 : 0)),
+  );
   const base = process.env.ICP_BASE || '/';
-  const candidates = previewMedia
-    ? await (
-        await import('./media-candidate.ts')
-      ).mediaCandidate({ bridge, transfer, capture, wasm, surface, speech, flow })
-    : undefined;
+  if (integrated) {
+    (await import('./inventory.ts')).verifyDemoReceipt(output);
+    (await import('./runtime.ts')).verifyOutput();
+  }
+  const candidates = integrated
+    ? await (await import('./sdk-runtime.ts')).prepareSdkRuntime({ integrated: true })
+    : previewMedia
+      ? await (
+          await import('./media-candidate.ts')
+        ).mediaCandidate({ bridge, transfer, capture, wasm, surface, speech, flow })
+      : undefined;
   const overrides = aligned ? (await import('./monitor-clock.ts')).alignedMonitor(candidates) : candidates;
   const name =
-    (previewMedia ? 'ICP 免插件隔离候选' : 'ICP 联调台') +
+    (integrated ? 'ICP 第一阶段组合联调台' : previewMedia ? 'ICP 免插件隔离候选' : 'ICP 联调台') +
     (transfer ? '（解码输出转移）' : '') +
     (capture ? '（采集保护）' : '') +
     (surface ? '（缩放复用）' : '') +

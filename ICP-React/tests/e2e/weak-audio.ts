@@ -25,7 +25,7 @@ interface Block {
  * 先送 1.2 s 的 200 Hz 弱正弦，再送同峰值弱噪声，等第二批进入追赶后主动挂断。
  * 200 Hz 每 40 ms 恰好 8 个周期，便于同步核对起音、块边界和实际输出基频。
  */
-export async function measureWeakAudio() {
+export async function measureWeakAudio(integrated: boolean) {
   const host = window as unknown as { MspPlayer: new (options: unknown) => LocalPlayer };
   const cid = 893;
   const player = new host.MspPlayer({
@@ -35,7 +35,15 @@ export async function measureWeakAudio() {
     videoFormat: 'h264',
     playerDebug: { isSavedReceivedPCM: false },
     playerConfig: {
-      audioConfig: { inputCodec: 'Int16', channels: 1, sampleRate: 8000, flushTime: 20, audioVolume: 0 },
+      audioConfig: {
+        inputCodec: 'Int16',
+        channels: 1,
+        sampleRate: 8000,
+        flushTime: 20,
+        audioVolume: 0,
+        // 此用例瞬时注入 1.2 秒，单独验证弱音的逐采样保真。默认短队列由积压用例覆盖。
+        ...(integrated ? { maxDelay: 1.5 } : {}),
+      },
       playConfig: { decodeType: true, systemType: 'window' },
       mediaMode: { video: false, audio: true },
     },

@@ -16,7 +16,9 @@ type Host = Window & { MSP_GLOBAL_WASM_INSTANCE?: Wasm; resumeWarmup?: () => Pro
 // 普通预览、单项播放器与两种完整独立 SDK 的测量必须分开落盘，默认仍用锁定版。
 const compact = process.env.ICP_TEST_PAGE_COMPACT === '1';
 const pageCodec = process.env.ICP_TEST_PAGE_CODEC === '1';
-const pageLabel = compact ? 'page64' : 'page';
+// 分开第一阶段源码组合与旧播放器换芯实验。两者同为 64 MiB，但加载器和上层 JS 不同。
+const experiment = compact ? 'page64' : 'page';
+const pageLabel = process.env.ICP_TEST_INTEGRATED === '1' ? 'integrated' : experiment;
 const playerLabel = process.env.ICP_TEST_CANDIDATE === '1' ? 'player' : 'original';
 const label = pageCodec ? pageLabel : playerLabel;
 const initialBytes = (compact ? 64 : 512) * 2 ** 20;

@@ -147,6 +147,8 @@ export function parkVideoOpening({ stage, meeting }: { stage: Stage; meeting: bo
     /** 包含异常退出时的测试夹具清理。实际断言只采用调用本方法之前的轨道和设备状态。 */
     async dispose() {
       continuation();
+      // 上级借出的节点由测试宿主归还，避免影响同一页面上的下一轮。
+      borrowed?.remove();
       capture.stop = originalStop;
       capture._acquireMediaStream = acquire;
       for (const track of stream?.getTracks() ?? []) if (track.readyState !== 'ended') track.stop();

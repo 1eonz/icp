@@ -16,10 +16,19 @@ test(
     const original = hash === playerBaseline;
     // 单项退回只改变中间画布的持有方式，记录为第三组，不能覆盖完整候选和原件的显示开销。
     const noSurface = process.env.ICP_SDK_NO_SURFACE === '1';
-    const group = original ? 'original' : noSurface ? 'per-player' : 'candidate';
+    // 独立标注源码组合，避免相同分辨率与浏览器下覆盖旧候选的显示测试记录。
+    const group =
+      process.env.ICP_TEST_INTEGRATED === '1'
+        ? 'integrated'
+        : original
+          ? 'original'
+          : noSurface
+            ? 'per-player'
+            : 'candidate';
     const pageGroup = process.env.ICP_TEST_PAGE_COMPACT === '1' ? 'page64' : 'page';
     const experiment = process.env.ICP_TEST_PAGE_CODEC === '1' ? pageGroup : 'camera';
-    const label = process.env.ICP_TEST_CAMERA === '1' ? experiment : group;
+    // 组合也使用页端 64 MiB 模块，但整套脚本与历史单项对照不同，分别落盘。
+    const label = group !== 'integrated' && process.env.ICP_TEST_CAMERA === '1' ? experiment : group;
     const reason = await measureDisplay({
       page,
       browser,

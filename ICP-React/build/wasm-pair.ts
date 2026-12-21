@@ -150,6 +150,19 @@ function readGroup(build: WorkerBuild, folder: string) {
   return { responses, binary };
 }
 
+/** 旧候选和第一阶段共用同一对已核验的单线程实现。源码修改后必须同时复编、核验胶水和二进制。 */
+function readRtpPair(folder: string) {
+  const header = readFileSync(within(project, 'src/sdk/wasm/rtp-frame.h'));
+  if (sha256(header) !== '5268380a8b9ba577ea20b475a2bc89a28da0ce99dfa5ef2812c3a64b4c315e76')
+    throw new Error('RTP 源码变更后需重新复编并核对摘要');
+  return readGroup('rtp', folder).responses;
+}
+
+/** 第一阶段只从工程内登记的输入读取，干净检出不要求 Emscripten 或历史实验缓存。 */
+export function integratedWorker() {
+  return readRtpPair(within(project, 'vendor/media'));
+}
+
 /**
  * 仅给本机测试服务返回两个同名响应。普通对照不依赖本地编译工具或产物。
  * 接收暂存目录仅用于 Python 编译成功后、移动到缓存前的复核，不允许越过当前工程缓存。
@@ -162,12 +175,7 @@ export function verifiedWorker(
   if (build === 'original') return original.responses;
   if (within(cache, folder) !== folder || realpathSync(folder) !== folder) throw new Error('复编目录不是本机缓存');
   // 独立校验新源码与产物的对应关系。不把缓存内另一个 64 MiB 文件当作 RTP 优化组。
-  if (build === 'rtp') {
-    const header = readFileSync(within(project, 'src/sdk/wasm/rtp-frame.h'));
-    if (sha256(header) !== '5268380a8b9ba577ea20b475a2bc89a28da0ce99dfa5ef2812c3a64b4c315e76')
-      throw new Error('RTP 源码变更后需重新复编并核对摘要');
-    return readGroup(build, folder).responses;
-  }
+  if (build === 'rtp') return readRtpPair(folder);
   const groups = new Map(compiled.map((key) => [key, readGroup(key, folder)]));
   compareWorkerMemory(groups.get('512')!.binary, groups.get('64')!.binary);
   return groups.get(build)!.responses;

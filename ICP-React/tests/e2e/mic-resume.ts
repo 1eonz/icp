@@ -13,14 +13,26 @@ type Microphone = {
   wasmInstance: unknown;
   recorder: Recorder | null;
   processAudioStream: () => Promise<void>;
+  switchMicrophone: (id: string) => Promise<boolean>;
   stop: () => Promise<void>;
 };
 type Module = { VideoCapture: new (options: object) => Microphone };
 
 /** interrupt 在第一包编码栈内调用真实 stop，普通组仍在整批送完后停止。两组均不回传声音正文。 */
-export async function exerciseMicResume({ path, interrupt = false }: { path: string; interrupt?: boolean }) {
+export async function exerciseMicResume({
+  path,
+  interrupt = false,
+  replace = false,
+}: {
+  path: string;
+  interrupt?: boolean;
+  replace?: boolean;
+}) {
   const { VideoCapture } = (await import(path)) as Module;
   const source = new AudioContext();
+  const devices = navigator.mediaDevices;
+  const enumerate = devices.enumerateDevices;
+  const request = devices.getUserMedia;
   const device = new VideoCapture({ showToast: false, audioSourceType: 'mic', audioOutputFormat: 8, ssrcAudio: 51 });
   const heap = new Int8Array(512);
   const samples: Int16Array[] = [];
@@ -49,11 +61,18 @@ export async function exerciseMicResume({ path, interrupt = false }: { path: str
   };
 
   /** 暂停音频上下文使浏览器不产生额外的采样块。直接调用原录音器的量化完成入口，仍由原逻辑分包。 */
-  async function begin() {
+  async function begin(switchDevice = false) {
     const stream = source.createMediaStreamDestination().stream;
     tracks.push(...stream.getTracks());
-    device.mediaStream = stream;
-    await device.processAudioStream();
+    if (switchDevice) {
+      // 仅替换设备边界，直接执行交付件的完整换麦路径。两次使用同一个采集器和编码器，中途不调用 stop。
+      devices.enumerateDevices = async () => [{ kind: 'audioinput', deviceId: 'next' } as MediaDeviceInfo];
+      devices.getUserMedia = async () => stream;
+      if (!(await device.switchMicrophone('next'))) throw new Error('合成换麦失败');
+    } else {
+      device.mediaStream = stream;
+      await device.processAudioStream();
+    }
     // 录音器在 open 第一次等待 Worklet 模块前就已创建。禁止本测试自行向 onProcess 送入声卡静音，
     // 否则在较慢机器上，被观察的第一包可能已在读取前被真实音频回调消耗。
     const pending = device.recorder?.audioContext;
@@ -82,12 +101,12 @@ export async function exerciseMicResume({ path, interrupt = false }: { path: str
     // 普通组一整包，中途挂断组两整包，二者均剩 159 个样本。后者的第二包和尾部均不允许交给下一次。
     first.onProcess([new Int16Array(interrupt ? 479 : 319).fill(2718)], 1, interrupt ? 60 : 40, 8000, 0);
     if (interrupt && !stopped) throw new Error('没有在首个上行包同步挂断');
-    await (stopped ?? device.stop());
+    if (!replace) await (stopped ?? device.stop());
     const firstCount = samples.length;
-    const next = await begin();
+    const next = await begin(replace);
     const start = samples.length;
     // 重开后直接回放旧录音器已取走的回调，验证它不能认领新录音器。普通对照只检查前一轮的尾部。
-    if (interrupt) first.onProcess([new Int16Array(160).fill(2718)], 1, 20, 8000, 1);
+    if (interrupt || replace) first.onProcess([new Int16Array(160).fill(2718)], 1, 20, 8000, 1);
     next.onProcess([new Int16Array(160).fill(-3141)], 1, 20, 8000, 0);
     await device.stop();
     await Promise.all(closing);
@@ -104,6 +123,10 @@ export async function exerciseMicResume({ path, interrupt = false }: { path: str
       newSamples: fresh.reduce((count, chunk) => count + chunk.filter((value) => value === -3141).length, 0),
     };
   } finally {
+    if (replace) {
+      devices.enumerateDevices = enumerate;
+      devices.getUserMedia = request;
+    }
     await device.stop();
     await Promise.allSettled(closing);
     for (const track of tracks) track.stop();

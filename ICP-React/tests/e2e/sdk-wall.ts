@@ -183,7 +183,7 @@ interface DisplayOptions {
   baseURL: string;
   playerPath: string;
   hash: string;
-  label: 'candidate' | 'per-player' | 'original' | 'camera' | 'page' | 'page64';
+  label: 'integrated' | 'candidate' | 'per-player' | 'original' | 'camera' | 'page' | 'page64';
   directory: string;
   resolution: ReturnType<typeof wallResolution>;
 }

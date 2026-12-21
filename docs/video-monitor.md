@@ -4,6 +4,8 @@
 
 这篇笔记沿当前备份中的 H.264 监控链路读源码。链接指向各阶段的实现，行号按本次备份标注，后续可按函数名查找。备份里的 Demo 和 SDK 源码有版本差异，实际运行时先从浏览器的网络面板确认加载的文件。
 
+**第一阶段新实现** 可先读[第 58 节](#58-为什么包数不能直接代表延迟)至第 63 节。前面的备份与候选案例保留原路径，复查时请先区分 `original-`、`candidate-` 与 `integrated-`。
+
 ## 一帧画面经过哪些地方
 
 | 阶段 | 读哪里 | 读完应该能回答 |
@@ -541,6 +543,85 @@ Chrome [这轮对照](validation.md#软解上传与合成源的两种时钟)里�
 4. **恢复和停流。** 上下文丢失时，[单路恢复](../eSDK_JS/JS_SDK/NoPlugin/ICPSDK_Dispatch_NoPlugin.js#L228)用主线程定时器等待 500 ms 后尝试重建，失败按秒增加间隔，最长 5 秒。重试期间跳过该窗口的帧，其他窗口继续。成功后恢复绘制。[销毁渲染器](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm-player/lib/player/video-player.js#L1300)先取消重试和尺寸任务，再解绑监听、释放上下文与本路节点。重建的是显示通道，压缩帧解码依赖没有改变。
 
 运行[双浏览器测试](validation.md#旧工程补齐验证)，在 [sendFrame](../ICP-React/tests/baseline/media.ts) 观察 `closed` 和 `answers`。同一帧被两个窗口看到，只会让这两个计数分别增加一次。16 窗口用例检查独立上下文和像素，不测解码吞吐量。
+
+## 58. 为什么包数不能直接代表延迟
+
+第一阶段的收包入口是 [queue.js](../ICP-React/src/sdk/noplugin/rtp/queue.js) 和 [VideoPackets.write](../ICP-React/src/sdk/noplugin/lifecycle/rtp-buffer.ts)。RTP 是实时传输协议。视频时标按每秒 90,000 个刻度计，包头的 marker 位在这个 SDK 使用的视频流中表示帧尾。一个高细节关键帧可以分成几百个包，反过来，几百个小包也可能已经积了很多张旧画面。
+
+1. 专用收包线程拥有从媒体连接取得的整包。按时标分组，收到 marker 或下一时标时交付上一帧。最后一帧没有 marker 时，从首片收到起等到 33 ms 再尝试交付。浏览器繁忙时定时器可能晚于该值。就绪前不定时轮询，收到当前端口的 11 后先送仍在 200 ms 内的最近 10 包音频，再安排视频。纯语音仍走原 125。
+2. 每个任务最多交付四帧。包数超过 400 时还要看是否已达八帧，或队首停留达到 200 ms。确有积压，或者超过 2,000 包、4 MiB 硬限制时，按整帧丢旧数据，尽量回到 60 包内并保留最新完整分组。单帧自己已超限则不保留残片，等新时标恢复。下一次交付前先发 127，浏览器解码要等关键帧，避免用失效的参考帧拼出花屏。
+3. 发送端通过 `postMessage` 转移独占缓冲，不能再读已经分离的数组。解码线程用 [withCodecInput](../ICP-React/src/sdk/noplugin/lifecycle/worker-codec.ts) 将有效区间写入本代 WASM 堆，同步调用后在 `finally` 归还输入。时标跨过 32 位边界时按短时有符号差计算，`0xfffffff0 → 20` 只有 36 个刻度，即 0.4 ms。
+4. [realtimeRtpDropDecision](../ICP-React/src/sdk/noplugin/decoder/backlog.js) 在墙钟落后超过 1,500 ms 时跳过过时的非关键帧。关键帧从首包放行到 marker。单包帧在同一次调用内就校准墙钟，避免把下一帧错当成前一帧的结尾。丢失 marker 或一直无法识别关键帧时，保留原 5 秒超时判断。
+
+可在 `ICP-React` 运行 `npm test -- tests/unit/integrated-transport.test.ts`。其中 430 个分片和下一张预测帧立即到达时仍全部交付，模拟等待超过 200 ms 再到达时才走 127。这里量的是队列与时标，不能用这个实验估算网络延迟。
+
+## 59. 解码器和画布分别占用什么
+
+浏览器 WebCodecs 输出的是浏览器持有的 `VideoFrame`。WASM 软件解码输出 I420，即亮度 Y 和两个半宽半高的色度平面 U、V。以 1920×1080 为例，一帧紧凑 I420 占 3,110,400 字节，四通道画布按每像素 4 字节估算约 7.91 MiB。浏览器内部纹理、缓存和显存可能另有开销。
+
+- [output.js](../ICP-React/src/sdk/noplugin/decoder/output.js) 交付 115 原生帧或 112 独占像素。收到首个对应的 131 或 130 才开启在途限制。已有帧未确认时跳过新输出，超过一秒允许再发，不能让新线程等一张发给旧页面的帧。这里跳过的是已解码输出，解码器仍可维护预测参考。
+- [deliverDecodedFrame](../ICP-React/src/sdk/noplugin/page/frames.js) 在页面主线程同步借给同一连接的多个窗口。一个窗口绘制异常，继续处理其余读者。最后清空临时引用、关闭原生句柄、向产生该帧的 Worker 确认。确认只说明页面消费完毕，无法证明屏幕已经完成扫描。
+- 硬件偏好不保证实际用了硬件。原生解码器关闭后自愈期间撤销就绪，只有最新一代成功才恢复。健康检查可从硬件偏好降到浏览器软件偏好，再请求 WASM。132 通知渲染档位，128 请求重建。新线程和端口先准备好，转交成功后旧线程才退出。失败时回收临时资源，不能误停音频。
+- [二维绘制](../ICP-React/src/sdk/noplugin/player/render/canvas.js) 缩小超过两倍时保留高质量采样。`canScaleRgbFrame` 对正常色域、无透明度、显示区完整且没有源旋转或翻转的 `BGRX`、`RGBX` 帧直接缩小，省掉一次等尺寸复制。`NV12`、`I420`、透明画面、非方形像素、裁剪与重绘副本继续先转到原尺寸画布，再缩小到目标。先转色度和先缩放的顺序会改变细线边缘的颜色。测试使用同一帧的克隆对照原件，逐字节比较最终画布。显示画布始终按窗口独立，中间画布只在同尺寸同步绘制期间借用。
+- 连续画面可能在浏览器内部排队，即使所有原生帧都已关闭也会涨内存。[createCanvasLoad](../ICP-React/src/sdk/noplugin/lifecycle/canvas-load.ts) 在 200 ms 统计窗口内按输入像素计量，只处理缩小超过两倍且已有至少四个播放器的 2D 画面。`afterDraw` 在成功显示后累计像素。连续提交达到 16 张 1080p 的输入量就同步读回一个像素并丢弃。只读一个像素也可能让主线程等待一批图形命令，拉长同页其它窗口的回调间隔。
+- 需要中间画布时，[drawVideoFrame](../ICP-React/src/sdk/noplugin/player/render/canvas.js) 在清屏和写入本帧前先调用 `beforeDraw`。累计达到 12 张 1080p 的像素量，且已有至少 8 ms 的自然空档，才尝试提前检查同一批已经画过的播放器和上下文。8 ms 是间隔判断，没有让播放器主动等 8 ms。检查成功再重置计数，本次显示计入新一批。新画布、无空档或提前读取失败时仍保留原上限。同一上下文拒绝读取后不再重复尝试。两个弱引用表不保留帧，不新增定时器，直接缩放与 WebGL 都不做提前检查。
+- 例如 16 个 960×540 的输入连续显示三批，像素量等于 12 张 1920×1080。此时留有空档，第四批开始前可先检查已显示的画面。若没有空档，第四批最后一帧仍会达到原上限。可运行[画布单测](../ICP-React/tests/unit/integrated-ownership.test.ts)分别模拟 7 ms、8 ms、201 ms，或在[浏览器对照](validation.md#多窗口缩放与主线程等待)中比较 `steadyReadbacks` 与逐路间隔。
+- [WebglScreen.destroy](../ICP-React/src/sdk/noplugin/player/utils/webgl.js) 挂断时删除本实例的纹理、程序和两个缓冲区。有主动丢失扩展再释放上下文。若浏览器先丢失上下文，则断开失效对象的引用，运行中由原容器重建。退出时先撤销恢复计时和事件监听。
+
+观察方法见[第一阶段组合验证](validation.md#第一阶段组合验证)。独立显示、16 份原生解码和逐路收包解复用分开看。平均吞吐相同也可能有长时间不出帧，需同时核对最长帧间隔、亮块位置、色阶和停流残留。
+
+## 60. 如何判断点呼的声音积压在哪里
+
+音频的定时单位与视频不同。8 kHz 单声道有符号 16 位 PCM 每 20 ms 是 160 个样本、320 字节。麦克风在音频工作线程降采样，浏览器不支持时回到主线程处理。上行编码与下行播放各有独立的时钟，不能把 `performance.now()` 的毫秒数直接和 `AudioContext.currentTime` 的秒数相减。
+
+[createCallAudio](../ICP-React/src/sdk/noplugin/lifecycle/call-audio.ts) 仅接管已核对的标准配置。播放走环形队列，每块 40 ms，起播预留 50 ms，向设备提前排程至多 130 ms。已排程和排队总量默认上限 350 ms，原 `maxDelay` 参数以秒计。末尾不足一块时，60 ms 没有新输入后由下一次刷新尝试送出。自定义结束回调与非标准格式保留逐节点语义。
+
+独立播放和切换扬声器都会转发 `audioConfig.flushTime`。未提供时，`Object.assign` 仍可能用 `undefined` 覆盖默认值。[PCMPlayer.init](../ICP-React/src/sdk/noplugin/player/decoder/PCMPlayer.js) 只在该字段未定义时补回 20 ms，避免高频空轮询并恢复标准配置的调度。显式的 0、其它节拍和自定义 `onended` 仍走兼容分支。可运行 `npm test -- tests/unit/integrated-recording.test.ts -t '扬声器按实际'` 同时核对传给计时器的值、所选分支和退出时的撤销次数。刷新间隔、40 ms 输出块和 20 ms 网络包是三个不同概念。
+
+默认积压达到 240 ms 尝试按周期匹配缩短可重复的语音片段，回落到 160 ms 停止。相似度不足不拼接。静音只在持续低电平且有积压时缩短，保留至少六个静音包，暂停或断档重置匹配。超过硬上限时可能舍弃旧的播放样本，长阻塞仍会漏听。透传数据保持原有效区间，播放追赶不会修改上级取得的字节。
+
+[麦克风录音](../ICP-React/src/sdk/noplugin/lifecycle/recording.ts) 与播放队列分开。浏览器采集回调和网络编码帧有各自的边界。音频线程可能回传 128 个样本，48 kHz 设备以 4096 个样本回退采集时，逐块降采样会得到 682 个。只有 [sendCapturePcm](../ICP-React/src/sdk/audio/capture-pcm.ts) 在编码入口凑齐 160 个样本。切换麦克风时未凑齐的尾部必须随旧设备丢弃，不能拼进下一通电话。
+
+仅内部麦克风将 128～4096 个样本的输入按约两秒合并，变长时另存每批长度，整块全零才省去样本存储。读取 `pcmBuffer`、外部改写回调或超出该范围时恢复独立数组。可以执行 `npm run test:integrated-bridge -- --grep '内部录音'` 检查 `recording-*.json` 的 `sizes`、`compact`、`mismatch` 和 `closed`。包装 `onProcess` 本身会转入外部接管路径，测量存储时应保留原回调。`getRecordData()` 继续返回完整副本。持续录制的非零样本需要每小时约 54.93 MiB 原始 PCM，导出瞬间还需要一份同样长度的副本。调试下载也按原要求保存数据到结束，长时间运行应避免开启不需要的调试开关。
+
+## 61. 为什么同号重开要核对对象
+
+关闭旧会议后，新的点呼可以很快复用同一个 `cid` 和容器 ID。异步返回时仅凭号码查询，会把旧解码器登记到新会议里。[mountOpenedMedia](../ICP-React/src/sdk/noplugin/page/connection-setup.js) 保存本次登记的对象，并在发送初始化、绑定采集器、挂载前后复查。旧结果只能停止自己的播放器、采集器和线程。组呼 1006 本端讲话时可只有采集器，不能将合法的空播放器当成错误。
+
+[keepCaptureOnly](../ICP-React/src/sdk/noplugin/page/connection-open.js) 清理一个迟到的采集器前后都会核对原记录。`stop()` 内可能同步打开另一通同号电话，旧连接收到的回调即使抛错，也不能影响新通话。[播放器显示层](../ICP-React/src/sdk/noplugin/player/render/ownership.js) 将撤销按钮监听、解除尺寸观察、关闭图形上下文和释放位图分开执行。构造时如果画布已经进了页面，音频或监听却失败，调用者拿不到实例，必须由构造路径主动退出。检查时保留一个上级按钮，令尺寸观察器注册失败，再在同一容器重开，核对上级按钮仍在且旧画布尺寸为零。
+
+[stopMediaWorker](../ICP-React/src/sdk/noplugin/lifecycle/worker-stop.ts) 通过本次 101 附带的私有端口收取停止确认。真实网络关闭事件和私有确认没有跨端口顺序保证，需要两者时共用 500 ms 等待上限。未启动的线程可以直接结束。观察时同时核对 Worker、计时器、轨道、音频节点、DOM 与旧帧的归还，不能仅凭挂断回执或进程内存暂时不降作结论。
+
+## 62. 为什么 64 MiB 一直不变也可能有泄漏
+
+**容量和占用量要分开测。** 主线程把压缩包交给页端堆，原生层解码后同步把地址交回 JS。挂断时光归还输入地址和 JS 函数编号，仍可能留下 FFmpeg 的编码器、帧、解析器或未组完的分片。`HEAP8.byteLength` 只给堆容量，调试用分配器才能观察堆内还有多少空间在用。当前运行件不带该计量接口。
+
+1. [instantiatePageCodec](../ICP-React/src/sdk/noplugin/lifecycle/instantiate-page.ts) 只在预热或首次调用时，把内联字节交给浏览器编译。内联地址如果被流式编译器登记成长脚本 URL，错误栈和开发工具可能反复保留整段文本。基线测试会同时观察请求和实例化入口。
+2. [createPageCodecs](../ICP-React/src/sdk/noplugin/lifecycle/page-codec.ts) 对每个模块独立登记编码编号与解码消费者。上行按编号先注销原生编码器再归还函数表。页端多个播放器共用三只解码入口。当前窗口退出时先恢复同堆里仍在播放的上一位，最后一位退出才释放解码器。组帧队列另按 `cid` 和对象归属回收，包含页端 WebCodecs 路径。
+3. 上级可在 PCM 透传内重新送包、挂断、开新会话甚至抛错。[原生调用栈](../ICP-React/src/sdk/wasm/page-decoder.h) 暂时持有本代对象，等同步调用返回后才真正析构。[同步回调边界](../ICP-React/src/sdk/bridge/native-camera.ts) 保留第一次异常，先让原生栈完成收尾，再在当前调用中原样抛出。扩容可能分离旧的数组视图，透传和调试保存必须先复制有效区间。
+
+可用 `npm run test:integrated -- --grep '纯语音重开'` 检查 `dist/reports/decoder-*.json`。对照 `slots`、`probe.retired`、`nested.order`、`nested.growth.detached`，再看[分配器与浏览器实测](validation.md#第一阶段组合验证)。进程私有提交、页面线性内存、分配器在用字节和浏览器仍持有的句柄是四种不同读数。
+
+## 63. 设备已打开，为什么初始化失败后还会亮着
+
+浏览器交出 `MediaStream` 只表示音轨或视频轨道已经创建。主线程还要把流登记到采集器、安装设备监听、向 WebAssembly 函数表申请回调编号、启动编码器并挂载预览。调用方得到 `false` 后可能立即重试，也可能直接离开。任何一步出错都需要归还已经接管的资源，不能等待上层再次调用 `stop()`。
+
+- 设备授权仍在等待时，[采集生命周期](../ICP-React/src/sdk/bridge/capture-lifecycle.ts) 用当前操作身份识别迟到的旧流。过期流只能停止自己的轨道。
+- [commitCaptureInput](../ICP-React/src/sdk/noplugin/player/capture/device-input.js) 接管后立即登记流。若注册、启动编码、挂载或成功回调抛错，[releaseCapture](../ICP-React/src/sdk/noplugin/player/capture/release.js) 在通知 `onError` 之前释放本次轨道、预览、监听、音频节点和函数槽。失败不触发调试下载。错误回调里同步重开的设备由新一代管理。
+- 换麦失败只撤销本次输入。整通话的公共编码回调留给下次切换或最终挂断。旧录音器的 `stop()` 即使抛错也要继续 `close()`，并清掉未满 160 个样本的尾包。预览和调试画布仅移除采集器自己创建的节点。
+- 已构建组合版后，执行 `npm run test:integrated -- --grep '采集接管'`。[测试](../ICP-React/tests/e2e/integrated-capture-release.spec.ts) 在 `onError` 里读取状态。检查 `live`、`slots`、`attached` 都为 0，`listening` 为假，原有按钮仍在。同一回调再开成功，应该恰有新的一份资源，最终停止后再次归零。
+
+## 64. 输入队列只有三帧，为什么等了三百毫秒
+
+在[十六路独立解码](../ICP-React/tests/e2e/integrated-decode.spec.ts)里，每路以 25 帧/秒为目标，输入带递增的微秒时标。主线程在调用 `decode` 前记下 `performance.now()`，原生输出回调开始时按同一帧的时标找到起点。两次采样都在同一页的单调钟上，差值以毫秒计。时标只用来找到帧，不能直接与页面时钟相减。
+
+- **待取走的输入。** `decodeQueueSize` 是解码器尚未取走的输入数。解码器已经接收、正在处理或尚未回调的帧可能不在其中。测试在每次提交后读一次，`peakQueue` 为所有通道观察到的最大值。
+- **一帧等了多久。** `outputP95Ms` 统计投帧到回调的等待时长。解码、图形资源等待、主线程正忙于其它窗口都会影响这个值。没有计入网络和收到回调之后的屏幕合成。
+- **相邻画面多久更新。** `steadyP95Ms` 统计首秒之后相邻输出回调的间隔。连续回调间隔均匀的画面也可能一直比输入慢。测量这两类 P95 时都先按每路单独排序，再看 16 路里最大的那一路。
+
+例如[本机 Firefox 720p](validation.md#十六路独立解码的最终对照)组合版 A 轮中，队列峰值 3 帧，投帧到输出最慢一路 P95 为 300 ms，首秒后相邻输出的最慢一路 P95 为 95 ms。三者来自不同统计，不能用 `3 × 40 ms` 代替本次等待，也不能把不同通道的峰值拼成同一帧的经历。
+
+若有一路队列超过 25 帧，测试立即结束供帧，在 `finally` 中关解码器、停播放器并清理画布。此时检查 `*-incomplete.json` 中的 `queueOverflow` 和 `memory`。输入队列超限和系统提交余量不足可以分别定位。正常场景下用[报告命令](stage-one.md#怎样复测同一版本)查看同一批的全部结果。这个中止条件只用于保护本地测试，不改变 SDK 对真实码流的处理。
 
 ## 不改代码也能做的阅读练习
 

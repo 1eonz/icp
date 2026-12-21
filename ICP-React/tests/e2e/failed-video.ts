@@ -255,6 +255,11 @@ export function failVideoOpening({
       failedLink.onerror({ cid: 4001, code: 1006 });
       failedLink.onclose({ cid: 4001, code: 1000 });
     },
-    dispose,
+    /** 验收第二代退出后，只有测试宿主可以移除原先借出的按钮与预览。 */
+    dispose() {
+      dispose();
+      button.remove();
+      preview.remove();
+    },
   };
 }

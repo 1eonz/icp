@@ -1,0 +1,239 @@
+{
+  "revision": "f452c4a6a825de2708dd26dd25b78621604b5fa5",
+  "files": [
+    {
+      "path": "JS_SDK/JSSDK_interface/ICPSDK_ALL.js",
+      "role": "public",
+      "bytes": 110398,
+      "sha256": "5cae62b1f38124b0f4a575ac07df8fed489d2cd9caa089b92a46bac4befa9725"
+    },
+    {
+      "path": "JS_SDK/JSSDK_interface/ICPSDK_Noplugin_Util.js",
+      "role": "forwarding",
+      "bytes": 73644,
+      "sha256": "8b2d13fe3b9669a3b38cf493c1cd9a856e14c2db40a3594b82cdf6bb9669d677"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Auth.js",
+      "role": "signaling",
+      "bytes": 35393,
+      "sha256": "e7daef45bcbe26b3c31060a507f01da7c5876696be57104537155b45ccc30f26"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Common.js",
+      "role": "shared",
+      "bytes": 5070,
+      "sha256": "60d759315869437096760d5ba0167d4803c13b56bb53389667b04d6b77ab2351"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Dispatch_AI.js",
+      "role": "signaling",
+      "bytes": 15603,
+      "sha256": "c342aa7b3ecc46ea74c4546c39eae28854039583bd92fc94210576795c69a80c"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Dispatch_BroadCastInfo.js",
+      "role": "signaling",
+      "bytes": 4453,
+      "sha256": "20f775be09fb5c1f8fbb8914d2ce3f39bee78538c1a95cb776978b1e0f83b192"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Dispatch_Conf.js",
+      "role": "signaling",
+      "bytes": 161634,
+      "sha256": "e796718c3dc363c9035b7669ddd6fa5a44305e42d7d1bfa1655e5bc2353376c4"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Dispatch_Device.js",
+      "role": "signaling",
+      "bytes": 110820,
+      "sha256": "186c5141a8b62e8deff7df8129813d3789c12a436fe2ff981618a980e75faf63"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Dispatch_Event.js",
+      "role": "signaling",
+      "bytes": 344931,
+      "sha256": "4060ca8e0d79d320543482bd22bc578e0fee5402b4b4c88c2c66d8e8233fb346"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Dispatch_GIS.js",
+      "role": "signaling",
+      "bytes": 6379,
+      "sha256": "b06d7594414a7c977a708089b6658b5ba4cf1ff0bf9a06231984ec0cb25b6e21"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Dispatch_Group.js",
+      "role": "signaling",
+      "bytes": 46271,
+      "sha256": "f3ed98491a9c79e919e8a9eaa8d0ef59c24ec95566d867d7eed2bc9d270371f4"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Dispatch_Query.js",
+      "role": "signaling",
+      "bytes": 81225,
+      "sha256": "94c5d802fe919e7ae5a91ddba6d5fe74cfc26cea5ddc4efafa393dcee369b3b6"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Dispatch_SMS.js",
+      "role": "signaling",
+      "bytes": 12690,
+      "sha256": "2a1ba720818f0b64191dfa5e3b7dff2f5f061fdb2c805e8e985ca7808799ceab"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Dispatch_Video.js",
+      "role": "signaling",
+      "bytes": 78164,
+      "sha256": "df55372088a8b4a01b8f904b55129d456a08b3b54c3b6b9620a6155b56152a3e"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Dispatch_Voice.js",
+      "role": "signaling",
+      "bytes": 60566,
+      "sha256": "1b01d8b70dc1f1e10065d89ac2d5d40797e9dc544d0ba8b797a54d23b7b31718"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Dispatch_WebSocket.js",
+      "role": "signaling",
+      "bytes": 28398,
+      "sha256": "f9bd1d3ca726ff4c17084d9b2317606c74b0cc09b8308fd9396cf08040863f1e"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_KmcClient.js",
+      "role": "signaling",
+      "bytes": 14706,
+      "sha256": "9bc2855c03f9ebaddd9711fd9e3d3a219c43abcccb9596624ff964caba9bfc35"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_UMP.js",
+      "role": "signaling",
+      "bytes": 63254,
+      "sha256": "c3df7c5a01c602d40c82c937bf1babd03f6eea0fc7d1b6a9cdca235c22f4720b"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Util.js",
+      "role": "signaling",
+      "bytes": 61626,
+      "sha256": "4b32a0a5ea5adaea7ac5d55c4a4bf41bcb0b19c63f4a3053b5e3f7ded8d3bf07"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Validator.js",
+      "role": "signaling",
+      "bytes": 6928,
+      "sha256": "3997e55c4ff5692341b8a1539a815ab97ad7eecfa04463678aa569bebbf3970f"
+    },
+    {
+      "path": "JS_SDK/ICPSDK_Worker.js",
+      "role": "signaling",
+      "bytes": 73998,
+      "sha256": "ce66aeb7bbd218c5b7dac66c50ac46f32734f558555069c75d2bd18967d709eb"
+    },
+    {
+      "path": "WEB_PLAYER/jssdk_media_wasm-player/lib/wasm/sdk.js",
+      "role": "page-glue",
+      "bytes": 115560,
+      "sha256": "7bee385fe33e5b262ad773ca5e598bcfb1f8c4798a34126c52dffa93d9bc3a96"
+    },
+    {
+      "path": "WEB_PLAYER/jssdk_media_wasm-player/lib/wasm/sdk.wasm",
+      "role": "page-wasm",
+      "bytes": 12136094,
+      "sha256": "fbbbb9ed0e3b33058cec7ecb376dcab6b50fe3dbdf6f9ee20bb2020497630ae7"
+    },
+    {
+      "path": "JS_SDK/NoPlugin/ICPSDK_Dispatch_NoPlugin.js",
+      "role": "reference",
+      "bytes": 99810,
+      "sha256": "7e30995f4c5079c1e7b273bedb883b3e3640a1d6618f6da3c12e9dde89c77653"
+    },
+    {
+      "path": "JS_SDK/NoPlugin/install/worker/rtp.handle.worker.js",
+      "role": "reference",
+      "bytes": 21218,
+      "sha256": "22804934dd1a144e2cd9643e05713147691e371855a185515016444238dad9b7"
+    },
+    {
+      "path": "JS_SDK/NoPlugin/install/worker/video.play.worker.js",
+      "role": "reference",
+      "bytes": 99674,
+      "sha256": "5b85caa550bff915be44273c5f4397e0c5d7cd08ce39fd6ba93b0d2b2d519b53"
+    },
+    {
+      "path": "JS_SDK/NoPlugin/install/worker/webcodecs.js",
+      "role": "reference",
+      "bytes": 15862,
+      "sha256": "59214c86bdf3c5724a64f34470480427ad83aa5fa61b4f246b82bfcda9df82de"
+    },
+    {
+      "path": "JS_SDK/NoPlugin/install/worker/constants.js",
+      "role": "reference",
+      "bytes": 1258,
+      "sha256": "b77096d081c39565fb8f63d703781007469a1781fbee72cf7e06adc8d30fce2f"
+    },
+    {
+      "path": "WEB_PLAYER/jssdk_media_wasm-player/lib/main.js",
+      "role": "reference",
+      "bytes": 116,
+      "sha256": "b3fb8d1106ef63a101c8599ab5b041433863e7afc1b9a134ce76158c801829e3"
+    },
+    {
+      "path": "WEB_PLAYER/jssdk_media_wasm-player/lib/decoder/PCMPlayer.js",
+      "role": "reference",
+      "bytes": 7978,
+      "sha256": "6752ac628af86193d637b381eaef22ec3ac33c44603b092117c763310aa8d553"
+    },
+    {
+      "path": "WEB_PLAYER/jssdk_media_wasm-player/lib/decoder/webcodecs.js",
+      "role": "reference",
+      "bytes": 14006,
+      "sha256": "2f3d0840723daf398b8290b75031661773e094daa306c4416f1d438c29e1718c"
+    },
+    {
+      "path": "WEB_PLAYER/jssdk_media_wasm-player/lib/player/audio-recorder.js",
+      "role": "reference",
+      "bytes": 35815,
+      "sha256": "cadd1663d349100c54d05c7ed533ab371bdda802bfcd1d479350d9c6cb154ad5"
+    },
+    {
+      "path": "WEB_PLAYER/jssdk_media_wasm-player/lib/player/video-player.js",
+      "role": "reference",
+      "bytes": 86924,
+      "sha256": "85141306b33ea7d9d5c9f44ee1e8f55eb7e26746a524a0cde419edfb7742093f"
+    },
+    {
+      "path": "WEB_PLAYER/jssdk_media_wasm-player/lib/player/video-capture.js",
+      "role": "reference",
+      "bytes": 118680,
+      "sha256": "158273b97cd27758b426a5c72a6671738a3517f601a520976eba3db511c1e750"
+    },
+    {
+      "path": "WEB_PLAYER/jssdk_media_wasm-player/lib/player/constants.js",
+      "role": "reference",
+      "bytes": 1258,
+      "sha256": "15fdb75021713e4e782b4d1a068338ffb21be7e0d461d87f0fa7e08a6b58b1e8"
+    },
+    {
+      "path": "WEB_PLAYER/jssdk_media_wasm-player/lib/utils/common.js",
+      "role": "reference",
+      "bytes": 1644,
+      "sha256": "0d9fb22130656b4ab3731b554d9a0e4e6993ea325add7ff511b8b1c3bcaa790b"
+    },
+    {
+      "path": "WEB_PLAYER/jssdk_media_wasm-player/lib/utils/log.js",
+      "role": "reference",
+      "bytes": 4713,
+      "sha256": "6c92d9716ac4d3417e96ff241b5973df17fab8f353a6134cde4367ee6ad3272e"
+    },
+    {
+      "path": "WEB_PLAYER/jssdk_media_wasm-player/lib/utils/webgl.js",
+      "role": "reference",
+      "bytes": 13015,
+      "sha256": "03b58d0313676681ac36fe7bd41dd182f2b7743b00d41c44262a601bf625d9cd"
+    },
+    {
+      "path": "WEB_PLAYER/jssdk_media_wasm-player/lib/worker/constants.js",
+      "role": "reference",
+      "bytes": 337,
+      "sha256": "ef4a6810f7bd71598d865aa9f33f69ca51a15fbf67034948682cb1f6d5571119"
+    }
+  ]
+}

@@ -53,7 +53,15 @@ test('@media-sdk 独立清单可加载，调试工具与其它组合均不可访
   for (const [name, hash] of Object.entries(expected)) {
     const response = await request.get(name + '?version=probe');
     expect(response.status(), name).toBe(200);
-    expect(sha256(await response.body()), name).toBe(hash);
+    const body = await response.body();
+    expect(sha256(body), name).toBe(hash);
+    // 旧上级可能先探测文件长度再实际加载，HEAD 必须与同一版本 GET 的类型、长度一致且不带正文。
+    const head = await request.head(name + '?version=probe');
+    expect(head.status(), name).toBe(200);
+    expect(head.headers()['content-type'], name).toBe(response.headers()['content-type']);
+    expect(head.headers()['content-length'], name).toBe(String(body.length));
+    expect((await head.body()).length, name).toBe(0);
+    await head.dispose();
     if (name.endsWith('.js')) expect(response.headers()['content-type']).toContain('javascript');
     if (name.endsWith('.wasm')) expect(response.headers()['content-type']).toBe('application/wasm');
     await response.dispose();
@@ -70,12 +78,18 @@ test('@media-sdk 独立清单可加载，调试工具与其它组合均不可访
 });
 
 /** 保留原上级引入顺序、相对脚本和构造器。只有测试宿主 HTML 来自路由，JS 与 WASM 均来自独立产物。 */
-async function openHost(page: Page, baseURL: string) {
+async function openHost(page: Page, baseURL: string, mode: 'explore_more' | 'window' | 'wssflow' = 'explore_more') {
   const origin = new URL(baseURL).origin;
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.context().route('**/*', (route) => {
-    if (new URL(route.request().url()).origin === origin) return route.continue();
+    const request = new URL(route.request().url());
+    // 纯插件宿主没有免插件播放器或 WASM 预热步骤。隐式依赖、专用线程启动或跨站请求都应使本次测试失败。
+    if (mode !== 'explore_more' && /\/(?:msp-plugin\.js|worker\/)/.test(request.pathname)) {
+      errors.push('插件模式误加载免插件运行件 ' + request.pathname);
+      return route.abort();
+    }
+    if (request.origin === origin) return route.continue();
     errors.push('站外请求');
     return route.abort();
   });
@@ -104,20 +118,24 @@ async function openHost(page: Page, baseURL: string) {
     'huaweiSDK/ICPSDK_ALL.js',
   ])
     await page.addScriptTag({ url: new URL('js/' + script, page.url()).href });
-  const result = await page.evaluate(async () => {
+  const result = await page.evaluate(async (mode) => {
     const host = window as unknown as TestWindow & {
       ICPSDK: new (options: object) => { dispatch: { video: { monitorVideo: unknown; release: unknown } } };
       ready?: string;
     };
-    const media = await import(new URL('js/msp-plugin.js', document.baseURI).href);
+    const media = mode === 'explore_more' ? await import(new URL('js/msp-plugin.js', document.baseURI).href) : null;
     Object.assign(host, {
       Config: { i18n: { common: { label: { user: '用户', usernotlogined: '尚未登录' } } } },
-      MspPlayer: media.MspPlayer,
-      VideoCapture: media.VideoCapture,
-      MSP_GLOBAL_WASM_INSTANCE: await media.loadWasm(),
     });
+    if (media) {
+      Object.assign(host, {
+        MspPlayer: media.MspPlayer,
+        VideoCapture: media.VideoCapture,
+        MSP_GLOBAL_WASM_INSTANCE: await media.loadWasm(),
+      });
+    }
     const sdk = new host.ICPSDK({
-      mode: 'explore_more',
+      mode,
       serverAddress: '127.0.0.1',
       serverDomain: '',
       serverHttpPort: '8443',
@@ -139,53 +157,60 @@ async function openHost(page: Page, baseURL: string) {
     return [
       typeof sdk.dispatch.video.monitorVideo,
       typeof sdk.dispatch.video.release,
-      typeof media.MspPlayer,
-      typeof media.VideoCapture,
-      Boolean(await media.loadWasm()),
+      typeof media?.MspPlayer,
+      typeof media?.VideoCapture,
+      Boolean(await media?.loadWasm()),
       'React' in window,
     ];
-  });
-  expect(result).toEqual(['function', 'function', 'function', 'function', true, false]);
+  }, mode);
+  const playing = mode === 'explore_more';
+  const available = playing ? 'function' : 'undefined';
+  expect(result).toEqual(['function', 'function', available, available, playing, false]);
   await expect.poll(() => page.evaluate(() => (window as unknown as { ready?: string }).ready)).toBe('0');
   return errors;
 }
 
 /** 共享端口回送本地异步回执。核对旧脚本的同步返回、参数和回调关联，不使用调试台的参数转换。 */
-test('@media-sdk 第三方空白宿主按原相对路径握手并加载免插件播放器', async ({ page, baseURL }) => {
-  const errors = await openHost(page, baseURL!);
-  // 同一任务内发起多个调用。回调由 MessageChannel 异步送回，不能依靠全局最后一个回调或 Promise 包装。
-  const contract = await page.evaluate((items) => {
-    const host = window as unknown as Host;
-    const results = items.map(({ domain, method, input, op }) => {
-      const param = { ...input, callback: ({ rsp }: { rsp: string }) => host.receipts.push({ op, rsp }) };
-      const returned = host.localDispatch[domain]![method]!(param);
-      return { empty: returned === undefined, funcId: (param as { funcId?: number }).funcId };
-    });
-    return { results, immediate: host.receipts.length };
-  }, operations);
-  expect(contract.immediate).toBe(0);
-  const ids = contract.results.map(({ funcId }) => funcId);
-  expect(ids.every(Number.isInteger)).toBe(true);
-  expect(new Set(ids).size).toBe(operations.length);
-  expect(contract.results.every(({ empty }) => empty)).toBe(true);
-  await expect
-    .poll(() => page.evaluate(() => (window as unknown as Host).receipts))
-    .toEqual(operations.map(({ op }) => ({ op, rsp: '0' })));
-  const requests = await page.evaluate(() => (window as unknown as Host).wireRecords.filter((row) => row.op > 2));
-  expect(requests).toEqual(
-    operations.map(({ op, input }, i) => ({
-      type: 'request',
-      op,
-      tab: 'local-test-tab',
-      funcId: ids[i],
-      args: input,
-    })),
-  );
-  const ops = await page.evaluate(() => (window as unknown as TestWindow).wireRecords.map((row) => row.op));
-  expect(ops.slice(0, 2)).toEqual([1, 2]);
-  expect(ops).not.toContain(101);
-  expect(errors).toEqual([]);
-});
+for (const mode of ['explore_more', 'window', 'wssflow'] as const) {
+  const title = mode === 'explore_more' ? '按原相对路径握手并加载免插件播放器' : mode + ' 插件无需加载免插件播放器';
+  test('@media-sdk 第三方空白宿主' + title, async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!, mode);
+    // 同一任务内发起多个调用。回调由 MessageChannel 异步送回，不能依靠全局最后一个回调或 Promise 包装。
+    const contract = await page.evaluate((items) => {
+      const host = window as unknown as Host;
+      const results = items.map(({ domain, method, input, op }) => {
+        const param = { ...input, callback: ({ rsp }: { rsp: string }) => host.receipts.push({ op, rsp }) };
+        const returned = host.localDispatch[domain]![method]!(param);
+        return { empty: returned === undefined, funcId: (param as { funcId?: number }).funcId };
+      });
+      return { results, immediate: host.receipts.length };
+    }, operations);
+    expect(contract.immediate).toBe(0);
+    const ids = contract.results.map(({ funcId }) => funcId);
+    expect(ids.every(Number.isInteger)).toBe(true);
+    expect(new Set(ids).size).toBe(operations.length);
+    expect(contract.results.every(({ empty }) => empty)).toBe(true);
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as Host).receipts))
+      .toEqual(operations.map(({ op }) => ({ op, rsp: '0' })));
+    const requests = await page.evaluate(() => (window as unknown as Host).wireRecords.filter((row) => row.op > 2));
+    expect(requests).toEqual(
+      operations.map(({ op, input }, i) => ({
+        type: 'request',
+        op,
+        tab: 'local-test-tab',
+        funcId: ids[i],
+        args: input,
+      })),
+    );
+    const records = await page.evaluate(() => (window as unknown as TestWindow).wireRecords);
+    expect(records.find((row) => row.op === 2)?.args?.mode).toBe(mode);
+    const ops = records.map((row) => row.op);
+    expect(ops.slice(0, 2)).toEqual([1, 2]);
+    expect(ops).not.toContain(101);
+    expect(errors).toEqual([]);
+  });
+}
 
 /** 同一号码连续发起两次视频调用，和其它业务一起逆序结束。这里只检验路由，错误码为端口合成值。 */
 test('@media-sdk 十二种业务逆序回执与同号重复失败只触发各自的单次回调', async ({ page, baseURL }) => {
@@ -222,6 +247,7 @@ test('@media-sdk 十二种业务逆序回执与同号重复失败只触发各自
 // 仅候选有取消待绘和迟到帧归还逻辑。这里只测页端的连接隔离，不启动真实的 32 只媒体线程。
 const pagePath = 'sdk/multi/js/huaweiSDK/ICPSDK_ALL.js';
 const hashes = JSON.parse(process.env.ICP_TEST_FILES ?? '{}') as Record<string, string>;
+const integrated = process.env.ICP_TEST_INTEGRATED === '1';
 if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256) {
   /**
    * 只给真实 RTP 专用线程装本地套接字替身，既不模拟停止分支，也不向外建连。
@@ -323,15 +349,15 @@ if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256) {
   /** 实际页端处理合成媒体，通知可同步断开连接，消费期间增减窗口不能跳过幸存者或向新窗口误投。 */
   test('@media-sdk 透传中挂断和同一连接消费时增减窗口', async ({ page, baseURL }) => {
     const errors = await openHost(page, baseURL!);
-    const result = await page.evaluate(exercisePendingWall, 'consumers' as const);
+    const result = await page.evaluate(exercisePendingWall, { mode: 'consumers' as const, integrated });
     expect(result).toEqual({
       callbacks: ['通知1', '播放1', '通知2', '通知3', '通知4'],
       audio: ['甲3', '乙3', '乙4', '新4'],
       video: ['甲5', '乙5', '乙6', '新6'],
       software: ['甲7', '乙7', '乙8', '新8'],
-      actions: ['130/7', '130/8', '101'],
+      actions: integrated ? ['131/5', '131/6', '130/7', '130/8', '101'] : ['130/7', '130/8', '101'],
       retired: 4,
-      closed: 6,
+      closed: integrated ? 2 : 6,
     });
     expect(errors).toEqual([]);
   });
@@ -343,11 +369,12 @@ if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256) {
     expect(result).toEqual({
       draws: ['甲1', '乙1', '丙1', '甲2', '乙2', '丙2', '新2'],
       accepted: [0, 0, 0, 1, 1, 1, 1],
-      failures: [true],
+      // 源码版将单窗错误交给原 GL 恢复入口，不能冒泡成整页异常。两批绘制与回执次数均须一致。
+      failures: integrated ? [] : [true],
       actions: ['130/1', '130/2', '101'],
       retired: 2,
     });
-    await expect.poll(() => errors).toEqual(['第一窗模拟绘制异常']);
+    await expect.poll(() => errors).toEqual(integrated ? [] : ['第一窗模拟绘制异常']);
   });
 
   /** 两代十六路监控均停在播放器登记之前，覆盖主动挂断、迟到的异步返回与换页。 */
@@ -400,17 +427,21 @@ if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256) {
     expect(errors).toEqual([]);
   });
 
-  test('@media-sdk 十六路软件帧同时待绘时断链，迟到确认只回旧连接', async ({ page, baseURL }) => {
+  test('@media-sdk 十六路软件帧交付时断链，迟到确认只回旧连接', async ({ page, baseURL }) => {
     const errors = await openHost(page, baseURL!);
-    const result = await page.evaluate(exercisePendingWall, 'software' as const);
-    expect(result).toEqual({ pendingBytes: 49766400, released: 16, redrawn: 16, retired: 64 });
+    const result = await page.evaluate(exercisePendingWall, { mode: 'software' as const, integrated });
+    expect(result).toEqual({ pendingBytes: integrated ? 0 : 49766400, released: 16, redrawn: 16, retired: 64 });
     expect(errors).toEqual([]);
   });
 
   test('@media-sdk 十六路 115 撤销后同号重开，首位消费者同步断链不影响第二位', async ({ page, baseURL }) => {
     const errors = await openHost(page, baseURL!);
-    const result = await page.evaluate(exercisePendingWall, 'video' as const);
-    expect(result).toEqual({ released: 16, redrawn: 16, retired: 64, stopped: 32, stale: 0 });
+    const result = await page.evaluate(exercisePendingWall, { mode: 'video' as const, integrated });
+    expect(result).toEqual(
+      integrated
+        ? { draws: 64, retired: 64, stopped: 32, stale: 0 }
+        : { released: 16, redrawn: 16, retired: 64, stopped: 32, stale: 0 },
+    );
     expect(errors).toEqual([]);
   });
 }

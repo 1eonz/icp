@@ -7,6 +7,7 @@ import { sha256, targets } from '../../build/runtime';
 
 const path = 'sdk/multi/js/worker/video.play.worker.js';
 const hashes = JSON.parse(process.env.ICP_TEST_FILES ?? '{}') as Record<string, string>;
+const integrated = process.env.ICP_TEST_INTEGRATED === '1';
 
 // 同一任务内的第二次 copy 一定发生在第一次异步返回之前。输出只有第一帧，下一任务可再次输出。
 // 检查实际转移后缓冲分离，下一帧仍从新分配的独占字节生成，避免上一代复用已经失效的视图。
@@ -37,6 +38,32 @@ self.onmessage = async function (event) {
   }
 };`;
 
+// 源码组合的软解 VideoFrame 直接经 115 转移。112 由 WASM 产生，使用独立的有符号堆模拟器覆盖实际输出函数。
+// 先交付一次 130 协商，前一个序号不能放行当前在途帧；同一任务内另外 15 次输入不应再复制。
+const integratedExercise = `
+const send = self.postMessage.bind(self);
+let detached = 0;
+self.postMessage = (message, transfers) => {
+  send(message, transfers);
+  if (message.type === 112 && message.data.byteLength === 0) detached++;
+};
+const originalMessage = self.onmessage;
+self.onmessage = async function(event) {
+  if (event.data.type === 130) {
+    await originalMessage.call(this, event);
+    send({ack:event.data.seq, active:g_yuvInFlight, skipped:g_yuvDropCount, detached});
+    return;
+  }
+  const bytes = 1920 * 1080 * 3 / 2;
+  wasmInstance = {HEAP8:new Int8Array(bytes + 8)};
+  wasmInstance.HEAP8[8] = event.data.mark;
+  await originalMessage.call(this, {data:{type:130,seq:0}});
+  handleYUVData(8, bytes, event.data.mark, 1920, 1080, 0);
+  await originalMessage.call(this, {data:{type:130,seq:0}});
+  for (let i = 0; i < 15; i++) handleYUVData(8, bytes, 0, 1920, 1080, 0);
+  if (wasmInstance.HEAP8.byteLength !== bytes + 8) throw new Error('错误转移了 WASM 堆');
+};`;
+
 if (hashes[path] && hashes[path] !== targets.get(path)?.sha256)
   test('@media-sdk 软件档仅复制一个在途副本，原 130 解除限制且字节完整', async ({ page, baseURL }) => {
     const url = new URL(path, baseURL!).href;
@@ -53,7 +80,8 @@ if (hashes[path] && hashes[path] !== targets.get(path)?.sha256)
       const response = await route.fetch({ maxRedirects: 0 });
       const data = await response.body();
       expect(sha256(data)).toBe(hashes[path]);
-      await route.fulfill({ contentType: 'text/javascript', body: Buffer.concat([data, Buffer.from(exercise)]) });
+      const probe = integrated ? integratedExercise : exercise;
+      await route.fulfill({ contentType: 'text/javascript', body: Buffer.concat([data, Buffer.from(probe)]) });
     });
     await page.goto('sdk/multi/frames.html');
     const result = await page.evaluate(async (url) => {

@@ -5,6 +5,7 @@
 type Process = (chunks: Int16Array[], power: number, duration: number, rate: number, index: number) => void;
 type Recorder = {
   onProcess: Process;
+  pcmBuffer: Int16Array[];
   status: string;
   usingWorklet: boolean;
   captureNode?: AudioWorkletNode | null;
@@ -23,7 +24,15 @@ type Capture = {
 type PlayerModule = { VideoCapture: new (options: object) => Capture };
 
 /** 由 Playwright 单独序列化。首选路径使用真实模块，第二组仅让 addModule 拒绝以验证原回退行为。 */
-export async function exerciseCaptureInput({ path, fallback }: { path: string; fallback: boolean }) {
+export async function exerciseCaptureInput({
+  path,
+  fallback,
+  internal = false,
+}: {
+  path: string;
+  fallback: boolean;
+  internal?: boolean;
+}) {
   const { VideoCapture } = (await import(path)) as PlayerModule;
   const Native = window.AudioContext;
   const source = new Native();
@@ -99,19 +108,24 @@ export async function exerciseCaptureInput({ path, fallback }: { path: string; f
     const switched = await capture.switchMicrophone('sine');
     const recorder = capture.recorder;
     if (!switched || !recorder) throw new Error('合成麦克风切换失败');
-    // 注册后再让音频线程输出。只观测回调，不改变原 onProcess、重采样或 DTMF 处理。
-    const process = recorder.onProcess;
-    recorder.onProcess = function (chunks, power, duration, rate, index) {
-      const block = chunks[0]!;
-      samples += block.length;
-      if (index !== timings.length || chunks.length !== 1) errors.push('回调块次序变化');
-      if (rate !== 8000 || Math.round((samples / rate) * 1000) !== duration) errors.push('时长或采样率变化');
-      if (!Number.isFinite(power) || power < 0 || power > 100) errors.push('音量越界');
-      timings.push(performance.now() - started);
-      process.call(this, chunks, power, duration, rate, index);
-    };
-    // 原始时钟驱动真实录音。短静音预热不作为故障，至少等到一块非零数据和四次处理回调。
-    while (timings.length < 4 || !frames.some((frame) => frame.some((value) => value !== 0))) {
+    // 外部接管组观察 onProcess 次序。内部组禁止包裹回调，否则会改变被测的紧凑存储路径。
+    if (!internal) {
+      const process = recorder.onProcess;
+      recorder.onProcess = function (chunks, power, duration, rate, index) {
+        const block = chunks[0]!;
+        samples += block.length;
+        if (index !== timings.length || chunks.length !== 1) errors.push('回调块次序变化');
+        if (rate !== 8000 || Math.round((samples / rate) * 1000) !== duration) errors.push('时长或采样率变化');
+        if (!Number.isFinite(power) || power < 0 || power > 100) errors.push('音量越界');
+        timings.push(performance.now() - started);
+        process.call(this, chunks, power, duration, rate, index);
+      };
+    }
+    // 内部组覆盖两个完整的存储区和末尾不足整帧的样本。外部组保留原来四次回调与非零输入条件。
+    while (
+      (internal ? frames.length < 210 : timings.length < 4) ||
+      !frames.some((frame) => frame.some((value) => value !== 0))
+    ) {
       if (performance.now() - started > 10000)
         throw new Error(
           '未收到合成上行 ' + JSON.stringify({ modules, frames: frames.length, status: recorder.status }),
@@ -130,9 +144,19 @@ export async function exerciseCaptureInput({ path, fallback }: { path: string; f
     await Promise.all(closing.values());
     await new Promise((done) => setTimeout(done, 150));
     // 保留原录音接口可导出的全部字节，包含不足 20 ms 的尾部。编码器只能收到完整的 160 样本块。
+    const compact = typeof Object.getOwnPropertyDescriptor(recorder, 'pcmBuffer')?.get === 'function';
     const recorded = recorder.getRecordData();
     if (!recorded) throw new Error('停流后录音读取为空');
+    // 导出后再主动读取原数组，逐包核对展开边界和全部尾部。仅写入长度与差异数，不在报告里保留声音。
+    const sizes = new Set<number>();
     let mismatch = 0;
+    if (internal) {
+      for (const packet of recorder.pcmBuffer) {
+        sizes.add(packet.length);
+        for (let i = 0; i < packet.length; i++) if (recorded[samples + i] !== packet[i]) mismatch++;
+        samples += packet.length;
+      }
+    }
     for (let i = 0; i < delivered * 160; i++) {
       if (recorded[i] !== frames[Math.floor(i / 160)]![i % 160]) mismatch++;
     }
@@ -145,6 +169,8 @@ export async function exerciseCaptureInput({ path, fallback }: { path: string; f
       allocated,
       freed,
       delivered,
+      compact,
+      sizes: [...sizes],
       samples,
       recorded: recorded.length,
       mismatch,

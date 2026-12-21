@@ -7,6 +7,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { checkMedia } from './media.ts';
 import { checkCallbacks, checkDecode } from './messages.ts';
+import { prepareSdkRuntime } from '../../build/sdk-runtime.ts';
+import { integratedPageCodec } from '../../build/camera-pair.ts';
 
 const root = new URL('../../../eSDK_JS/', import.meta.url);
 const plugin = 'JS_SDK/NoPlugin/';
@@ -19,10 +21,20 @@ function source(name: string) {
   return readFileSync(new URL(name, root), 'utf8');
 }
 
-const player = source(install + 'msp-plugin.js');
-const inline = player.match(/data:application\/wasm;base64,([A-Za-z0-9+/=]+)/)?.[1];
-assert.ok(inline && Buffer.from(inline, 'base64').equals(readFileSync(new URL(lib + 'wasm/sdk.wasm', root))));
-assert.ok(source(lib + 'wasm/sdk.js').includes('return/^data:/.test(filename)'));
+// 显式选择第一阶段时核验仓库内页端运行件，不允许把同名 RTP Worker 二进制用于页端对照。
+const integrated = process.argv.includes('--integrated') ? await prepareSdkRuntime({ integrated: true }) : undefined;
+const prefix = 'sdk/multi/js/';
+const player = integrated ? integrated.get(prefix + 'msp-plugin.js')!.toString() : source(install + 'msp-plugin.js');
+if (integrated) {
+  // 组合按原始字节编译，不能让浏览器以整条 Base64 为脚本 URL 再次拉取。
+  const inline = player.match(/["'](AGFzbQ[A-Za-z0-9+/=]+)["']/)?.[1];
+  assert.ok(inline && Buffer.from(inline, 'base64').equals(integratedPageCodec().binary));
+  assert.ok(!player.includes('data:application/wasm;base64,AGFzbQ'));
+} else {
+  const inline = player.match(/data:application\/wasm;base64,([A-Za-z0-9+/=]+)/)?.[1];
+  assert.ok(inline && Buffer.from(inline, 'base64').equals(readFileSync(new URL(lib + 'wasm/sdk.wasm', root))));
+  assert.ok(source(lib + 'wasm/sdk.js').includes('return/^data:/.test(filename)'));
+}
 assert.ok(player.includes('__MSP_GLRenderer') && player.includes('maxDelay'));
 
 const files = new Map([
@@ -30,16 +42,23 @@ const files = new Map([
   // 仅读取 build_ump.bat 的页面拼接顺序。使用真实的回调表和枚举，同时检查脚本全局命名是否冲突。
   [
     '/page.js',
-    [
-      'JS_SDK/JSSDK_interface/ICPSDK_ALL.js',
-      'JS_SDK/JSSDK_interface/ICPSDK_Noplugin_Util.js',
-      plugin + 'ICPSDK_Dispatch_NoPlugin.js',
-      'JS_SDK/ICPSDK_Common.js',
-    ]
-      .map(source)
-      .join(''),
+    integrated
+      ? integrated.get(prefix + 'huaweiSDK/ICPSDK_ALL.js')!.toString()
+      : [
+          'JS_SDK/JSSDK_interface/ICPSDK_ALL.js',
+          'JS_SDK/JSSDK_interface/ICPSDK_Noplugin_Util.js',
+          plugin + 'ICPSDK_Dispatch_NoPlugin.js',
+          'JS_SDK/ICPSDK_Common.js',
+        ]
+          .map(source)
+          .join(''),
   ],
-  ['/video.play.worker.js', source(install + 'worker/video.play.worker.js')],
+  [
+    '/video.play.worker.js',
+    integrated
+      ? integrated.get(prefix + 'worker/video.play.worker.js')!.toString()
+      : source(install + 'worker/video.play.worker.js'),
+  ],
   // 只替换解码依赖，使软解、硬解偏好和初始化失败可重现。Worker 消息分发仍执行原文件。
   [
     '/wasm/sdk.js',
@@ -97,9 +116,13 @@ try {
   assert.deepEqual(errors, []);
   await checkDecode(page);
   await checkCallbacks(page);
-  await checkMedia(page);
+  await checkMedia(page, !!integrated);
   assert.deepEqual(errors, []);
-  console.log(useFirefox ? 'Firefox' : 'Chrome', browser.version(), '旧源码与 install 播放器验证通过');
+  console.log(
+    useFirefox ? 'Firefox' : 'Chrome',
+    browser.version(),
+    integrated ? '阶段一源码组合验证通过' : '旧源码与 install 播放器验证通过',
+  );
 } finally {
   await browser.close();
 }

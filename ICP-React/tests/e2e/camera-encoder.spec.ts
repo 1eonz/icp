@@ -1,10 +1,10 @@
 /**
- * 离线编码器比较。只在显式选择页端复编的独立 SDK 套件执行，四个对照模块逐次退出后再测下一组。
+ * 离线编码器比较。独立 SDK 的原件与实际页端运行件逐组核对，复编试验另对照两份分配器计量模块。
  * 既核对真实包序与正文，又区分线性内存和分配器已占用空间。测试服务器不暴露缓存目录。
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
-import { cameraPair } from '../../build/camera-pair';
+import { cameraPair, integratedPageCodec } from '../../build/camera-pair';
 import { verifiedWorker } from '../../build/wasm-pair';
 import { sha256 } from '../../build/runtime';
 import { playerPath } from '../../build/player-candidate';
@@ -42,8 +42,13 @@ if (process.env.ICP_TEST_CAMERA === '1') {
     const pageRuntime = compact ? 'page64' : 'page';
     const measured = pageCodec ? pageMeasured : 'after';
     const runtime = pageCodec ? pageRuntime : 'camera';
-    for (const name of ['original', 'before', measured, runtime] as const) {
-      const { glue, binary } = name === 'original' ? original() : cameraPair(name);
+    // 新检出仅需跟随仓库的两对运行件。额外的同工具链分配器对照显式开启，不以缓存存在与否偷偷改变套件。
+    const integrated = process.env.ICP_TEST_INTEGRATED === '1';
+    const metrics = !integrated || process.env.ICP_NATIVE_METRICS === '1';
+    const groups = metrics ? (['original', 'before', measured, runtime] as const) : (['original', runtime] as const);
+    for (const name of groups) {
+      const { glue, binary } =
+        name === 'original' ? original() : integrated && name === runtime ? integratedPageCodec() : cameraPair(name);
       versions[name] = { script: sha256(glue), binary: sha256(binary) };
       const url = new URL('isolate/' + name + '/sdk.js', baseURL!).href;
       await page.route(url, (route) => route.fulfill({ body: glue, contentType: 'text/javascript' }));
@@ -112,6 +117,7 @@ if (process.env.ICP_TEST_CAMERA === '1') {
       if (grows) expect(run.growth.to).toBeGreaterThan(run.growth.from);
       else expect(run.growth.to).toBe(run.growth.from);
     }
+    if (!metrics) return;
     for (const run of Object.values(decoder)) {
       expect(run.pcm).toBe(32);
       expect(run.unexpected).toBe(0);

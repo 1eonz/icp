@@ -88,6 +88,8 @@ test.beforeEach(async ({ context, baseURL }) => {
 });
 const problems = new WeakMap<object, string[]>();
 // 组合候选只用审核过的 HTTP 响应，禁止测试再次覆盖页端或 Worker，确保观察到实际发布形态的行为。
+// 组合版在消息回调内绘制并归还。原版及历史候选仍按延后绘制的窗口验收。
+const integrated = process.env.ICP_TEST_INTEGRATED === '1';
 const builtBridge = process.env.ICP_TEST_BRIDGE === '1';
 const builtTransfer = process.env.ICP_TEST_TRANSFER === '1';
 const bridgeLabel = process.env.ICP_TEST_VARIANT || 'bridge';
@@ -369,7 +371,9 @@ if (process.env.ICP_TEST_FLOW === '1') {
         sent: 4,
         acknowledged: 3,
         invalid: 0,
-        preview: false,
+        // 组合版按 DOM 对象清理。宿主提供的预览必须仍为原节点，SDK 自建预览必须消失。
+        borrowed: integrated && borrowed,
+        preview: integrated && borrowed,
         intervals: 0,
         activeAudio: 0,
       });
@@ -585,8 +589,10 @@ if (process.env.ICP_TEST_FLOW === '1') {
             invalid: 0,
             releases: captures + 1,
             unmounted: 2,
-            children: 0,
-            preview: false,
+            // 保留宿主按钮的顺序、焦点和预置预览，捕捉清空后再创建同名节点的误实现。
+            children: integrated && borrowed ? 2 : 0,
+            hostIntact: integrated && borrowed,
+            preview: integrated && borrowed,
             intervals: 0,
             devices: 0,
           });
@@ -761,7 +767,7 @@ if (process.env.ICP_TEST_FLOW === '1') {
     await expect.poll(() => page.workers().length).toBe(0);
     const first = await page.evaluate(() => (window as unknown as { yuvAtStop: object }).yuvAtStop);
     const idle = await playbackSample(page);
-    expect(idle.render.n).toBe(0);
+    expect(idle.render.n).toBe(integrated ? 1 : 0);
     expect(idle.frames.yuvAck).toBe(idle.frames.yuvReceived);
     expect(first).toEqual({ bytes: 3110400, acknowledged: 1 });
     await stop(page);
@@ -784,12 +790,12 @@ if (process.env.ICP_TEST_FLOW === '1') {
     await open(page);
     await start(page);
     const widths = await page.evaluate(() => (window as unknown as { pairedFrames: number[] }).pairedFrames);
-    expect(widths).toEqual([0, 1920]);
+    expect(widths).toEqual(integrated ? [0, 0] : [0, 1920]);
     const { frames } = await stop(page);
     expect(frames.frameReceived).toBeGreaterThanOrEqual(2);
-    expect(frames.frameDrawn).toBeGreaterThan(0);
+    expect(frames.frameDrawn).toBeGreaterThanOrEqual(integrated ? 2 : 1);
     expect(frames.frameClosed).toBe(frames.frameReceived);
-    expect(frames.frameAck).toBe(0);
+    expect(frames.frameAck).toBe(integrated ? frames.frameReceived : 0);
   });
 
   /** 使用真实播放器与采集器。先让第三方 onStop 同步抛错，再以同一 cid 和容器正常入会、退出。 */
@@ -870,7 +876,8 @@ for (const guard of builtBridge ? [true] : [false, true]) {
       'dist/reports/pending-' + browserName + suffix + '.json',
       JSON.stringify({ ...environment(page), guard, frames }, null, 2) + '\n',
     );
-    expect(frames.frameDrawn).toBe(0);
+    expect(frames.frameDrawn).toBe(integrated ? 1 : 0);
+    if (integrated) expect(frames.frameAck).toBe(1);
     expect(frames.frameClosed).toBe(guard ? 1 : 0);
   });
 }

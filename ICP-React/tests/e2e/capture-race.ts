@@ -25,7 +25,7 @@ type Capture = {
 type PlayerModule = { VideoCapture: new (options: object) => Capture };
 
 /** 关闭时刻由明确的调用边界控制。先保存观测结果，再回收原版在晚到回调中重新创建的所有本地对象。 */
-export async function exerciseCapture(path: string) {
+export async function exerciseCapture({ path, integrated }: { path: string; integrated: boolean }) {
   const { VideoCapture } = (await import(path)) as PlayerModule;
   const Native = window.AudioContext;
   const source = new Native({ sampleRate: 8000 });
@@ -250,7 +250,9 @@ export async function exerciseCapture(path: string) {
     try {
       capture.startSilentAudio('no-device');
       if (failure) await until(() => capture.silentAudioTimerId !== null, '文件失败零音回退');
-      else await until(() => nonZero > before && loads >= 2, '真实文件处理与循环');
+      // 一秒 WAV 对应 50 个 20 ms 的编码块。组合版使用原生 loop，超过一轮仍须有有效采样，且只读一次文件。
+      else
+        await until(() => (integrated ? nonZero - before > 50 : nonZero > before && loads >= 2), '真实文件处理与循环');
       const fallback = capture.silentAudioTimerId !== null;
       await capture.stop();
       const after = encoded;

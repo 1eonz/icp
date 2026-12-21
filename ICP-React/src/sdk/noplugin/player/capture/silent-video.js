@@ -1,0 +1,405 @@
+/** 缺摄像头时的静态画面保活。用会话编号撤销晚到图片，只复用以 IDR 开始的固定长度帧组。 */
+import {
+  camera,
+  captureGuard,
+  defaultEncodeFps as DEFAULT_ENCODE_FPS,
+  minCaptureIntervalMs as MIN_CAPTURE_INTERVAL_MS,
+} from './session.js';
+const SILENT_DEFAULT_GOP_FRAMES = 30; // 保持旧编码器关键帧间隔，不能截取任意一段预测帧循环。
+
+// ===== 视频静默帧（无可用摄像头且业务需要视频时发送） =====
+
+/**
+ * 启动视频静默帧保活（幂等）。
+ * 仅在 enable 开启、业务需要视频且 wasm 编码器就绪时启动；静态帧仅构建一次、复用 wasm 内存。
+ * @param {String} reason no-device-无可用摄像头
+ */
+export function startSilentVideo(capture, reason) {
+  const cfg = capture.silentConfig;
+  if (!cfg || !cfg.enable) {
+    capture._silentLogV('info', 'disabled, skip start (' + reason + ')');
+    return;
+  }
+  if (!capture._silentVideoRequired) {
+    capture._silentLogV('info', 'video not required, skip (' + reason + ')');
+    return;
+  }
+  if (capture._videoSilentActive) {
+    return;
+  }
+  if (!capture.wasmInstance || typeof capture.wasmInstance._YUVToRTP !== 'function') {
+    capture._silentLogV('warn', 'wasm encoder not ready, skip start (' + reason + ')');
+    return;
+  }
+  capture._videoSilentActive = true;
+  capture._videoSilentReason = reason;
+  const session = ++capture._silentVideoSession;
+  // 尺寸必须与最近一次 _InitEncoder 实际使用的宽高一致（软编兜底会把编码尺寸钳到 640x480）
+  const width = capture._encoderFrameWidth || capture.frameWidth || 1280;
+  const height = capture._encoderFrameHeight || capture.frameHeight || 720;
+  const fps = cfg.video.fps;
+  // 静默帧 RTP 必须回到 handleRtpData 出口（预编码缓存/seq/ts 改写/SEI 丢弃）；
+  // 软编与 canvas 回退路径会用各自闭包重注册编码回调，这里重新注册回来
+  try {
+    // 复用 init 注册的回调指针：软编/canvas 回退会用各自闭包重注册编码回调，且 capture.handleRtpData 可能被覆盖；
+    // 这里恢复稳定出口指针；wasm 实例变化时按 _rtpCbOwner 重建，避免把旧实例索引传给新实例
+    if (capture._rtpCbPtr === null || capture._rtpCbOwner !== capture.wasmInstance) {
+      const rtpCbPtr = camera.bind(capture, capture.wasmInstance, capture.handleRtpData);
+      if (!rtpCbPtr) {
+        // 注册失败需复位，避免把 0 号函数表索引当作有效回调复用
+        capture._rtpCbPtr = null;
+        capture._rtpCbOwner = null;
+        throw new Error('addFunction failed');
+      }
+      capture._rtpCbPtr = rtpCbPtr;
+      capture._rtpCbOwner = capture.wasmInstance;
+    }
+    capture.wasmInstance._InitEncoder(capture._rtpCbPtr, width, height, capture.encodeFrameRate || DEFAULT_ENCODE_FPS);
+    // 静默接管后撤掉失效的真实输入，防止能力查询迟到又覆盖保活。
+    camera.finish(capture);
+  } catch (e) {
+    // 编码器初始化失败需回滚 active，否则本通话内 startSilentVideo 会一直被幂等判断拦住
+    capture._silentLogV('warn', 'init silent video encoder failed, skip (' + reason + '): ' + (e && (e.message || e)));
+    capture._videoSilentActive = false;
+    capture._videoSilentReason = null;
+    return;
+  }
+  capture._silentLogV(
+    'info',
+    'start (' + reason + '), ' + width + 'x' + height + '@' + fps + ', image=' + (cfg.video.image ? 'custom' : 'black'),
+  );
+  if (cfg.video.image) {
+    capture._loadSilentImageYUV(cfg.video.image, width, height, session);
+  } else {
+    capture._beginSilentVideoLoop(capture._buildBlackYUV(width, height), width, height, session);
+  }
+}
+
+/**
+ * 停止视频静默帧并释放资源（幂等）。
+ */
+export function stopSilentVideo(capture, reason) {
+  if (capture.silentVideoTimerId != null) {
+    clearInterval(capture.silentVideoTimerId);
+    capture.silentVideoTimerId = null;
+  }
+  // 预编码复用资源：清捕获超时、缓存与中间帧
+  if (capture._silentCaptureTimer != null) {
+    clearTimeout(capture._silentCaptureTimer);
+    capture._silentCaptureTimer = null;
+  }
+  capture._silentVideoCapturing = false;
+  capture._silentVideoCache = null;
+  capture._silentCacheFrameIdx = 0;
+  capture._silentCaptureFrames = [];
+  capture._silentCaptureCur = [];
+  capture._silentCaptureSawIdr = false;
+  if (capture._silentVideoYuvPtr != null) {
+    try {
+      capture.wasmInstance?._free(capture._silentVideoYuvPtr);
+    } catch (e) {
+      console.warn('[Silent][video] free yuv ptr failed:', e);
+    }
+    capture._silentVideoYuvPtr = null;
+  }
+  // 递增会话号，丢弃尚未完成的异步图片加载
+  capture._silentVideoSession++;
+  if (capture._videoSilentActive) {
+    capture._silentLogV('info', 'stop (' + (reason || '') + ')');
+  }
+  capture._videoSilentActive = false;
+  capture._videoSilentReason = null;
+}
+
+/** 仅当所有真实视频轨道都失效时进入静态图保活。 */
+export function _fallbackToSilentVideo(capture, reason) {
+  if (!capture.silentConfig || !capture.silentConfig.enable) return;
+  if (!capture._silentVideoRequired || capture._videoSilentActive) return;
+  const tracks =
+    capture.mediaStream && typeof capture.mediaStream.getVideoTracks === 'function'
+      ? capture.mediaStream.getVideoTracks()
+      : [];
+  const live = tracks.filter((t) => t.readyState === 'live').length;
+  if (live > 0) return; // 仍有可用摄像头，不降级
+  capture._silentLogV('warn', 'camera lost (' + (reason || 'device-lost') + '), fallback to silent video');
+  tracks.forEach((t) => {
+    try {
+      t.stop();
+    } catch (e) {
+      capture._silentLogV('warn', 'stop video track failed: ' + (e && (e.message || e)));
+    }
+  });
+  // canvas 抓帧回退不在此处清理：静默帧可能因 wasm 未就绪/编码器异常/内存分配失败而未真正启动，
+  // 提前清理会让摄像头掉线后视频 RTP 完全中断；改由 _beginSilentVideoLoop 在静默循环真正启动时清理
+  capture.startSilentVideo(reason || 'device-lost');
+}
+
+/** 构建纯黑 YUV420P 静态帧（RGB 全 0 → Y=16,U=V=128）。 */
+export function _buildBlackYUV(capture, width, height) {
+  return capture.rgbToYUV(new Uint8Array(width * height * 4), width, height);
+}
+
+/** 加载配置的静默图片并转 YUV，失败/超时回退黑屏。 */
+export function _loadSilentImageYUV(capture, src, width, height, session) {
+  const guard = () => session === capture._silentVideoSession && capture._videoSilentActive;
+  const black = () => capture._beginSilentVideoLoop(capture._buildBlackYUV(width, height), width, height, session);
+  let settled = false;
+  const timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    capture._silentLogV('warn', 'image load timeout, fallback black');
+    if (guard()) black();
+  }, 3000);
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    if (!guard()) return;
+    try {
+      const canvas =
+        typeof OffscreenCanvas !== 'undefined'
+          ? new OffscreenCanvas(width, height)
+          : Object.assign(document.createElement('canvas'), { width: width, height: height });
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0, width, height);
+      const data = ctx.getImageData(0, 0, width, height).data;
+      capture._beginSilentVideoLoop(capture.rgbToYUV(data, width, height), width, height, session);
+    } catch (e) {
+      capture._silentLogV('warn', 'image draw failed, fallback black: ' + e);
+      black();
+    }
+  };
+  img.onerror = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    capture._silentLogV('warn', 'image load failed, fallback black');
+    if (guard()) black();
+  };
+  img.src = src;
+}
+
+/**
+ * 将静态 YUV 帧写入 wasm 内存并按帧率循环发送。
+ * 首段编码完成后缓存一个 GOP 的 RTP 包（1×IDR + N-1×P，N 固定为 SILENT_DEFAULT_GOP_FRAMES(30)），
+ * 之后仅循环重发缓存并改写 seq/ts，避免每个 tick 重复跑 x264，也避免每秒重发完整 IDR 的带宽浪费；
+ * 捕获超时内未集齐目标帧时回退为逐帧编码。
+ */
+export function _beginSilentVideoLoop(capture, yuvData, width, height, session) {
+  if (session !== capture._silentVideoSession || !capture._videoSilentActive) return;
+  if (capture.silentVideoTimerId != null || !yuvData || !yuvData.length) return;
+  const len = yuvData.length;
+  const ptr = capture.wasmInstance._malloc(len);
+  if (!ptr) {
+    // _malloc 失败返回 0，继续 HEAP8.set 会写坏 wasm 堆首地址；停止并允许后续重试
+    capture._silentLogV('warn', 'malloc silent YUV buffer failed, skip silent video');
+    capture._videoSilentActive = false;
+    capture._videoSilentReason = null;
+    return;
+  }
+  capture.wasmInstance.HEAP8.set(yuvData, ptr);
+  capture._silentVideoYuvPtr = ptr;
+  // 静默循环即将启动发送，此时才停掉 canvas 抓帧回退：否则冻结帧仍会经 _YUVToRTP 上送，与静默帧形成双路视频 RTP。
+  // 放在分配成功之后，保证启动失败（如 malloc 失败）时保留回退继续送冻结帧。
+  capture._stopCanvasFallbackCapture();
+  const fps = capture.silentConfig.video.fps;
+  const interval = Math.max(MIN_CAPTURE_INTERVAL_MS, Math.round(1000 / fps));
+  // RTP 时间戳按墙钟基准推进（90kHz）：门控暂停/定时器被节流后恢复，ts 仍与真实时间对齐，
+  // 避免对端把恢复帧判为“过期”；基准取当前 ts，保证跨 stop/start 单调连续。
+  const tsBaseAt = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+  const tsBase = capture._videoFrameTs;
+  // 进入首段捕获期：从首个 IDR 帧开始缓存一个 GOP（1×IDR + N-1×P）
+  capture._silentVideoCache = null;
+  capture._silentCacheFrameIdx = 0;
+  capture._silentVideoCapturing = true;
+  capture._silentCaptureFrames = [];
+  capture._silentCaptureCur = [];
+  capture._silentCaptureSawIdr = false;
+  // 缓存目标帧数固定与真实视频编码 GOP 一致（wasm gop_size=30），不再支持配置，
+  // N=30 时一个 GOP 为 0..29，仅首帧一个 IDR，循环重发即与真实视频保持相同的 IDR 间隔
+  capture._silentCaptureTargetFrames = SILENT_DEFAULT_GOP_FRAMES;
+  // 捕获超时按目标帧数放宽：给够 N 帧编码时间 + 2 帧余量（@5fps 默认即 6.4s）
+  const captureTimeoutMs = Math.max(3000, interval * (capture._silentCaptureTargetFrames + 2));
+  if (capture._silentCaptureTimer != null) {
+    clearTimeout(capture._silentCaptureTimer);
+    capture._silentCaptureTimer = null;
+  }
+  // 捕获超时从首次真正编码开始计时：通道门控关闭期间不编码，避免误判为无 IDR 而放弃复用
+  const armCaptureTimeout = () => {
+    if (!capture._silentVideoCapturing || capture._silentCaptureTimer != null) return;
+    capture._silentCaptureTimer = setTimeout(() => {
+      if (session !== capture._silentVideoSession || !capture._videoSilentActive) return;
+      if (capture._silentVideoCapturing) {
+        capture._silentVideoCapturing = false;
+        capture._silentCaptureFrames = [];
+        capture._silentCaptureCur = [];
+        capture._silentDbgV('cache fallback to live encode (capture timeout)');
+      }
+    }, captureTimeoutMs);
+  };
+  const tick = () => {
+    if (!capture._videoSilentActive || session !== capture._silentVideoSession) return;
+    if (!capture._canSendSilent() || session !== capture._silentVideoSession) return;
+    const tsNow = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+    capture._videoFrameTs = (tsBase + (tsNow - tsBaseAt) * 90) >>> 0;
+    // 缓存就绪：每 tick 只重发一帧（整组循环），ts 每帧递增，保持与配置帧率一致的帧时序与码率
+    const cache = capture._silentVideoCache;
+    if (cache && cache.length) {
+      const frame = cache[capture._silentCacheFrameIdx % cache.length];
+      capture._silentCacheFrameIdx = (capture._silentCacheFrameIdx + 1) % cache.length;
+      for (let i = 0; i < frame.length; i++) {
+        const pkt = frame[i];
+        capture.handleRtpData(pkt.buffer, pkt.byteLength, 1);
+        if (session !== capture._silentVideoSession) return;
+      }
+      return;
+    }
+    if (capture._silentVideoYuvPtr == null) return;
+    armCaptureTimeout();
+    try {
+      captureGuard.encodeSilentVideo(capture, len, session);
+    } catch (e) {
+      console.error('[Silent][video] YUVToRTP error:', e);
+    }
+  };
+  // 先置定时器再发首帧：handleRtpData 以 silentVideoTimerId 判定静默循环是否真正运行
+  if (session !== capture._silentVideoSession || !capture._videoSilentActive) return;
+  capture.silentVideoTimerId = setInterval(tick, interval);
+  tick();
+  capture._silentDbgV(
+    'loop started, ' +
+      width +
+      'x' +
+      height +
+      ', interval=' +
+      interval +
+      'ms, gop=' +
+      capture._silentCaptureTargetFrames +
+      ', reason=' +
+      capture._videoSilentReason,
+  );
+}
+
+/** 判断 H264 RTP 包是否携带 IDR（单 NAL / STAP-A / FU-A 起片）。 */
+export function _isH264IdrPacket(capture, u8) {
+  if (!u8 || u8.byteLength < 13) return false;
+  let off = 12 + (u8[0] & 0x0f) * 4; // 跳过 RTP 头与 CSRC
+  if (u8[0] & 0x10) {
+    // 扩展头
+    if (off + 4 > u8.byteLength) return false;
+    const extWords = (u8[off + 2] << 8) | u8[off + 3];
+    off += 4 + extWords * 4;
+  }
+  if (off + 1 > u8.byteLength) return false;
+  const type = u8[off] & 0x1f;
+  if (type === 5) return true; // 单 NAL IDR
+  if (type === 24) {
+    // STAP-A
+    let p = off + 1;
+    while (p + 2 <= u8.byteLength) {
+      const size = (u8[p] << 8) | u8[p + 1];
+      p += 2;
+      if (p + 1 > u8.byteLength) break;
+      if ((u8[p] & 0x1f) === 5) return true;
+      p += size;
+    }
+    return false;
+  }
+  if (type === 28 && off + 2 <= u8.byteLength) {
+    // FU-A 起片且内层为 IDR
+    return (u8[off + 1] & 0x80) !== 0 && (u8[off + 1] & 0x1f) === 5;
+  }
+  return false;
+}
+
+/**
+ * 判断 H264 RTP 包是否“仅包含 SEI”，可安全整包丢弃。
+ * STAP-A 需聚合包内所有 NAL 均为 SEI 才返回 true
+ * （避免连带丢弃 SPS/PPS）；FU-A 分片保守返回 false（避免只丢首片造成残缺 NAL）；
+ * 携带 marker 位的帧尾包返回 false（避免 _captureSilentVideoPacket 丢失帧边界）。
+ */
+export function _isH264SeiOnlyPacket(capture, u8) {
+  if (!u8 || u8.byteLength < 13) return false;
+  if ((u8[1] & 0x80) !== 0) return false; // 帧尾 marker 包不丢
+  let off = 12 + (u8[0] & 0x0f) * 4; // 跳过 RTP 头与 CSRC
+  if (u8[0] & 0x10) {
+    // 扩展头
+    if (off + 4 > u8.byteLength) return false;
+    const extWords = (u8[off + 2] << 8) | u8[off + 3];
+    off += 4 + extWords * 4;
+  }
+  if (off + 1 > u8.byteLength) return false;
+  const type = u8[off] & 0x1f;
+  if (type === 6) return true; // 单 NAL SEI
+  if (type === 24) {
+    // STAP-A：聚合包内所有 NAL 均为 SEI 才丢
+    let p = off + 1;
+    let hasNal = false;
+    while (p + 2 <= u8.byteLength) {
+      const size = (u8[p] << 8) | u8[p + 1];
+      p += 2;
+      if (p + 1 > u8.byteLength) break;
+      hasNal = true;
+      if ((u8[p] & 0x1f) !== 6) return false;
+      p += size;
+    }
+    return hasNal;
+  }
+  // FU-A（28）分片：保守不整包丢弃，交由上层正常转发
+  return false;
+}
+
+/** 首段编码期按帧捕获静默帧 RTP 包；从首个 IDR 帧起缓存 targetFrames 帧后切换为复用。 */
+export function _captureSilentVideoPacket(capture, u8) {
+  if (!capture._silentVideoCapturing || !u8 || u8.byteLength < 12) return;
+  capture._silentCaptureCur.push(u8);
+  if ((u8[1] & 0x80) === 0) return; // 非帧尾（marker 未置位）
+  const frame = capture._silentCaptureCur;
+  capture._silentCaptureCur = [];
+  const hasIdr = frame.some((p) => capture._isH264IdrPacket(p));
+  if (!capture._silentCaptureSawIdr) {
+    if (!hasIdr) return; // 丢弃 IDR 之前的帧（可能参考真实摄像头画面）
+    capture._silentCaptureSawIdr = true;
+  }
+  capture._silentCaptureFrames.push(frame);
+  if (capture._silentCaptureFrames.length < capture._silentCaptureTargetFrames) return;
+  const frames = capture._silentCaptureFrames;
+  let packets = 0;
+  let bytes = 0;
+  for (let i = 0; i < frames.length; i++) {
+    for (let j = 0; j < frames[i].length; j++) {
+      packets++;
+      bytes += frames[i][j].byteLength;
+    }
+  }
+  capture._silentVideoCache = frames;
+  capture._silentCacheFrameIdx = 0;
+  capture._silentVideoCapturing = false;
+  capture._silentCaptureFrames = [];
+  if (capture._silentCaptureTimer != null) {
+    clearTimeout(capture._silentCaptureTimer);
+    capture._silentCaptureTimer = null;
+  }
+  // 缓存建立后不再需要 YUV 源；释放以降低内存占用（stop 时判空）
+  if (capture._silentVideoYuvPtr != null) {
+    try {
+      capture.wasmInstance?._free(capture._silentVideoYuvPtr);
+    } catch (e) {
+      console.warn('[Silent][video] free yuv after cache failed:', e);
+    }
+    capture._silentVideoYuvPtr = null;
+  }
+  capture._silentDbgV('cache built, frames=' + frames.length + ', packets=' + packets + ', bytes=' + bytes);
+}
+
+/** 记录视频保活的状态转换。 */
+export function _silentLogV(capture, level, msg) {
+  capture._silentLogWithPrefix('[Silent][video]', level, msg);
+}
+
+/** 按原保活前缀记录视频状态。 */
+export function _silentDbgV(capture, msg) {
+  console.log('[SilentDbg][video] ' + msg);
+}

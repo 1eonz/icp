@@ -14,7 +14,7 @@ import { verifiedWorker, workerOption } from './wasm-pair.ts';
 import { suiteFilter } from './suite-filter.ts';
 import { nativeCameraMode } from './native-camera.ts';
 
-const [kind, ...options] = process.argv.slice(2);
+const [kind = '', ...options] = process.argv.slice(2);
 // 独立 SDK 不依赖调试台。原件组和候选组各自从已校验的独立目录生成响应表。
 const codec = nativeCameraMode(
   options.includes('--camera'),
@@ -22,14 +22,21 @@ const codec = nativeCameraMode(
   options.includes('--page-codec-64'),
 );
 // 分段测量页端预热时读取同一份独立 SDK，不能叠加普通单播放器候选或将其计入 Demo 内存。
-const pageMemory = kind === 'memory' && (codec === 'page' || codec === 'page64');
+const integrated = options.includes('--integrated');
+const pageMemory = kind === 'memory' && (integrated || codec === 'page' || codec === 'page64');
 if (pageMemory && options.includes('--player')) throw new Error('单播放器候选与页端复编的内存测量必须分开');
-const standalone = kind === 'sdk' || pageMemory;
+const standalone = kind === 'sdk' || kind === 'sdk-decode16' || pageMemory;
 // 真实打包入口的合成通话套件。直接读取已校验的独立 SDK，不创建新的长期站点或改写预览目录。
-const sdkBridge = kind === 'sdk-bridge';
+// sdk-ui 只切换独立多窗口 SDK，工作台和 UMP 仍走已核验的原始调试页面。
+const sdkBridge = kind === 'sdk-bridge' || kind === 'sdk-ui' || kind === 'sdk-ladder';
 const useSdk = standalone || sdkBridge;
 if (codec && !useSdk) throw new Error('页端复编仅用于 test:sdk、test:sdk-bridge，完整编解码另支持 test:memory');
 const original = useSdk && options.includes('--original');
+// 来源按入口明确选择，不能由环境变量或预览 URL 偷换已核验的运行字节。
+// 原件和组合版共用相同的 16 路合成输入、资源门槛与断言。历史候选不能写入两边的报告。
+if (kind === 'sdk-decode16' && original === integrated) throw new Error('独立解码必须单独选择原件或组合 SDK');
+if (['sdk-ui', 'sdk-ladder'].includes(kind) && !integrated) throw new Error('此套件必须显式选取组合 SDK');
+if (integrated && !useSdk) throw new Error('源码组合仅接受独立 SDK 套件');
 // 单独验证使用逐路画布的 SDK。不得与组合站点开关混用，防止同一份报告标错绘制路径。
 const noSurface = useSdk && options.includes('--no-surface');
 if (sdkBridge && (original || noSurface))
@@ -62,6 +69,7 @@ const args = options.filter(
   (option) =>
     !option.startsWith('--wasm=') &&
     !(useSdk && option === '--original') &&
+    !(useSdk && option === '--integrated') &&
     !(useSdk && option === '--camera') &&
     !(useSdk && option === '--page-codec') &&
     !(useSdk && option === '--page-codec-64') &&
@@ -105,7 +113,7 @@ async function openServer() {
     verifyOutput();
   }
   const candidates = useSdk
-    ? await (await import('./sdk-runtime.ts')).sdkRuntime(false, original, noSurface, codec)
+    ? await (await import('./sdk-runtime.ts')).prepareSdkRuntime({ original, noSurface, codec, integrated })
     : candidate
       ? await (
           await import('./media-candidate.ts')
@@ -131,6 +139,7 @@ try {
     audio: '@media-audio',
     candidate: '@media-candidate',
     sdk: '@media-sdk',
+    'sdk-decode16': '@media-decode16',
     // 组合候选覆盖原播放器回归和独立建链测试。bridge-ui 走下方非媒体套件，复核工作台及插件模式。
     bridge: '@media-(?:candidate|bridge)',
     'sdk-bridge': '@media-(?:candidate|bridge)',
@@ -150,6 +159,7 @@ try {
     'timing-report': '@media-timing-report',
     ladder: '@media-ladder',
     'bridge-ladder': '@media-ladder',
+    'sdk-ladder': '@media-ladder',
   };
   const pattern = suiteFilter(suite[kind ?? ''], args);
   const child = spawn(
@@ -166,22 +176,24 @@ try {
         ICP_DEV: development ? '1' : '0',
         ICP_TEST_CANDIDATE: candidate ? '1' : '0',
         ICP_TEST_FILES: JSON.stringify('files' in site ? site.files : {}),
+        ICP_TEST_INTEGRATED: integrated ? '1' : '0',
         ICP_TEST_BRIDGE: bridge ? '1' : '0',
         ICP_TEST_WASM: wasm ?? '',
         ICP_TEST_TRANSFER: transfer ? '1' : '0',
         ICP_TEST_CAPTURE: capture ? '1' : '0',
         ICP_TEST_SURFACE: surface ? '1' : '0',
-        ICP_TEST_CAMERA: codec ? '1' : '0',
-        ICP_TEST_PAGE_CODEC: codec === 'page' || codec === 'page64' ? '1' : '0',
+        // 第一阶段内联上行与下行的释放入口。用浏览器观察真实销毁顺序，不靠文件名推断。
+        ICP_TEST_CAMERA: integrated || codec ? '1' : '0',
+        ICP_TEST_PAGE_CODEC: integrated || codec === 'page' || codec === 'page64' ? '1' : '0',
         // 页端与解码 Worker 分别按实际编译声明判断，不能根据 --wasm 推断页端初值。
-        ICP_TEST_PAGE_COMPACT: codec === 'page64' ? '1' : '0',
+        ICP_TEST_PAGE_COMPACT: integrated || codec === 'page64' ? '1' : '0',
         ICP_SDK_NO_SURFACE: noSurface ? '1' : '0',
         ICP_TEST_SPEECH: speech ? '1' : '0',
         ICP_TEST_WEAK_PACE: weakPace ? '1' : '0',
         ICP_TEST_FLOW: flow ? '1' : '0',
         // 每个统计文件独立标明构建条件。普通、转移、采集与两者并用的结果不能互相覆盖。
         ICP_TEST_VARIANT:
-          (sdkBridge ? 'sdk-' + (codec ?? 'default') : 'bridge') +
+          (integrated ? 'integrated' : sdkBridge ? 'sdk-' + (codec ?? 'default') : 'bridge') +
           (transfer ? '-transfer' : '') +
           (capture ? '-capture' : '') +
           (wasm && wasm !== 'original' ? '-worker-' + wasm : '') +

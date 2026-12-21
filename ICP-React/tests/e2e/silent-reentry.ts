@@ -143,7 +143,7 @@ export async function exerciseSilentReentry(path: string) {
 }
 
 /** 使用保活原有的第一帧缓存与周期回放。两个合成 RTP 包只用来触发分片标志和回调，不能作为可解码图像。 */
-export async function exerciseSilentVideo(path: string) {
+export async function exerciseSilentVideo({ path, gop }: { path: string; gop: number }) {
   interface Video {
     wasmInstance: object;
     frameWidth: number;
@@ -167,7 +167,7 @@ export async function exerciseSilentVideo(path: string) {
       return id;
     },
   });
-  /** 先用一帧两包填满原缓存，再精确触发一次周期回放。记录时第二代尚未主动生成任何 RTP。 */
+  /** 先用完整一组帧（每帧两包）填满缓存，再精确触发一次周期回放。记录时第二代尚未主动生成任何 RTP。 */
   async function run(mode: 'normal' | 'stop' | 'restart' | 'gate' | 'first') {
     const heap = new Int8Array(4096);
     let encoded = 0;
@@ -185,7 +185,7 @@ export async function exerciseSilentVideo(path: string) {
           // 第一帧仍在同步编码，保活停止不会注销语音也要用的公共回调。同一回调还会收到旧帧第二包。
           capture.stopSilentVideo('stopped');
           capture.startSilentVideo('device-lost');
-        } else if (packets.length === 3 && (mode === 'stop' || mode === 'restart')) {
+        } else if (packets.length === gop * 2 + 1 && (mode === 'stop' || mode === 'restart')) {
           capture.stopSilentVideo('stopped');
           if (mode === 'restart') capture.startSilentVideo('device-lost');
         }
@@ -212,16 +212,20 @@ export async function exerciseSilentVideo(path: string) {
         freed++;
       },
       _YUVToRTP() {
-        if (++encoded !== 1) return;
+        // 第一轮缓存按 IDR 开始，后续 P 帧。重开只记录编码次数，不向第二代注入旧测试包。
+        if (++encoded > gop || (mode === 'first' && encoded > 1)) return;
         for (const marker of [1, 2]) {
           // 项目 H.264 PT 为 102。第一个包含 IDR，第二个包带帧尾标志。JS 交付前必须复制这块复用区。
-          heap.set([128, marker === 1 ? 102 : 230, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 101, marker], 2048);
+          heap.set(
+            [128, marker === 1 ? 102 : 230, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, encoded === 1 ? 101 : 65, marker],
+            2048,
+          );
           send(2048, 14);
         }
       },
     };
     capture.setSendGate(() => {
-      if (++gate === 2 && mode === 'gate') {
+      if (++gate === gop + 1 && mode === 'gate') {
         capture.stopSilentVideo('stopped');
         capture.startSilentVideo('device-lost');
       }
@@ -231,7 +235,10 @@ export async function exerciseSilentVideo(path: string) {
       capture.startSilentVideo('device-lost');
       if (mode !== 'first') {
         const replay = ticks.get(capture.silentVideoTimerId!);
-        if (!replay || capture._silentVideoCache?.[0]?.length !== 2) throw new Error('首帧未形成两包缓存');
+        if (!replay) throw new Error('未启动静默保活');
+        for (let frame = 1; frame < gop; frame++) replay();
+        if (capture._silentVideoCache?.length !== gop || capture._silentVideoCache.some((frame) => frame.length !== 2))
+          throw new Error('未形成完整两包一帧的静默 GOP');
         replay();
       }
       const cache = capture._silentVideoCache?.[0]?.length ?? 0;

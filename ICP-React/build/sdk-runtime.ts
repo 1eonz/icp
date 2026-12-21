@@ -1,16 +1,17 @@
 /**
- * 免插件 .090 SDK 独立本地运行材料，供旧上级接入方式做离线对照。与 React 构建及正式发布清单相互独立。
+ * 多窗口 .090 SDK 独立本地运行材料，供旧上级接入方式做离线对照。与 React 构建及正式发布清单相互独立。
  * runtime 下保持 sdk/multi/js/ 与 ../../assets/audio/ 的解析关系。运行脚本、辅助依赖、原件和改件逐一登记。
  * 不收集业务配置、演示页面、压力页、账户、模拟接口或发布脚本。没有网络上传和覆盖旧目录的入口。
  */
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { compareTree } from './inventory.ts';
-import { bridgeFiles, compileMedia } from './media-candidate.ts';
+import { bridgeFiles } from './integrated/legacy-contract.ts';
 import { nativeCameraMode, withNativeCamera, type NativeCameraMode } from './native-camera.ts';
-import { playerPath } from './player-candidate.ts';
+
 import { verifyDispatchContract } from './api-coverage.ts';
 import { project, sha256, targets, verifyResource, within } from './runtime.ts';
+import { compileIntegrated } from './integrated/compile.ts';
 
 /** 只使用多窗口的锁定材料。yuv-render/demo.js 是旧入口用到的 CREATE_PLAYER_DEMO，必须原样保留。 */
 export function sdkInputs() {
@@ -32,28 +33,68 @@ function folder(parent: string, name: string, create: boolean) {
   return path;
 }
 
+/** 命令行、预览和测试复用具名选项。缺省只读校验历史候选，选择源码组合必须显式声明。 */
+interface SdkOptions {
+  create?: boolean;
+  original?: boolean;
+  noSurface?: boolean;
+  codec?: NativeCameraMode;
+  integrated?: boolean;
+}
+
+/** 兼容旧本地脚本的四个位置参数。新增入口统一调用具名版本，避免把“构建”与“只读核验”传反。 */
+export function sdkRuntime(create = false, original = false, noSurface = false, codec?: NativeCameraMode) {
+  return prepareSdkRuntime({ create, original, noSurface, codec });
+}
+
+/** 预览、浏览器测试与历史命令继续只取得已核验的运行文件映射，调用方不需要处理 ZIP 或清单元数据。 */
+export async function prepareSdkRuntime(options: SdkOptions) {
+  const { resources } = await verifySdkContents(options);
+  return resources;
+}
+
+/** 试用包只接收当前源码推导并与硬盘逐项比对通过的清单摘要。缺少产物时失败，不选择其它目录。 */
+export async function verifiedIntegratedDigest() {
+  const { digest } = await verifySdkContents({ integrated: true });
+  return digest;
+}
+
 /**
- * 原件组不依赖复编缓存。候选组仅更换已经单项核验的六个文件。
- * 校验从源码与锁重算，不读取输出清单作为信任依据。返回通过核验的文件副本，供独立子路径测试。
+ * 原件组不依赖复编缓存。历史候选更换六个文件，源码组合从独立的编译入口提供八个改件。
+ * 校验从源码与锁重算，不读取输出清单作为信任依据。返回运行文件副本及完整清单摘要，保持两者同源。
  */
-export async function sdkRuntime(create = false, original = false, noSurface = false, codec?: NativeCameraMode) {
+async function verifySdkContents({
+  create = false,
+  original = false,
+  noSurface = false,
+  codec,
+  integrated = false,
+}: SdkOptions) {
+  // 新组合不使用压缩脚本装配和实验开关。三种目录互不覆盖，旧调用缺省仍能复现原有历史候选。
+  if (integrated && (original || noSurface || codec)) throw new Error('源码组合不可混用历史候选开关');
   // 每次只对照页端内联整对模块，禁止在锁定原件或其它专项上再叠加。
   if (codec && (original || noSurface))
     throw new Error('--camera、--page-codec 或 --page-codec-64 只允许单独对照完整独立候选');
   // Firefox 显示短测曾出现回落，允许保持其它五个改件及音频逻辑一致，单独退回每路缩放画布。
   if (original && noSurface) throw new Error('原件组已使用每路独立画布，不可叠加候选选项');
-  const { files, changes } = original
-    ? { files: [], changes: [] }
-    : await compileMedia({
-        bridge: true,
-        transfer: true,
-        capture: true,
-        wasm: 'rtp',
-        flow: true,
-        surface: !noSurface,
-        speech: true,
-      });
+  const sourceBuild = integrated ? await compileIntegrated() : undefined;
+  const { files, changes } =
+    sourceBuild ??
+    (original
+      ? { files: [], changes: [] }
+      : await (
+          await import('./media-candidate.ts')
+        ).compileMedia({
+          bridge: true,
+          transfer: true,
+          capture: true,
+          wasm: 'rtp',
+          flow: true,
+          surface: !noSurface,
+          speech: true,
+        }));
   if (codec) {
+    const { playerPath } = await import('./player-candidate.ts');
     const player = files.find((item) => item.path === playerPath);
     if (!player) throw new Error('上行复编缺少播放器候选');
     const data = Buffer.from(withNativeCamera(player.data.toString('utf8'), codec));
@@ -67,7 +108,8 @@ export async function sdkRuntime(create = false, original = false, noSurface = f
     changes.push(experiment[codec]);
   }
   const overrides = new Map(files.map((item) => [item.path, item]));
-  if (overrides.size !== (original ? 0 : 6)) throw new Error('多窗口 SDK 改动清单不完整');
+  const expectedChanges = integrated ? 8 : original ? 0 : 6;
+  if (overrides.size !== expectedChanges) throw new Error('多窗口 SDK 改动清单不完整');
   const names = new Set(['runtime']);
   const entries = sdkInputs().map(([path, resource]) => {
     verifyResource(resource);
@@ -93,6 +135,7 @@ export async function sdkRuntime(create = false, original = false, noSurface = f
     name: 'icp-local-sdk',
     version: '026.100.090',
     base: 'aa38235',
+    ...(sourceBuild ? { sourceRevision: sourceBuild.revision, stage: 1 } : {}),
     original,
     changes,
     files: entries.map(({ path, input, sha256, bytes }) => ({ path, input, sha256, bytes })),
@@ -101,7 +144,7 @@ export async function sdkRuntime(create = false, original = false, noSurface = f
   const hash = sha256(manifest);
   const dist = folder(project, 'dist', create);
   const parent = folder(dist, 'sdk', create);
-  const id = (original ? 'original-' : 'candidate-') + hash.slice(0, 20);
+  const id = (integrated ? 'integrated-' : original ? 'original-' : 'candidate-') + hash.slice(0, 20);
   const path = within(parent, id);
   if (create && !existsSync(path)) {
     mkdirSync(path);
@@ -116,7 +159,8 @@ export async function sdkRuntime(create = false, original = false, noSurface = f
     ...entries.map((entry) => ({ name: 'runtime/' + entry.path, sha256: entry.sha256 })),
   ]);
   console.log('独立 SDK 校验通过 dist/sdk/' + id + '，' + entries.length + ' 个运行文件，' + files.length + ' 个改件');
-  return new Map(entries.map((item) => [item.path, item.data]));
+  const resources = new Map(entries.map((item) => [item.path, item.data]));
+  return { resources, digest: hash };
 }
 
 if (import.meta.main) {
@@ -124,6 +168,7 @@ if (import.meta.main) {
     options: {
       verify: { type: 'boolean' },
       original: { type: 'boolean' },
+      integrated: { type: 'boolean' },
       'no-surface': { type: 'boolean' },
       camera: { type: 'boolean' },
       'page-codec': { type: 'boolean' },
@@ -131,5 +176,11 @@ if (import.meta.main) {
     },
   });
   const codec = nativeCameraMode(values.camera, values['page-codec'], values['page-codec-64']);
-  await sdkRuntime(!values.verify, values.original, values['no-surface'], codec);
+  await prepareSdkRuntime({
+    create: !values.verify,
+    original: values.original,
+    noSurface: values['no-surface'],
+    codec,
+    integrated: values.integrated,
+  });
 }

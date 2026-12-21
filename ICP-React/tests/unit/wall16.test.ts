@@ -24,6 +24,10 @@ test('长稳单独验收时间、清理和选项，旧测试的四组参数保�
   // 同一六文件候选允许单独换回每路画布。普通组禁止携带本参数，避免误读原对照路径。
   expect(wallPlan(['--sdk', '--no-surface'])).toMatchObject({ sdk: true, noSurface: true });
   expect(() => wallPlan(['--no-surface'])).toThrow();
+  // 组合版使用独立 SDK 中的固定 RTP 模块，不能再与旧版改件、画布或单独 WASM 混用。
+  expect(wallPlan(['--integrated'])).toMatchObject({ integrated: true, wasm: 'rtp', sdk: false, noSurface: false });
+  for (const extra of ['--sdk', '--no-surface', '--wasm=64', '--wasm=rtp'])
+    expect(() => wallPlan(['--integrated', extra])).toThrow();
   for (const args of [['--sdk', '--wasm=64'], ['--sdk', '--sdk'], ['--soak=firefox'], ['--soak=chrome-1080']])
     expect(() => wallPlan(args)).toThrow();
   const data = report();
@@ -33,6 +37,23 @@ test('长稳单独验收时间、清理和选项，旧测试的四组参数保�
   expect(reviewWall(data, expected, 'chromium', true)).toBe('');
   data.summary[4]!.remaining = 1;
   expect(reviewWall(data, expected, 'chromium', true)).toContain('第 5 档');
+});
+
+test('单独核验第一阶段的文件与余量，不允许同时声明长稳或把六个改件当作整套', () => {
+  expect(wallPlan(['--integrated', '--preflight'])).toMatchObject({
+    preflightOnly: true,
+    integrated: true,
+    soak: false,
+  });
+  expect(wallPlan(['--integrated']).preflightOnly).toBe(false);
+  expect(() => wallPlan(['--preflight', '--soak=chromium-720'])).toThrow();
+  expect(() => wallPlan(['--preflight', '--preflight'])).toThrow();
+  const hashes = Object.fromEntries(Array.from({ length: 37 }, (_, i) => ['file' + i, 'hash' + i]));
+  const data = { ...report(), overrides: { ...hashes } };
+  expect(reviewWall(data, hashes, 'chromium', false, true)).toBe('');
+  expect(() => reviewWall(report(), expected, 'chromium', false, true)).toThrow('37');
+  data.overrides.file11 = '另一组';
+  expect(() => reviewWall(data, hashes, 'chromium', false, true)).toThrow('37');
 });
 
 /** 预期四档预热加三次十六路。每路应有 RTP 和解码线程各一次确认，帧和线程均须归零。 */

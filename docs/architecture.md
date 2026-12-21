@@ -1,24 +1,45 @@
 # ICP React 工程架构决策
 
-2026-12-21 · 免插件 SDK 和调试工具 · [独立工程使用说明](../ICP-React/README.md)
+2026-12-22 · 免插件 SDK 和调试工具 · [独立工程使用说明](../ICP-React/README.md)
 
 **免插件 SDK 后续以 `ICP-React/` 为维护入口，`eSDK_JS/` 为兼容基线。** 旧工程平时只读，2026-12-21 按授权[补齐五份代码并重建播放器](upstream-sync.md#2026-12-21-补齐多窗口兼容基线)。React 负责编排调试页面，SDK 负责业务、通信和媒体。插件模式继续使用原 SDK，上级应用按原路径加载文件，无需安装 React、npm 或更改调用方式。
 
 ### 完整 SDK 源码化的含义
 
-现有优化已经有可编辑的 TypeScript 模块，构建仍需在锁定的旧脚本中定位并替换部分代码。源码化指逐步让页端、传输 Worker、解码 Worker 和播放器由可维护的模块直接构建，保留原脚本类型、导出、路径和回调语义。比如这次旧版播放器能从 `lib` 复编，但 React 候选中的播放器改件仍通过 [player-candidate.ts](../ICP-React/build/player-candidate.ts) 装配。
+**第一阶段已经实现多窗口源码组合。** 旧工程维护公共与插件代码，新工程维护免插件并生成整套运行目录。原来依赖候选脚本拼装的流程作为历史对照保留。插件 JavaScript 独立迁移、正式环境切换和默认 Demo 切换均未开始。第一阶段观察稳定且用户明确同意后再讨论第二阶段。见[实施计划](stage-one.md)。
 
-**本次没有启动整套迁移。** 若决定启动，第一步应只选一个模块，先复现当前行为并验证可回退。随后再按模块迁移，逐批对照消息字段、调用顺序、错误回调、绘制和停流释放。编解码算法改造、切换 Demo 默认运行件、替换上级应用文件和正式发布各自独立验收。
+| 维护对象 | 入口与边界 |
+| --- | --- |
+| 公共页端、插件、信令 | 旧树按原方式维护。版本化只读快照和顺序由 [sources.ts](../ICP-React/build/integrated/sources.ts) 管理。公共接口、回调表、Common 和 19 个共享线程源文件继续来自同一版 |
+| 免插件建链 | [建链](../ICP-React/src/sdk/noplugin/page/connection.js) 按[地址](../ICP-React/src/sdk/noplugin/page/connection-target.js)、[线程事件](../ICP-React/src/sdk/noplugin/page/connection-events.js)、[开通回执](../ICP-React/src/sdk/noplugin/page/connection-open.js)分工。[connection-setup.js](../ICP-React/src/sdk/noplugin/page/connection-setup.js) 负责登记与挂载之间的所有权。共享入口按表选取一次，旧免插件正文仅参与差异核对 |
+| 免插件媒体 | [rtp](../ICP-React/src/sdk/noplugin/rtp) 接收和分帧，[decoder](../ICP-React/src/sdk/noplugin/decoder) 管理解复用、解码与降级，[player](../ICP-React/src/sdk/noplugin/player) 管理采集、编码、播放和显示。[lifecycle](../ICP-React/src/sdk/noplugin/lifecycle) 与既有 TypeScript 模块管理资源和时序 |
+| 构建与回退 | [compileIntegrated](../ICP-React/build/integrated/compile.ts) 编译页面、传输、解码与播放器。经典脚本按[显式顺序](../ICP-React/build/integrated/fragments.ts)共享作用域，播放器走模块依赖图。打包后保持上级原来的脚本类型和相对路径。发布与回退都以同一份清单为单位 |
+| 仍为原生实现的部分 | 页端 `page64` 和专用 Worker `rtp` 分别成对核验。两者都从 64 MiB 起步。[页端生命周期](../ICP-React/src/sdk/noplugin/lifecycle/page-codec.ts) 按实例注销编码器和最后一个解码消费者，原生编解码算法沿用原库。MSP、UMP 和单窗口包保持原状 |
 
 首版已打通多窗口的离线登录、摄像头查询、监控、事件、释放和重开。原 SDK 与独立 UMP 有各自的联调入口，已分层验证页端、共享线程与原媒体样本，仍需真实接口和设备验收。具体文件和命令见[构建与交付规范](build-contract.md)，测试边界见[验证记录](validation.md)。
 
 ### SDK 与调试台的职责
 
-1. 媒体优化沿着 `src/sdk/` 和 `src/runtime/media/` 进入页端、播放器、RTP 与解码 Worker。共享来源是 [compileMedia](../ICP-React/build/media-candidate.ts)。独立 SDK 从运行锁取全量文件，工作台组合只覆盖改件，两者均以同一组源码生成。原件继续提供业务入口、信令、旧回调与未拆出的编解码实现。当前仅适配已核验的多窗口 .090。
+1. 第一阶段通过 [compileIntegrated](../ICP-React/build/integrated/compile.ts) 直接构建，调试台复核后使用独立 SDK 的同一批字节。只在历史候选中由 [compileMedia](../ICP-React/build/media-candidate.ts) 定位和替换旧运行脚本。两个构建都只适配已核验的多窗口 .090。
 2. [独立构建](../ICP-React/build/sdk-runtime.ts)不读取 React 页面或 Demo 回执。空白宿主测试覆盖相对路径、握手、ES 模块、WASM 和渲染。业务验证可使用 Demo，媒体实现不得依赖 Demo 注册、登录回放、React 生命周期或隐藏的脚本补齐。`msp-plugin.js` 是此免插件链路的播放器文件名，外部安装的 MSP 插件仍走旧链。
 3. Demo 提供可复制的调用参数、回执与事件。仅离线回放在 [dispatch-progress](../ICP-React/src/session/dispatch-progress.ts) 中按操作号保留五类最近进展，退出清空。会议成员数只取本次已接通的入会调用、同会议号且顶层 `statustype === '39'` 的列表行数。消息通知不代表送达，组呼 `ObjId` 不能替代 `cid`。真实入口保留原回调，不从离线规则推断状态。
 
 独立构建在写出文件前比对多窗口 .090 的 314 项 `dispatch` 静态签名，包括 262 个常规方法及 52 个 `noplugin` 内部方法。独立宿主再从旧全局对象发起 12 项调用，隔离端口只负责回送合成响应。SDK 无需知道 Demo 的回放状态，也不依赖 React 卸载来释放媒体。
+
+### 第一阶段与历史候选怎么区分
+
+遇到回执、内存或音频问题，先对照 `sdk.json` 的 `stage` 和文件摘要。下表按实际运行入口区分，避免把历史候选的降级和确认策略套到组合版。
+
+| 要核对的行为 | 第一阶段 `build:integrated` | 历史默认候选 `build:sdk` |
+| --- | --- | --- |
+| 发送视频消费确认 | [同步分发](../ICP-React/src/sdk/noplugin/page/frames.js)结束时，112 回复 130，115 先关闭帧再回复 131。即使同号重开，仍向原线程发送 | 待绘位置归还 112 时回复 130。115 关闭当前帧，不增加 131 |
+| 切换解码路径 | [解码策略](../ICP-React/src/sdk/noplugin/decoder/decode-policy.js)与[页端绘制](../ICP-React/src/sdk/noplugin/page/render-channel.js)根据 132 切换渲染路径。128 请求按原连接交接解码线程 | 按候选验证过的像素格式选择 112 或 115，不依赖 132 |
+| 线性内存初值 | 页端内联与解码线程各自从 64 MiB 开始，按各自实例增长。页端由本页复用 | 页端仍是原内联 512 MiB。默认候选只把解码线程初值改为 64 MiB |
+| 通话播放 | [CallAudio](../ICP-React/src/sdk/noplugin/lifecycle/call-audio.ts)只接管已验证的 8 kHz 单声道参数。长积压会缩短播放副本，见[延迟与漏听对照](validation.md#同轮音频回环对照) | 从原播放器候选的 `pcm-output.ts` 追踪，不混用两版的测量值 |
+
+### 历史候选的建链与释放
+
+下面至「一、确定的边界」保留原件和历史候选的演进记录。定位第一阶段实现时，从[源码与测试索引](stage-one.md#维护时从哪里改)进入。
 
 **视频建链失败时谁负责释放**取决于当时哪些对象已经交出。以下分段仅用于多窗口 .090 独立候选和完整 `--flow` 组合的免插件路径。
 
@@ -103,11 +124,11 @@
 | 新旧 Demo 并行，旧包不多带一个文件 | 保住上级接入和测试入口，也为故障复现保留参照 | 新页面逐项覆盖旧能力、完成接入验收后，单独决定是否替代旧 Demo |
 | 旧通信逻辑只有一个实现 | SDK 已处理认证、请求、MSP 顺序、媒体协商、回调与跨页路由。再实现一套容易造成双登录、重复事件或参数变化 | 任何协议变更另立需求，React 迁移不包含协议调整 |
 
-**交付文件内容必须完全相同期间，媒体优化只能在隔离实验包中验证。** 如果以后允许改变内部实现，才可以保留原文件名与调用方式、更新获准文件的内容。先确认使用方接受的兼容范围，再切换整套版本。
+**需要逐字节一致的场合继续用锁定原件。** 第一阶段经授权更改了 8 份运行件的内部实现，沿用原文件名与调用方式，单独构建和本地试用。正式切换仍需按使用方的实际交付包核对兼容范围。
 
 ## 二、工程布局与依赖方向
 
-以下树以 `ICP-React/` 为根。开发和构建只读取新工程内的文件。只有首次提取运行材料和全量复核原件时才读取同级旧工程或还原索引。
+以下树以 `ICP-React/` 为根。开发和构建只读取新工程内的文件。首次提取、明确执行旧工程源码同步或复核原件时，才读取同级旧工程或还原索引。
 
 ```text
 ICP-React/
@@ -120,7 +141,9 @@ ICP-React/
 ├─ src/
 │  ├─ app/                           每个页面的启动、依赖装配及离开时清理
 │  ├─ contracts/                     旧接口类型、事件、配置、回调、数据样例定义
-│  ├─ sdk/                           独立免插件候选，常规 Demo 不装配
+│  ├─ sdk/                           第一阶段免插件源码与历史候选共用模块
+│  │  ├─ noplugin/                   页端、收包、解码、播放、采集、生命周期
+│  │  ├─ wasm/                       原生组帧及编解码生命周期修正
 │  │  ├─ protocol/                   消息编号基线，按入口和角色核对扩展
 │  │  ├─ audio/                      播放器 PCM 适配，不参与上级媒体通知
 │  │  └─ bridge/                     建链对象、代次和专用线程的本地停止确认
@@ -135,11 +158,14 @@ ICP-React/
 │  ├─ components/                    跨页共用组件
 │  ├─ pages/                         home 与 workbench，表单、播放墙、日志就近放置
 │  └─ diagnostics/                   脱敏、限长日志、性能摘要，限新 Demo
-├─ build/                            Node 工具、各入口文件清单、装配与校验
+├─ build/                            各入口文件清单、装配与校验
+│  └─ integrated/                     第一阶段快照、编译、观测汇总与本地打包
 ├─ tests/                            脱敏样例、契约、浏览器、交付和媒体回归
 ├─ mock/data/                        10 组脱敏后的业务样例
 ├─ vendor/{sdk,ump,nested}/          旧 SDK、Worker、播放器、WASM 配套文件，按入口区分
-└─ dist/                             独立站点与报告，旧包另行暂存
+├─ vendor/legacy-source/             按旧提交保存的只读源码与对照材料
+├─ vendor/media/                     页端和解码线程分别配对的胶水及 WASM
+└─ dist/                             独立站点、SDK、试用包与报告，旧包另行暂存
 ```
 
 **依赖方向**为 `页面 / 组件 → Hooks → 业务服务 → 页面会话 → SDK 或 UMP 适配器 → 原运行时`。`app` 创建并注入会话，`contracts` 可被各层引用。通用组件只接收 props 与 `onXxx`。简单页面可直接调用已注入的服务，无需给每个 SDK 方法再写一个 Hook。
@@ -149,7 +175,7 @@ ICP-React/
 - `build` 负责文件来源、路径、顺序和摘要。浏览器不读取本机目录。开发与打包共用同一份入口清单，避免开发能播放、部署后缺 Worker。
 - 不移动旧目录，不把 `JS_DEV/package.json` 和播放器临时依赖并入根依赖树。根项目使用 `.ts` / `.mjs` 明确新工具的模块类型，保留旧脚本的执行语义。类型检查、格式化和自动修复只覆盖新代码。
 
-**免插件候选的装配边界。** [构建工具](../ICP-React/build/media-candidate.ts)从已核对的多窗口入口读取同名原件，在隔离目录拼入自有代码。单项候选只接管播放器的本地排队及内联 WASM 加载，组合候选同时接入本地建链、待绘帧归还和线程停止。原页面信令、SharedWorker 和上级事件仍由旧实现负责。候选以端口确认本次 101，状态按实例及具体连接隔离。切换和撤回见[构建规范](build-contract.md)。本地有相同路径不代表正式包经过验证。
+**历史免插件候选的装配边界。** [构建工具](../ICP-React/build/media-candidate.ts)从已核对的多窗口入口读取同名原件，在隔离目录拼入自有代码。单项候选只接管播放器的本地排队及内联 WASM 加载，组合候选同时接入本地建链、待绘帧归还和线程停止。原页面信令、SharedWorker 和上级事件仍由旧实现负责。候选以端口确认本次 101，状态按实例及具体连接隔离。切换和撤回见[构建规范](build-contract.md)。本地有相同路径不代表正式包经过验证。
 
 ### 业务模块如何划分
 
@@ -232,7 +258,7 @@ ICP-React/
 
 ## 四、依赖选型
 
-以下为本机 2026-12-16 已安装并用于构建、类型检查和浏览器验证的组合。新根工程使用 npm，设置 `private: true`，直接依赖固定版本并使用一个 [package-lock.json](../ICP-React/package-lock.json)。后续用 `npm ci` 复现。现有 Demo 的锁文件保留。
+以下为本机使用的依赖。2026-12-16 固定调试台环境，2026-12-22 补充第一阶段独立编译和试用打包所用的工具。新根工程使用 npm，设置 `private: true`，直接依赖固定版本并使用一个 [package-lock.json](../ICP-React/package-lock.json)。后续用 `npm ci` 复现。现有 Demo 的锁文件保留。
 
 | 范围 | 推荐组合 | 选择依据 |
 | --- | --- | --- |
@@ -242,7 +268,8 @@ ICP-React/
 | 类型 | `typescript` 6.0.3，`@types/react` 19.3.4、`@types/react-dom` 19.3.0、`@types/node` 26.6.12 | 新代码启用严格模式，浏览器和 Node 分开检查。编译与 `tsc --noEmit` 分开执行 |
 | 静态检查与格式 | `eslint` 10.17.0、`@eslint/js` 10.0.1、`typescript-eslint` 8.76.0、`eslint-plugin-react-hooks` 7.1.1、`prettier` 3.10.3 | 检查类型、Hooks 与依赖数组。`typescript-eslint` 的 TypeScript 范围为 `>=4.8.4 <6.1.0`，首期采用 6.0.3 |
 | 测试 | `vitest` 5.1.2、`@playwright/test` 1.66.0 | 纯逻辑和契约用 Vitest。多标签、DOM、真实 Worker、资源路径和交互用 Playwright，设备能力另做真机验证 |
-| 文件校验 | Node 内置 `fs`、`path`、`crypto` | 复制及 SHA-256 校验无须额外运行库。归档工具待原包格式确认后再确定 |
+| 播放器构建 | `uuid` 11.0.3、`toastify-js` 1.12.0 | 沿用播放器的对象标识和提示方式，随播放器编译，无需上级加载额外脚本 |
+| 文件校验与试用打包 | Node 内置 `fs`、`path`、`crypto`，本机 Python 3.12 标准库 | 构建与 SHA-256 校验用 Node。Python 仅用于另行封装和复核[试用 ZIP](build-contract.md#本地试用压缩包)，正式归档格式另行确认 |
 
 候选依据包括 [Node 发布记录](https://nodejs.org/dist/index.json)、[React DOM](https://registry.npmjs.org/react-dom/19.3.1)、[Vite React 插件](https://registry.npmjs.org/@vitejs%2fplugin-react/6.3.1)、[typescript-eslint](https://registry.npmjs.org/typescript-eslint/8.76.0)、[Vitest](https://registry.npmjs.org/vitest/5.1.2) 的版本及依赖声明。浏览器支持范围按现有上级环境和真机矩阵确定，工具链的 Node 版本不能用来推断浏览器能力。
 
@@ -250,14 +277,14 @@ ICP-React/
 
 ## 五、视频与内存优化顺序
 
-**首轮先查积压和释放。** React 管理界面，解码器与 WASM 的问题需要在媒体链单独验证。离线慢消费对照中，逐帧确认会明显降低绘制吞吐，有界等待队列更值得继续验证。以下是各项的源码依据，实测数值、条件和未测范围见[验证记录](validation.md)，原理和源码练习见[从一帧视频读懂免插件监控](video-monitor.md)。
+**首轮先查积压和释放。** React 管理界面，解码器与 WASM 的问题需要在媒体链单独验证。离线慢消费对照中，逐帧确认会明显降低绘制吞吐，有界等待队列更值得继续验证。下表为锁定版的初查结果。第一阶段已经采用成对确认、分级渲染与更小的初始线性内存，实测数值、条件和未测范围见[验证记录](validation.md#第一阶段组合验证)，原理和源码练习见[从一帧视频读懂免插件监控](video-monitor.md)。
 
 | 顺序 | 现有证据与待验证问题 | 隔离实验与判断依据 |
 | --- | --- | --- |
 | 1. 核对每路在途帧 | 多窗口 [Worker](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/video.play.worker.js#L1366)支持消费确认 `DEMUX_DATA_ACK`，对应[页面副本](../eSDK_JS/JS_DEV/Multi-Window/html/js/huaweiSDK/ICPSDK_ALL.js#L5652)未看到配套发送。[另一份源码](../eSDK_JS/JS_SDK/NoPlugin/ICPSDK_Dispatch_NoPlugin.js#L1399)有发送逻辑 | 先确认实际走的是 `VideoFrame` 还是 YUV 分支，记录发送、消费、确认、超时与丢帧。获准后对照同版本配套确认机制，核对慢绘制、迟到确认、旧页无确认时的行为 |
 | 2. 收齐资源生命周期 | 画面停止后，帧、解码器、音频、定时器、事件和 Worker 可能仍有持有方 | 逐路跟踪创建与销毁，覆盖绘制失败、丢帧、切流、断流和重进。由最后持有者释放或转移 `VideoFrame`，停止单路不得终止其他页仍依赖的共享线程 |
 | 3. 减少复制与排队 | [多窗口解码线程](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/video.play.worker.js#L688)含临时 I420 像素复制分支。解码可用不等于硬件加速已生效 | 用同一输入比较直接转移帧与复制像素的延迟、CPU 和内存。优先限制已解码待绘制帧，拥塞时处理过期画面。压缩帧有参考依赖，丢弃前要设计关键帧恢复和音画同步 |
-| 4. 降低每路线性内存 | 当前多窗口胶水代码中单线程初始线性内存配置为 512 MiB，多线程为 1,024 MiB。WebCodecs 路径也会加载 WASM 处理 RTP | 区分 WASM 线性内存容量、进程常驻内存、JS 堆和显存。先测使用峰值和实例数，再评估拆分轻量组帧模块、延迟加载软解或调整初始内存。需要覆盖内存不足、增长、回退与长稳 |
+| 4. 降低每路线性内存 | 锁定版多窗口胶水代码中单线程初始线性内存配置为 512 MiB，多线程为 1,024 MiB。WebCodecs 路径也会加载 WASM 处理 RTP | 区分 WASM 线性内存容量、进程常驻内存、JS 堆和显存。先测使用峰值和实例数，再评估拆分轻量组帧模块、延迟加载软解或调整初始内存。需要覆盖内存不足、增长、回退与长稳 |
 | 5. 评估更大改动 | [C++ 的 DECODER](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm/web_player_wasm.cpp#L12)及时间戳等有共享状态 | 评估线程复用前先做逐流状态隔离、乱序和串流测试。绘制成为瓶颈再试 OffscreenCanvas。多线程 WASM 单独验证跨源隔离和嵌入影响，默认配置保持不变 |
 
 数据流中，`VideoFrame.close()` 释放当前持有的帧资源，ACK 通知发送方本次消息已消费。二者各有职责。即使确认数正常，也要结合绘制结果和画面延迟判断流畅度。
@@ -266,7 +293,7 @@ ICP-React/
 
 [解码分段计数](../ICP-React/tests/e2e/decode-probe.ts)通过 Playwright 在稳定期首尾读取每个解码线程的数字快照。分别计量解码请求队列、已提交但尚未输出的任务、115 成功转移和页面收帧及绘制。浏览器内部排队只能结合多项数据推断。解码水位、消费确认和[发送窗口](../ICP-React/src/runtime/media/frame-window.ts)是独立对照，默认都关闭。
 
-**怎样判断解码方式。** 当前多窗口 [Worker 的首次初始化](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/video.play.worker.js#L423)只传三个参数，[解码器初始化](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/webcodecs.js#L50)支持的第四个参数 `forceAcceleration` 在这里没有传入。调试页应分别标出用户选择、实际传给解码器的偏好、浏览器能力探测和实测证据。`prefer-hardware` 仅表达偏好。没有底层证据时，实际硬件加速状态显示未知。
+**怎样判断解码方式。** 锁定版多窗口 [Worker 的首次初始化](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/video.play.worker.js#L423)只传三个参数，[解码器初始化](../eSDK_JS/JS_DEV/Multi-Window/html/js/worker/webcodecs.js#L50)支持的第四个参数 `forceAcceleration` 在这里没有传入。第一阶段[连接初始化](../ICP-React/src/sdk/noplugin/page/connection-setup.js)按当前名额设置偏好，超过上限时[解码线程](../ICP-React/src/sdk/noplugin/decoder/decode-policy.js)显式传 `prefer-software`。其它情况由[解码器](../ICP-React/src/sdk/noplugin/decoder/webcodecs.js)按能力探测。调试时分别核对用户选择、实际传给解码器的偏好、浏览器能力探测和实测证据。`prefer-hardware` 仅表达偏好。没有底层证据时，实际硬件加速状态显示未知。
 
 **建议首轮测试口径**为同机、同浏览器、同编解码格式、分辨率、帧率和输入源，固定 1、2、4、9、16 路逐级测量。现场电脑标称 32 GB，**16 路同时监控是常用场景**。同屏与轮巡分别验收，不能用平均帧率替代最慢一路。每个分辨率在相同设备上分别测初始线性内存、播放期进程占用与停流后回落。按[十六路组合压测](build-contract.md#十六路组合压测)先做有内存保护的短测，无法升档时记录缺口。每组预热 5 分钟，稳态 30 分钟，另做 20 轮开停和停止后 5 分钟观察，每组至少复测 3 次。长稳候选再做 8 小时验证。此处是测试设计，未承诺可同时播放的路数。
 
@@ -274,7 +301,7 @@ ICP-React/
 
 ### 免插件候选与原件的组合边界
 
-[组合构建](../ICP-React/build/media-candidate.ts)校验多窗口 .090 后，把页端、RTP 线程、解码线程和播放器作为一组。语音上行必须同时核对本路连接与本次采集器，不能仅凭 cid 判断。组呼换权、点呼重开和同号替换在桥接层决定归属，采集层只管理本代录音与设备。原回调的先后与可重复语义仍由 SDK 持有，React 页面不接管媒体字节。
+[历史组合构建](../ICP-React/build/media-candidate.ts)校验多窗口 .090 后，把页端、RTP 线程、解码线程和播放器作为一组。语音上行必须同时核对本路连接与本次采集器，不能仅凭 cid 判断。组呼换权、点呼重开和同号替换在桥接层决定归属，采集层只管理本代录音与设备。原回调的先后与可重复语义仍由 SDK 持有，React 页面不接管媒体字节。
 
 下行音频沿用原播放器的设备、增益、分析节点和 20 ms 定时器。[PCM 输出](../ICP-React/src/sdk/audio/pcm-output.ts)只接管已核对配置的播放副本。环形队列和浮点工作区按播放器独立，工作区只在同步填充声道时借用。浏览器持有的已排程音频块按次创建，不同路或同号重开都不共用。设备变化清理追赶历史，挂断先摘掉调度器引用再释放节点，最后由原播放器回收设备和定时器。工作区寿命及 [Web Audio 排程](video-monitor.md#43-可以复用哪一段播放内存)与上级媒体透传分别验证。
 
@@ -283,6 +310,8 @@ ICP-React/
 [RTP 组帧候选](../ICP-React/src/sdk/wasm/rtp-frame.h)在上述 64 MiB 单线程基础上，改用每路自有的连续输入缓存、分片偏移和可复用输出。停流时清理未成帧尾包，不更改 JS 入口和各路 Worker 的所有权。保留原音频路径与降级。与只改初始内存的对照分开登记，边界与恢复策略见[视频笔记](video-monitor.md#28-还没拼完一帧就停流最后几个包归谁)。
 
 ## 六、实施次序与完成条件
+
+下表是早期整个工程的验收分类，保留用于查历史。当前 SDK 两阶段维护范围以[第一阶段计划](stage-one.md)为准。下表的「2」并不授权迁移插件代码。
 
 | 阶段 | 工作与交付 | 通过条件 |
 | --- | --- | --- |

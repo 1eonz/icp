@@ -33,6 +33,8 @@ if (!['original', 'aligned'].includes(process.env.ICP_LADDER_CLOCK || 'original'
   throw new Error('喂流时钟可选 original、aligned');
 // 组合测试的清单由启动器按源码重算。旧 ladder 仍保留全部对照选项，不能再在已校验的组合上叠加脚本替换。
 const bridge = process.env.ICP_TEST_BRIDGE === '1';
+// 源码组合由页面自身确认 115。探针只观察，不能再由测试工具代发一次 131。
+const integrated = process.env.ICP_TEST_INTEGRATED === '1';
 const files = JSON.parse(process.env.ICP_TEST_FILES || '{}') as Record<string, string>;
 const build = workerBuild((bridge && process.env.ICP_TEST_WASM) || 'original');
 const initialMiB = workerInitialMiB(build);
@@ -218,8 +220,8 @@ async function prepare(page: Page, baseURL: string, height: number) {
 export async function runLadder(page: Page, baseURL: string, height: number, metadata: object) {
   // Playwright 收集通话用例时也会加载本文件。四或六份改件的限制只适用于分档入口，
   // 在准备页面和申请媒体资源前严格检查，避免把独立 SDK 的 37 项清单误判为分档清单。
-  if (bridge && Object.keys(files).length !== (build === 'original' ? 4 : 6))
-    throw new Error('组合分档缺少已校验文件清单');
+  const requiredFiles = integrated ? 37 : build === 'original' ? 4 : 6;
+  if (bridge && Object.keys(files).length !== requiredFiles) throw new Error('组合分档缺少已校验文件清单');
   const browser = page.context().browser()!;
   const engine = browser.browserType().name();
   const variant = videoOnly ? '-video-only' : light ? '-light' : guard ? '-guard' : '';
@@ -270,6 +272,7 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
           run,
           shortQueue,
           ackAfterClose,
+          sdkAcknowledges: integrated,
           windowed,
           capacity,
           coolSeconds,
@@ -500,7 +503,9 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
           const replies = probe.frameAck - start.probe.frameAck;
           const eligible =
             probe.frameClosed - start.probe.frameClosed - (probe.closeAfterStop - start.probe.closeAfterStop);
-          if (ackAfterClose ? replies !== eligible || !replies : replies !== 0)
+          // 组合 SDK 在停止等待期仍会尝试归还迟到的帧，终止前每一张收到的 115 都要有同号确认。
+          const expectedReplies = integrated ? probe.frameClosed - start.probe.frameClosed : eligible;
+          if (ackAfterClose || integrated ? replies !== expectedReplies || !replies : replies !== 0)
             throw new Error('115 帧关闭与 131 确认次数不符');
           if (
             page.workers().length ||

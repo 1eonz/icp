@@ -18,7 +18,7 @@ if (process.env.ICP_TEST_SPEECH === '1') {
   test('@media-bridge 连续弱音实际离线渲染频率、透传和提速中挂断', async ({ page, baseURL, browser, browserName }) => {
     const paced = process.env.ICP_TEST_WEAK_PACE === '1';
     await loadAudioPlayer(page, baseURL!, false, false);
-    const result = await page.evaluate(measureWeakAudio);
+    const result = await page.evaluate(measureWeakAudio, process.env.ICP_TEST_INTEGRATED === '1');
     const variant = process.env.ICP_TEST_VARIANT;
     const digest = JSON.parse(process.env.ICP_TEST_FILES!)[playerPath];
     const report = { variant, version: browser.version(), digest, ...result };
@@ -49,6 +49,11 @@ test('@media-candidate 只允许多窗口清单响应变化，保留旧入口与
   // 独立 SDK 会提供完整 37 项，组合只提供改件。两类服务器都应返回本次选定的真实字节。
   const expected = JSON.parse(process.env.ICP_TEST_FILES!) as Record<string, string>;
   const changed = new Set([playerPath]);
+  // 只有源码组合重建业务共享线程和 WebCodecs 适配；两个地址都要读取真实响应，历史版本继续对照原锁。
+  if (process.env.ICP_TEST_INTEGRATED === '1') {
+    changed.add('sdk/multi/js/huaweiSDK/worker.js');
+    changed.add('sdk/multi/js/worker/webcodecs.js');
+  }
   if (process.env.ICP_TEST_BRIDGE === '1') {
     for (const { path } of Object.values(bridgeFiles)) changed.add(path);
   }
@@ -58,6 +63,7 @@ test('@media-candidate 只允许多窗口清单响应变化，保留旧入口与
     'sdk/multi/js/huaweiSDK/worker.js',
     'sdk/multi/js/worker/rtp.handle.worker.js',
     'sdk/multi/js/worker/video.play.worker.js',
+    'sdk/multi/js/worker/webcodecs.js',
     ...pair.keys(),
     'ump/standalone/js/worker/wasm/sdk.js',
     'ump/standalone/js/worker/wasm/sdk.wasm',

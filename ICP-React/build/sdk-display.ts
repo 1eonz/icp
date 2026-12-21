@@ -11,6 +11,7 @@ import { project, sha256, within } from './runtime.ts';
 import { wallResolution } from '../tests/e2e/sdk-wall-memory.ts';
 
 interface Group {
+  integrated: boolean;
   original: boolean;
   perPlayer: boolean;
 }
@@ -21,10 +22,10 @@ interface Verified {
 }
 
 /** 在隔离线程完成原清单、文件树和业务签名比对。只允许发送独占缓冲，避免携带 Node 内存池的其它内容。 */
-async function prepare({ original, perPlayer }: Group) {
-  const { sdkRuntime } = await import('./sdk-runtime.ts');
+async function prepare({ original, perPlayer, integrated }: Group) {
+  const { prepareSdkRuntime } = await import('./sdk-runtime.ts');
   const { playerPath, playerBaseline } = await import('./player-candidate.ts');
-  const files = await sdkRuntime(false, original, perPlayer);
+  const files = await prepareSdkRuntime({ original, noSurface: perPlayer, integrated });
   const file = files.get(playerPath);
   if (!file || files.size !== 37 || (sha256(file) === playerBaseline) !== original)
     throw new Error('显示实验的播放器与所选 SDK 不一致');
@@ -45,21 +46,24 @@ async function load(group: Group) {
   return snapshot;
 }
 
-/** 只接受与独立 SDK 一致的三种绘制对照，不能把常速默认候选误标为原生复编或其它实验。 */
+/** 只接受与独立 SDK 一致的绘制对照，不能把常速默认候选误标为原生复编或其它实验。 */
 async function run() {
   const { values } = parseArgs({
     options: {
+      // 组合源码单独核验 37 项后再退出 Node 校验线程。不得把常驻构建进程的用量算给显示。
+      integrated: { type: 'boolean', default: false },
       original: { type: 'boolean', default: false },
       'no-surface': { type: 'boolean', default: false },
     },
   });
+  const integrated = values.integrated;
   const original = values.original;
   const perPlayer = values['no-surface'];
   if (original && perPlayer) throw new Error('原件组不可叠加逐路画布候选');
   const engine = process.env.ICP_BROWSER ?? 'chrome';
   if (!['chrome', 'firefox'].includes(engine)) throw new Error('单次显示对照仅接受 chrome 或 firefox');
   const resolution = wallResolution(process.env.ICP_SDK_WALL_HEIGHT);
-  const snapshot = await load({ original, perPlayer });
+  const snapshot = await load({ original, perPlayer, integrated });
   const cache = within(project, '.cache/browsers');
   if (engine === 'firefox' && !process.env.PLAYWRIGHT_BROWSERS_PATH && existsSync(cache))
     process.env.PLAYWRIGHT_BROWSERS_PATH = cache;
@@ -68,7 +72,7 @@ async function run() {
   const parent = within(project, 'dist/reports');
   mkdirSync(parent, { recursive: true });
   const directory = mkdtempSync(within(parent, 'display-'));
-  const label = original ? 'original' : perPlayer ? 'per-player' : 'candidate';
+  const label = integrated ? 'integrated' : original ? 'original' : perPlayer ? 'per-player' : 'candidate';
   console.log('独立显示', engine, label, resolution, directory);
   const browser = engine === 'firefox' ? await firefox.launch() : await chromium.launch({ channel: 'chrome' });
   // 这里不启动 HTTP 服务。两条虚拟请求由页面精确匹配，未匹配的同源资源同样不允许访问其它服务。

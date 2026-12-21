@@ -1,8 +1,69 @@
 # ICP 构建与交付规范
 
-2026-12-21 · 配套[工程架构决策](architecture.md)和[验证记录](validation.md)
+2026-12-22 · 配套[工程架构决策](architecture.md)和[验证记录](validation.md)
 
 **默认构建只生成独立 React Demo。** 下文 npm 命令、资源输入和输出路径均以 [ICP-React/](../ICP-React/) 为根。旧源码路径相对同级的只读目录 [eSDK_JS/](../eSDK_JS/)。原 SDK、原 Demo 和业务接入文件按入口整套保留。源码恢复、样本复用、重新编译与正式交付分别记录结果。
+
+## 第一阶段组合构建
+
+2026-12-22。第一阶段独立入口以多窗口 `026.100.090` 为目标。开发者在 `ICP-React` 运行 Node 26、npm 11，首次检出执行 `npm ci`。维护边界见[第一阶段计划](stage-one.md)，下方旧命令继续保留作对照。
+
+```powershell
+npm run check
+npm run build:integrated
+npm run verify:integrated
+# 需要调试页面时，独立补建并核验 Demo
+npm run build
+npm run verify:demo
+npm run preview:integrated
+```
+
+[构建入口](../ICP-React/build/sdk-runtime.ts) 先核对 39 项版本快照，核验内联模块、协议和旧版 314 项签名，再生成 `dist/sdk/integrated-<清单摘要前20位>/`。`sdk.json` 写入 `stage: 1`、`sourceRevision`、原运行锁版本和每个文件的长度、输入与输出 SHA-256。`verify:integrated` 从源码重算并逐项比对完整目录，不能靠改写清单放过缺失、额外资源或字节漂移。没有目标时校验失败，不隐式构建。独立构建不读取 React 页面、相邻旧树或历史复编缓存。
+
+### 上级使用的文件
+
+保留 `runtime/` 下 37 份文件相对位置。其中 18 份脚本和依赖位于 `sdk/multi/js/`，19 段提示音位于 `assets/audio/`。与锁定多窗口运行件相比，以下 8 份变化，其余 29 份按锁逐字节保留。版本目录名只用于区分本地构建，不进入旧脚本引用。
+
+| 路径相对 `sdk/multi/js/` | 形成方式 |
+| --- | --- |
+| `huaweiSDK/ICPSDK_ALL.js` | 公共接口、公共转发、新免插件页端、Common，按原顺序装配经典脚本 |
+| `huaweiSDK/worker.js` | 同版 19 份共享线程源码，包括登录上下文同步，保留插件及信令逻辑 |
+| `msp-plugin.js` | 免插件播放器 ES 模块，仍导出 `MspPlayer`、`VideoCapture`、`loadWasm`。内联 `vendor/media/page64` 的非计量页端胶水和二进制，按原方式预热并复用 |
+| `worker/rtp.handle.worker.js` | 经典 Worker，建链、RTP 收发、分帧和端口交接 |
+| `worker/video.play.worker.js` | 模块 Worker，解复用、解码降级、上行封装与资源归还 |
+| `worker/webcodecs.js` | 解码 Worker 直接按相对路径引入的浏览器解码器 |
+| `worker/wasm/sdk.js` 与 `worker/wasm/sdk.wasm` | `vendor/media/rtp` 内已核验的单线程配对，初始线性内存 64 MiB，最大 2 GiB。页端内联组同为 64 MiB，但只在页面共享，两者不得互换 |
+
+### 本地试用压缩包
+
+先按[组合构建](#第一阶段组合构建)生成并核验当前运行目录，再按需要制作本地试用 ZIP。打包机沿用项目的 `python` 命令，实测 Python 3.12，使用标准库，无需额外 pip 包。构建裸 SDK、启动 Demo 和上级运行时均不依赖此步骤。
+
+```powershell
+# 用临时合成文件检查打包工具，不读取已有 SDK
+npm run test:integrated-archive
+# 从已构建的当前组合生成本机试用包
+npm run pack:integrated
+# 只核验同一版的现有压缩包。缺文件时返回非零，不补建
+npm run pack:integrated -- --verify
+```
+
+[命令入口](../ICP-React/build/integrated/archive.ts)从源码重算清单，复核整个已构建目录，只把完整清单摘要传给[封装工具](../ICP-React/build/integrated/archive.py)。`dist/evaluation/icp-multi-026.100.090-stage1-摘要前20位.zip` 包含同一版 `sdk.json` 和 `runtime/` 的 37 个文件。压缩前核对原字节，写入临时文件后逐件解压检查名称、顺序、长度、CRC 与 SHA-256。已有同名包只核对，失败时保留原文件供排查。禁止手工追加 Demo、业务配置、日志、账号、原生插件安装程序或另一版 Worker。
+
+跨机器拷贝时，使用 `Get-FileHash -Algorithm SHA256 -LiteralPath '压缩包的实际路径'` 与打包机打印的 **ZIP SHA-256** 对照。版本目录的短摘要来自 **sdk.json**，与压缩包的摘要不同。三个命令均不部署、不上传，也不调用旧工程的批处理。保留可直接回退的完整上一套文件，再把 `runtime/` 内的文件映射到原有静态基址。压缩包本身不包含调试页面。
+
+### 两套编解码供件
+
+[页端配对核验](../ICP-React/build/camera-pair.ts) 锁定非计量 `page64`、采集和解码头文件、函数集及内存声明。[专用线程核验](../ICP-React/build/wasm-pair.ts) 单独核对 `rtp`。两者的初始页数均为 1,024，最多 32,768 页，每页 64 KiB。页端服务本页的上行编码和独立播放。专用解码线程按连接持有堆。静态资源路径及数量不增加。
+
+- 第一阶段用[虚拟模块](../ICP-React/build/integrated/compile.ts)向 Vite 提供校验过的胶水和唯一一份 Base64 字节。[加载器](../ICP-React/src/sdk/noplugin/lifecycle/instantiate-page.ts) 直接调用 `WebAssembly.instantiate`，不发起内联地址请求。模块解析失败沿用原加载失败与重试语义。宿主预置的实例继续原样使用。
+- 若要更新原生供件，先按下文的[页端原生编解码实验](#页端原生编解码实验)核对计量、非计量和只改变初始页数的两组。继续对照输出包长、摘要、回调顺序、堆扩容、提前退出和重复开停。审阅通过后，整对更新 `vendor/media/page64/` 或 `vendor/media/rtp/` 及核验依据。禁止把带 `CameraAllocatedBytes` 的计量件放入播放器。日常构建不从缓存挑选最新文件。
+- 旧工程的 `page-glue`、`page-wasm` 仍在 39 项来源清单中，作为兼容参照。两者的摘要如果变化，组合构建会中止，须先评审并补齐上游差异。锁定站点、原件和历史默认候选保留对应版本的模块。
+
+### 上级加载与回退
+
+上级已有页面保持原基址。核对[空白宿主](../ICP-React/tests/e2e/sdk-runtime.spec.ts)时，从 `sdk/multi/` 依次加载 `js/OpenSource/jquery.min.js`、`js/amrnb.min.js`、`js/yuv-render/msp-yuv-player.umd.js`、`js/yuv-render/demo.js`、中英文语言表和 `js/huaweiSDK/ICPSDK_ALL.js`。按原入口引入 `js/msp-plugin.js` 并提供已有全局和语言配置。保持 `new ICPSDK(config)`、`cloudICP.dispatch.*`、原 `mode`、具体回调和事件。静态服务对 JS 返回 JavaScript MIME，对 WASM 返回 `application/wasm`，缺文件返回 404。无需给上级安装 React 或更改包管理器。
+
+`npm run preview:integrated` 默认监听 `127.0.0.1:4517`，先核验 Demo 和独立组合，启动后从相同清单响应整套 SDK。原 UMP 资源不变。`npm run dev`、`npm run preview` 与 `build:sdk` 默认选择均不变。上一版正式交付物仍由原流程管理。切换前停止媒体、关闭同源标签和共享线程，整套回退到已验证版本，再重开核对脚本和首帧。禁止覆盖单件、混用工作线程或直接运行旧发布脚本来验证本地输出。
 
 ## 视频建链与登记后失败
 

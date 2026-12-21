@@ -2,7 +2,17 @@
  * 独立宿主的十六路页端断链及同连接多窗口测试。真实 .090 连接处理器消费合成的 112、114 或 115。
  * 同一个任务内先让全部连接持帧，再逆序断开并同号重开。此处不做 RTP、解码、显存或吞吐评估。
  */
-export async function exercisePendingWall(mode: 'software' | 'video' | 'consumers' | 'fault') {
+export async function exercisePendingWall(
+  selection:
+    | 'software'
+    | 'video'
+    | 'consumers'
+    | 'fault'
+    | { mode: 'software' | 'video' | 'consumers' | 'fault'; integrated: boolean },
+) {
+  // 历史版本有待绘定时器和每读者一个克隆。源码组合在同步回调中借用同一帧，直接检查所有权与确认顺序。
+  const integrated = typeof selection === 'object' && selection.integrated;
+  const mode = typeof selection === 'object' ? selection.mode : selection;
   const original = window.Worker;
   let retired = 0;
   // 浏览器内仅保留操作号和序号。用真实 MessagePort 回复停止，以便旧连接可以在确认前收到迟到像素。
@@ -155,10 +165,10 @@ export async function exercisePendingWall(mode: 'software' | 'video' | 'consumer
           if (name === '甲') change();
         },
         handleFrame(frame: VideoFrame, close: boolean) {
-          if (!close || frame.displayWidth !== 2) throw new Error('无效的共享画面');
+          if (close !== !integrated || frame.displayWidth !== 2) throw new Error('无效的共享画面');
           frames.push(frame);
           video.push(name + frame.timestamp);
-          frame.close();
+          if (close) frame.close();
           if (name === '甲') change();
         },
       }));
@@ -203,7 +213,9 @@ export async function exercisePendingWall(mode: 'software' | 'video' | 'consumer
       }
       disconnect(current);
       await awaitRetirement(4);
-      const closed = [image, next, ...frames].filter((frame) => !frame.displayWidth).length;
+      if (integrated && (frames[0] !== image || frames[1] !== image || frames[2] !== next || frames[3] !== next))
+        throw new Error('同步读者应当借用同一帧');
+      const closed = [...new Set([image, next, ...frames])].filter((frame) => !frame.displayWidth).length;
       return { callbacks, audio, video, software, actions: decoder.actions, retired, closed };
     } finally {
       if (previous) event.EVENT_LIST = previous;
@@ -264,6 +276,41 @@ export async function exercisePendingWall(mode: 'software' | 'video' | 'consumer
   try {
     if (mode === 'fault') return await drawWithFault();
     if (mode === 'consumers') return await dispatchWhileClosing();
+    if (mode === 'video' && integrated) {
+      // 32 条实际页端连接。首窗在绘制中同步挂断，第二窗应仍获得可读句柄，调用结束前确认并归还。
+      const batches = [];
+      let draws = 0;
+      let stale = 0;
+      for (let generation = 0; generation < 2; generation++) {
+        for (let i = 0; i < 16; i++) {
+          const cid = 8000 + i;
+          const link = connect(cid);
+          const decoder = link.videoDecodeWorker;
+          const seq = generation * 16 + i + 1;
+          link.videoPlayers = [0, 1].map((index) => ({
+            rtpCID: cid,
+            handleFrame(frame, close) {
+              if (close || frame.displayWidth !== 2 || frame.timestamp !== seq) {
+                stale++;
+                return;
+              }
+              draws++;
+              if (!index) disconnect(link);
+            },
+          }));
+          const frame = send(decoder, cid, seq);
+          if (frame.displayWidth || link.bitmap || link.renderingFlag || decoder.actions.join(',') !== '101,131/' + seq)
+            throw new Error('同步帧在挂断后未按发送线程确认');
+          batches.push({ decoder, cid });
+        }
+      }
+      for (const { decoder, cid } of batches.slice(0, 16)) {
+        if (send(decoder, cid, 200).displayWidth || decoder.actions.at(-1) !== '131/200')
+          throw new Error('上一代在途帧没有关闭并回复旧线程');
+      }
+      await awaitRetirement();
+      return { draws, retired, stale, stopped: batches.length };
+    }
     if (mode === 'video') {
       const previous = Array.from({ length: 16 }, (_, i) => openVideo(8000 + i, i * 2));
       for (const { link } of [...previous].reverse()) disconnect(link);
@@ -305,7 +352,8 @@ export async function exercisePendingWall(mode: 'software' | 'video' | 'consumer
     }
     await new Promise((done) => setTimeout(done, 0));
     for (const { decoder, seq, draws } of previous) {
-      if (draws.length || decoder.actions.join(',') !== '130/' + seq + ',101,130/' + (seq + 32))
+      const correctDraw = integrated ? draws.length === 1 && draws[0] === seq : draws.length === 0;
+      if (!correctDraw || decoder.actions.join(',') !== '130/' + seq + ',101,130/' + (seq + 32))
         throw new Error('旧连接绘制或确认串路，序号 ' + seq);
     }
     const redrawn = current.filter(

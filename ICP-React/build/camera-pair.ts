@@ -1,6 +1,6 @@
 /**
- * 页端模块的本机复编核验。上行与完整编解码分开，计量前后与无计量候选各自使用整对 Emscripten 文件。
- * 仅限显式测试或本机隔离 SDK，决不修改原播放器、多线程目录或解码 Worker 资源。
+ * 页端模块的复编与运行供件核验。上行与完整编解码分开，计量前后与非计量运行件分别锁定整对 Emscripten 文件。
+ * 历史实验从本机缓存读取，第一阶段只用项目内的 page64。两者均不修改原播放器、多线程目录或解码 Worker。
  */
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -48,17 +48,10 @@ const headers = {
   'camera-heap.h': '0d7b6fe19b4d33fead68186ac949d6f5c062d7d536804210b72936b0f2f2d42c',
 };
 
-/** 固定导出集和页数。保留原业务函数，禁止计量入口进入任一候选，不能把配对摘要各取一半使用。 */
-export function cameraPair(
-  build: CameraBuild,
-  staging?: string,
-): { glue: Buffer<ArrayBuffer>; binary: Buffer<ArrayBuffer> } {
+/** 从已选择的组读取整对字节，逐一检查头文件、摘要、内存页数与导出。不能把两个组各取一半。 */
+function readPagePair(build: CameraBuild, root: string) {
   const compact = build === 'measured64' || build === 'page64';
   const page = compact || build === 'measured' || build === 'page';
-  const pageRoot = compact ? compactFolder : pageFolder;
-  const root = staging ?? (page ? pageRoot : folder);
-  if (within(cache, root) !== root || realpathSync(root) !== root || !lstatSync(root).isDirectory())
-    throw new Error('页端复编只允许本机缓存目录');
   const files: Record<string, string> = { ...headers };
   if (page) files['page-decoder.h'] = '045aa70e81cb71cbb3d0243e39e445d6ceca1e47fc4063c5f023e27b41ab3eda';
   for (const [file, digest] of Object.entries(files)) {
@@ -78,12 +71,6 @@ export function cameraPair(
   const memory = inspectMemory(binary);
   if (memory.minimum !== (compact ? 1024 : 8192) || memory.maximum !== 32768)
     throw new Error('页端初始容量与分组不符或未保留 2 GiB 上限');
-  if (compact) {
-    // 初始页数以外的函数、数据和导入导出表都须完全相同。先独立核对大容量缓存，禁止两组互相替代。
-    const base = cameraPair(build === 'page64' ? 'page' : 'measured');
-    if (!glue.equals(base.glue)) throw new Error('页端两种初始容量必须使用同一份 JS 胶水');
-    compareWorkerMemory(base.binary, binary);
-  }
   const names = WebAssembly.Module.exports(new WebAssembly.Module(binary))
     .filter((item) => item.kind === 'function')
     .map((item) => item.name);
@@ -110,6 +97,31 @@ export function cameraPair(
   )
     throw new Error('页端模块导出与选择的实验不符');
   return { glue, binary };
+}
+
+/**
+ * 历史实验仍需成套的本机缓存。64 MiB 与 512 MiB 每次都比较内存声明以外的字节，
+ * 制作第一阶段的供件时也要先通过此检查，不能仅凭较小的内存声明判断两者业务相同。
+ */
+export function cameraPair(build: CameraBuild, staging?: string): ReturnType<typeof readPagePair> {
+  const compact = build === 'measured64' || build === 'page64';
+  const page = compact || build === 'measured' || build === 'page';
+  const root = staging ?? (compact ? compactFolder : page ? pageFolder : folder);
+  if (within(cache, root) !== root || realpathSync(root) !== root || !lstatSync(root).isDirectory())
+    throw new Error('页端复编只允许本机缓存目录');
+  const result = readPagePair(build, root);
+  if (compact) {
+    const base = cameraPair(build === 'page64' ? 'page' : 'measured');
+    if (!result.glue.equals(base.glue)) throw new Error('页端两种初始容量必须使用同一份 JS 胶水');
+    compareWorkerMemory(base.binary, result.binary);
+  }
+  return result;
+}
+
+/** 第一阶段独立构建只接受已复核的非计量 page64。解码 Worker 虽也从 64 MiB 开始，但两套回调表不能互换。 */
+export function integratedPageCodec() {
+  const root = within(project, 'vendor/media');
+  return readPagePair('page64', root);
 }
 
 /** 原版页端使用 data URL。同名 Worker 只能作为二进制对照依据，不可直接借用它的 JS 工厂。 */

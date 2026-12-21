@@ -6,6 +6,7 @@ import { exerciseCaptureInput } from './capture-input';
 import { exerciseMicResume } from './mic-resume';
 import { exerciseEncodedSilence, exerciseSilentReentry, exerciseSilentVideo } from './silent-reentry';
 
+const integrated = process.env.ICP_TEST_INTEGRATED === '1';
 const guarded = process.env.ICP_TEST_CAPTURE === '1';
 const group = guarded ? '@media-bridge' : '@media-audio';
 const label = guarded ? process.env.ICP_TEST_VARIANT! : 'original';
@@ -23,7 +24,10 @@ test.beforeEach(async ({ page, baseURL }) => {
 
 test(group + ' 采集挂断后轨道、模块和文件的迟到回调 ' + label, async ({ page, baseURL, browserName, browser }) => {
   test.setTimeout(60000);
-  const data = await page.evaluate(exerciseCapture, new URL('sdk/multi/js/msp-plugin.js', baseURL!).href);
+  const data = await page.evaluate(exerciseCapture, {
+    path: new URL('sdk/multi/js/msp-plugin.js', baseURL!).href,
+    integrated,
+  });
   writeFileSync(
     'dist/reports/capture-race-' + browserName + '-' + label + '.json',
     JSON.stringify({ browser: browser.version(), label, ...data }, null, 2) + '\n',
@@ -45,7 +49,10 @@ test(group + ' 采集挂断后轨道、模块和文件的迟到回调 ' + label,
   for (const file of data.files) {
     expect(file.fallback).toBe(file.failure);
     expect(file.signal > 0).toBe(!file.failure);
-    expect(file.loads).toBeGreaterThanOrEqual(file.failure ? 1 : 2);
+    if (integrated) {
+      expect(file.loads).toBe(1);
+      if (!file.failure) expect(file.signal).toBeGreaterThan(50);
+    } else expect(file.loads).toBeGreaterThanOrEqual(file.failure ? 1 : 2);
     expect(file.late).toBe(0);
   }
   expect(data.input.recreated).toBe(!guarded);
@@ -111,6 +118,33 @@ for (const fallback of [false, true]) {
   });
 }
 
+// 此处保留 SDK 自己的回调，让浏览器真实决定采集块长，分开核对存储边界与 160 样本编码边界。
+if (integrated) {
+  for (const fallback of [false, true]) {
+    const mode = fallback ? 'fallback' : 'worklet';
+    test(group + ' 内部录音跨存储块逐样本比对 ' + mode, async ({ page, baseURL, browserName, browser }) => {
+      const path = new URL('sdk/multi/js/msp-plugin.js', baseURL!).href;
+      const data = await page.evaluate(exerciseCaptureInput, { path, fallback, internal: true });
+      writeFileSync(
+        'dist/reports/recording-' + browserName + '-' + label + '-' + mode + '.json',
+        JSON.stringify({ browser: browser.version(), label, ...data }, null, 2) + '\n',
+      );
+      expect(data.errors).toEqual([]);
+      expect(data.compact).toBe(true);
+      expect(data.worklet).toBe(!fallback);
+      expect(data.samples).toBeGreaterThanOrEqual(33600);
+      expect(data.recorded).toBe(data.samples);
+      expect(data.delivered).toBe(Math.floor(data.recorded / 160));
+      expect(data.mismatch).toBe(0);
+      expect(data.allocated).toBe(data.freed);
+      expect(data.closed).toBe(data.contexts);
+      expect(data.lateFrames).toBe(0);
+      expect(data.handler).toBe(false);
+      expect(data.track).toBe('ended');
+    });
+  }
+}
+
 /** 不把上次已停麦的尾部当作下一次开麦的前缀。原件组明确记录已观察到的差异。 */
 test(group + ' 停麦后再次开启不混入旧尾包 ' + label, async ({ page, baseURL, browserName, browser }) => {
   const path = new URL('sdk/multi/js/msp-plugin.js', baseURL!).href;
@@ -129,6 +163,28 @@ test(group + ' 停麦后再次开启不混入旧尾包 ' + label, async ({ page,
   expect(result.newSamples).toBe(guarded ? 160 : 1);
 });
 
+/** 不经过挂断直接切换设备，保留当前通话编号和编码器，单独核对旧录音器的尾包与迟到回调。 */
+if (integrated) {
+  test(group + ' 通话中换麦不混入旧设备尾包', async ({ page, baseURL, browserName, browser }) => {
+    const path = new URL('sdk/multi/js/msp-plugin.js', baseURL!).href;
+    const result = await page.evaluate(exerciseMicResume, { path, replace: true });
+    writeFileSync(
+      'dist/reports/mic-replace-' + browserName + '-' + label + '.json',
+      JSON.stringify({ browser: browser.version(), label, ...result }, null, 2) + '\n',
+    );
+    expect(result).toMatchObject({
+      ended: true,
+      separate: true,
+      closes: 2,
+      packets: 1,
+      firstCount: 1,
+      oldSamples: 0,
+      newSamples: 160,
+    });
+    expect(result.released).toBe(result.allocations);
+  });
+}
+
 /** 原件按反例验收。各组先保存即时计数，不能用页面退出或测试托底清理后的数字代替 SDK 自身状态。 */
 test(
   group + ' 上行首包内挂断、静音保活重开和已排队的旧回调 ' + label,
@@ -136,7 +192,9 @@ test(
     const path = new URL('sdk/multi/js/msp-plugin.js', baseURL!).href;
     const mic = await page.evaluate(exerciseMicResume, { path, interrupt: true });
     const silent = await page.evaluate(exerciseSilentReentry, path);
-    const video = await page.evaluate(exerciseSilentVideo, path);
+    // 原包遵循单帧配置。12 月上游源码将静默 GOP 固定为 30 帧，测试必须完整走过首段编码。
+    const gop = integrated ? 30 : 1;
+    const video = await page.evaluate(exerciseSilentVideo, { path, gop });
     const encoded = await page.evaluate(exerciseEncodedSilence, path);
     const file = 'dist/reports/capture-reentry-' + browserName + '-' + label + '.json';
     const report = { browser: browser.version(), label, mic, silent, video, encoded };
@@ -159,11 +217,12 @@ test(
       expect(row.stopped).toBe(true);
       expect(row.partial).toBe(0);
     }
-    expect(video.normal).toMatchObject({ packets: [1, 2, 1, 2], encoded: 1, cache: 2 });
-    const delivered = guarded ? [1, 2, 1] : [1, 2, 1, 2];
-    expect(video.stop).toMatchObject({ packets: delivered, encoded: 1, cache: 0 });
-    expect(video.restart).toMatchObject({ packets: delivered, encoded: 2, cache: guarded ? 0 : 2 });
-    expect(video.gate).toMatchObject({ packets: [1, 2], encoded: guarded ? 2 : 3, cache: 0 });
+    const firstGroup = Array.from({ length: gop }, () => [1, 2]).flat();
+    expect(video.normal).toMatchObject({ packets: [...firstGroup, 1, 2], encoded: gop, cache: 2 });
+    const delivered = guarded ? [...firstGroup, 1] : [...firstGroup, 1, 2];
+    expect(video.stop).toMatchObject({ packets: delivered, encoded: gop, cache: 0 });
+    expect(video.restart).toMatchObject({ packets: delivered, encoded: gop + 1, cache: guarded ? 0 : 2 });
+    expect(video.gate).toMatchObject({ packets: firstGroup, encoded: guarded ? gop + 1 : gop + 2, cache: 0 });
     expect(video.first).toMatchObject({ packets: guarded ? [1] : [1, 2], encoded: 2, cache: guarded ? 0 : 2 });
     // 真实黑帧不依赖合成标记。完整帧应含多包且有一个帧尾，单独停止视频不应丢掉下一包 PCMA。
     expect(encoded).toMatchObject({ stopped: true, audio: [8], markers: 1, cleared: true });

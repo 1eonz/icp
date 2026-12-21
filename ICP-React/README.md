@@ -4,7 +4,43 @@
 
 继续开发请先读[交接文档和下一阶段计划](../docs/handoff.md)，复查结论时再看[实测记录](../docs/validation.md)。
 
-## 单独验证免插件 SDK
+## 第一阶段多窗口 SDK
+
+插件和免插件共用一套多窗口运行目录。`eSDK_JS` 负责公共接口、信令与插件维护。`ICP-React/src/sdk/noplugin` 负责免插件的收包、解码、采集、播放和回收。上级继续用原有 `mode`、`new ICPSDK(config)` 和 `cloudICP.dispatch.*`，不需要引入 React。详见[第一阶段计划与观察清单](../docs/stage-one.md)和[旧工程升级步骤](../docs/upstream-sync.md#第一阶段源码同步)。
+
+在本目录使用 Node.js 26、npm 11。全新检出先执行 `npm ci`。常规构建不读取同级旧工程、历史实验缓存或发布脚本。
+
+```powershell
+npm run check
+npm run build:integrated
+npm run verify:integrated
+```
+
+输出在 `dist/sdk/integrated-摘要/`。`sdk.json` 记录 37 个文件的来源与摘要，`runtime/` 是整套接入目录，包含 19 段提示音。保留原相对位置，不能再用旧包覆盖 `ICPSDK_ALL.js`、`worker.js` 或 `msp-plugin.js`。参见[构建清单、原接入顺序和回退](../docs/build-contract.md#第一阶段组合构建)。
+
+需要在两台机器间传递同一套文件时，先完成上面的构建，再执行 `npm run pack:integrated`。本机压缩工具使用 Python 3.12 标准库，输出 `dist/evaluation/icp-multi-026.100.090-stage1-摘要.zip`，不会上传。已有同名包只核验，不覆盖。解压后由静态站点提供 `runtime/` 下的目录，`sdk.json` 留给维护者复核。详见[打包与复核](../docs/build-contract.md#本地试用压缩包)。
+
+### 调试组合版
+
+```powershell
+npm run build
+npm run verify:demo
+npm run preview:integrated
+```
+
+打开[多窗口工作台](http://127.0.0.1:4517/sdk/multi/index.html)查看参数、发起调用并观察回执和后续事件。在[监控模拟器](http://127.0.0.1:4517/sdk/multi/mock-monitor.html)选择「打包产物链」检查实际媒体路径。独立 [UMP](http://127.0.0.1:4517/ump/standalone/index.html) 仍用原件。普通 `npm run dev` 和 `npm run preview` 保留锁定运行件。调试结束先停止媒体，关闭同源标签，再用 Ctrl+C 停止本地服务。
+
+`npm run test:integrated` 检查空白宿主与播放器。`npm run test:integrated-bridge` 通过工作台模拟通话与挂断。`npm run test:integrated-ui` 复核上级接入和各模式。`npm run test:integrated-decode16` 只含 16 份独立 H.264 浏览器解码与显示。`npm run test:memory -- --integrated` 用 Chrome 分段观察播放器预热与关页。现场可先用 `npm run test:wall16 -- --integrated --preflight` 核验清单和系统余量，预检不会启动浏览器。逐路 RTP、WASM、解码和显示使用 `npm run test:integrated-ladder` 或 `npm run test:wall16 -- --integrated`，保留内存保护。测试命令、限制和实测结果见[验证记录](../docs/validation.md#第一阶段组合验证)。
+
+跑完[稳定观察步骤](../docs/stage-one.md#怎样复测同一版本)后执行 `npm run report:integrated -- --run 21`。这条命令只读本地记录，按当前 37 项清单核对两款浏览器的 16 路独立解码、逐路收包和 8 轮通话。`--run` 仅指定逐路分档批次，按实际批次替换。未完成或清单不一致时返回 2。独立解码和通话另列采样时间，不能据此认定 16 路完整链路已经达标。
+
+要比较重构前后的 16 路表现，按[旧版与新版本机对照](../docs/stage-one.md#旧版与新版本机对照)依次执行 `test:original-decode16` 和 `test:integrated-decode16`，再给汇总命令追加 `--compare-original`。两版分别核对浏览器、像素格式和完整清单。再跑完[24 轮开停](../docs/stage-one.md#点呼延迟和反复开停怎么复测)后，用 `npm run report:integrated -- --run 21 --compare-original --extended` 同时检查 20 组记录。`--extended` 追加每端 72 次开停和 60 秒静置的检查，保留原来的短测。
+
+## 原件与历史候选对照
+
+下列 `build:sdk`、`build:media` 和 `build:bridge` 继续用于复现重构前的实验。第一阶段维护使用上面的 `build:integrated`。
+
+### 单独验证免插件 SDK
 
 多窗口 `026.100.090` 可在没有 React 页面、模拟服务和真实账号的宿主中单独加载。音频追赶、软件帧复制限制、缩放复用、停止和重开保护均在 SDK、播放器或 Worker 内。Demo 负责演示调用、编辑参数、查看结果和释放资源。旧应用继续使用原有入口。
 

@@ -4,6 +4,7 @@
  */
 import { expect, test, vi } from 'vitest';
 import { PcmAudioScheduler } from '@/runtime/media/pcm-audio-scheduler';
+import { createCallAudio } from '@/sdk/noplugin/lifecycle/call-audio';
 import { PcmRingBuffer } from '@/runtime/media/pcm-ring-buffer';
 
 /** 以采样帧数计算实际秒数，每个声道独立存储，便于核对去交错和淡入。 */
@@ -107,6 +108,58 @@ class FakeAudioContext {
     return Promise.resolve();
   }
 }
+
+/** 复用设备与节点替身，以实际的播放器参数核对第一阶段 8 kHz 实时音频入口。 */
+function realtimeCall(maxDelay: number) {
+  const context = Object.assign(new FakeAudioContext(), {
+    state: 'running',
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  });
+  const option = { inputCodec: 'Int16', channels: 1, sampleRate: 8000, flushTime: 20, startDelay: 0.05, maxDelay };
+  const audio = createCallAudio(option, context as unknown as AudioContext, context.createGain(), {} as AnalyserNode)!;
+  return { context, audio };
+}
+
+test.each([0.35, 0.24])('通话实时预算 %s 秒包含已排程节点，暂停换设备时不保留旧监听', (maxDelay) => {
+  const { context, audio } = realtimeCall(maxDelay);
+  const input = new Int16Array(160).fill(29);
+  for (let i = 0; i < 80; i++) {
+    audio.push(input);
+    audio.scheduleNext();
+    expect(audio.stats.totalPendingMs).toBeLessThanOrEqual(maxDelay * 1000 + 0.001);
+    expect(audio.stats.scheduledAheadMs).toBeLessThanOrEqual(130.001);
+  }
+  expect(context.sources.length).toBeGreaterThan(0);
+  context.state = 'suspended';
+  context.addEventListener.mock.calls[0]![1]();
+  audio.push(input);
+  const listener = context.addEventListener.mock.calls[0]![1];
+  audio.destroy();
+  expect(context.removeEventListener).toHaveBeenCalledWith('statechange', listener);
+  expect(
+    context.sources.every((source) => source.disconnectCount === 1 && source.stopCount === 1 && !source.onended),
+  ).toBe(true);
+  expect(input.every((value) => value === 29)).toBe(true);
+  expect(context.closeCount).toBe(0);
+});
+
+test('末尾弱声 20 ms 不足一块时等满 60 ms 补播，后续语音恢复正常 40 ms 块长', () => {
+  const { context, audio } = realtimeCall(0.35);
+  const packet = new Int16Array(160).fill(9);
+  audio.push(packet);
+  context.currentTime = 0.059;
+  expect(audio.scheduleNext().status).toBe('buffering');
+  context.currentTime = 0.061;
+  expect(audio.scheduleNext()).toMatchObject({ status: 'scheduled', frames: 160 });
+  expect(context.sources[0]!.buffer!.getChannelData(0)[80]).toBeGreaterThan(0);
+  context.currentTime = 0.2;
+  audio.push(packet);
+  expect(audio.scheduleNext().status).toBe('buffering');
+  audio.push(packet);
+  expect(audio.scheduleNext()).toMatchObject({ status: 'scheduled', frames: 320 });
+  audio.destroy();
+});
 
 /** 每项测试显式设置队列、块长和排程范围，避免把实验值写成现场默认策略。 */
 function createScheduler(context: FakeAudioContext, channels = 1, sampleRateHz = 1000) {

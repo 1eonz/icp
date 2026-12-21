@@ -17,11 +17,11 @@ const files = {
   constants: 'js/worker/constants.js',
   player: 'js/msp-plugin.js',
 } as const;
-type Entry = keyof typeof sdkVersions;
+type Entry = keyof typeof sdkVersions | 'integrated';
 type Role = keyof typeof files;
 type Direction = 'outgoing' | 'incoming';
 type Branches = Record<Direction, Set<string>>;
-const entries = Object.keys(sdkVersions) as Entry[];
+const entries = Object.keys(sdkVersions) as (keyof typeof sdkVersions)[];
 const roles = Object.keys(files) as Role[];
 
 /** 126 以后各角色独立演进。RTP 线程也声明 130，但没有参与页面与解码器间的 YUV 确认。 */
@@ -32,6 +32,8 @@ function extensions(entry: Entry, role: Role): MediaMessageName[] {
   if (role === 'page' || role === 'decoder') extras.push('REQUEST_WASM_FALLBACK', 'DEGRADE_LOG');
   if (entry !== 'nested' && role !== 'player') extras.push('YUV_DATA_ACK');
   if (entry === 'sdk' && role === 'decoder') extras.push('DEMUX_DATA_ACK');
+  if (entry === 'integrated' && (role === 'page' || role === 'decoder'))
+    extras.push('DEMUX_DATA_ACK', 'DECODE_TIER_CHANGED');
   return extras;
 }
 
@@ -112,7 +114,7 @@ export function inspectMediaMessages(entry: Entry, role: Role, source: string): 
 }
 
 /**
- * 逐个检查有实际收发关系的媒体路径。诊断 126 没有对应页端 case，131 仅有被动接收端。
+ * 逐个检查有实际收发关系的媒体路径。诊断 126 没有对应页端 case，131 只在组合版本中双向配套。
  * 遇到不对称能力变化必须重新评估，不能为了让检查通过而主动向另一端发送新消息。
  */
 export function checkMediaRoutes(
@@ -135,7 +137,9 @@ export function checkMediaRoutes(
     route(decoder, page, name);
   route(decoder, page, 'REALTIME_DIAG', true, false);
   route(page, decoder, 'YUV_DATA_ACK', entry !== 'nested');
-  route(page, decoder, 'DEMUX_DATA_ACK', false, entry === 'sdk');
+  // 新旧两组不能互换。历史 .090 只有解码器具备 131 的接收能力，组合源码由两端完整消费。
+  route(page, decoder, 'DEMUX_DATA_ACK', entry === 'integrated', entry === 'sdk' || entry === 'integrated');
+  route(decoder, page, 'DECODE_TIER_CHANGED', entry === 'integrated');
 }
 
 /** 只接受已登记且摘要一致的文件。版本用于辨认入口，不能替代逐文件字节校验。 */
@@ -147,7 +151,7 @@ function readLocked(entry: Entry, path: string) {
 }
 
 /** 共享线程、页端与 UMP 外壳版本分开检查。内嵌 UMP 外壳版本高于其实际 SDK。 */
-function checkVersion(source: string, label: string, version: string) {
+export function checkVersion(source: string, label: string, version: string) {
   const versions = [...source.matchAll(/\bvar\s+sdkVersion\s*=\s*['"]([\d.]+)['"]/g)];
   if (versions.length !== 1 || versions[0]![1] !== version) throw new Error(label + ' 版本应为 ' + version);
 }

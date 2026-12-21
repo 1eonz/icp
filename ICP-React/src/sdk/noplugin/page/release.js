@@ -1,0 +1,121 @@
+/** 按连接占用解码偏好名额，停止时归还名额和两只专用线程。独占确认端口不改变 101 消息体。 */
+// 全局硬解并发闸门：同时使用硬件解码的会话数达到上限后，新会话显式指定软解，
+// 避免并发超过硬件解码配额后由浏览器批量回退（软硬反复切换）导致 CPU 抖动与首帧拉长。
+// 上限默认 16（覆盖 16 路目标容量），可通过 cloudICP.config.maxHardwareDecodeSessions 下调。
+const DEFAULT_MAX_HARDWARE_DECODE_SESSIONS = 16;
+var g_hardwareDecodeSessionCount = 0;
+
+/** 按连接申请硬件解码偏好，超过并发上限则申请软件。返回偏好不保证浏览器实际使用硬件。 */
+function acquireDecodeAcceleration(cid) {
+  var limit = DEFAULT_MAX_HARDWARE_DECODE_SESSIONS;
+  if (
+    cloudICP &&
+    cloudICP.config &&
+    typeof cloudICP.config.maxHardwareDecodeSessions === 'number' &&
+    cloudICP.config.maxHardwareDecodeSessions > 0
+  ) {
+    limit = cloudICP.config.maxHardwareDecodeSessions;
+  }
+  if (g_hardwareDecodeSessionCount < limit) {
+    g_hardwareDecodeSessionCount++;
+    return 'prefer-hardware';
+  }
+  console.warn(
+    '[decode.gate] hardware decode sessions reached limit(' + limit + '), cid: ' + cid + ' use prefer-software.',
+  );
+  return 'prefer-software';
+}
+
+/** 只归还本路持有的硬件偏好名额。立即清空原标志，避免降级之后挂断再次扣减。 */
+function releaseDecodeAcceleration(_mediaWs) {
+  if (_mediaWs && _mediaWs.decodeAcceleration === 'prefer-hardware') {
+    g_hardwareDecodeSessionCount = Math.max(0, g_hardwareDecodeSessionCount - 1);
+    _mediaWs.decodeAcceleration = null;
+  }
+}
+
+// onerror / onclose 可能先后进入，用弱引用区分正在退出的连接和等待真实 close 的连接。
+const icpClosingLinks = new WeakSet();
+const icpFailedLinks = new WeakSet();
+
+/** 连接取消和挂断的公共出口。只停止专用线程及预览，不能影响同一登录下其它窗口或共享线程。 */
+function releaseMediaSdkServerWs(_mediaWs) {
+  _mediaWs?.cancelVoiceOpening?.();
+
+  if (!_mediaWs) return;
+
+  // 本次关闭由页面结束业务发起：连接随后真正关闭时不再按"异常断开"处理
+  _mediaWs.closedByRelease = true;
+  const icpStopSignal =
+    _mediaWs.busnessType === 'audioAndVideo'
+      ? icpMediaLifecycle.createVideoStopSignal(!!_mediaWs.videoDecodeWorker)
+      : undefined;
+  releaseDecodeAcceleration(_mediaWs);
+
+  if (_mediaWs.rtpHandleWorker) {
+    const receiver = _mediaWs.rtpHandleWorker;
+    // onerror 之后浏览器还会发送真实 close。只保留这一次关闭通知，使监控重建沿用原错误码和次序。
+    const pending = icpFailedLinks.has(_mediaWs) && !icpClosingLinks.has(_mediaWs) && receiver.onmessage;
+    const pendingClose = pending
+      ? {
+          type: ACTION_MSG_TYPE.DATA_TYPE.WEBSOCKET_TO_BDC_GET_CLOSE,
+          deliver: (event) => pending.call(receiver, event),
+        }
+      : undefined;
+    icpMediaLifecycle.stopMediaWorker(
+      receiver,
+      { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP },
+      500,
+      undefined,
+      false,
+      icpStopSignal?.attach,
+      pendingClose,
+    );
+    _mediaWs.rtpHandleWorker = null;
+  }
+  if (_mediaWs.videoDecodeWorker) {
+    icpMediaLifecycle.stopMediaWorker(
+      _mediaWs.videoDecodeWorker,
+      { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP },
+      500,
+      icpStopSignal?.release,
+      _mediaWs.skipDecoderStart === true,
+    );
+    _mediaWs.videoDecodeWorker = null;
+  }
+  if (_mediaWs.channel) {
+    icpMediaLifecycle.discardUnpublishedVideo(null, null, _mediaWs.channel);
+    _mediaWs.channel = null;
+  }
+  // 线程退出和预览移除以本代连接为准。重复关闭不再按 id 触碰新窗口。
+  // 首发与重复监控共用收包线程，异常断链时其余播放器也要逐个撤销。
+  try {
+    icpMediaLifecycle.retireSharedMonitors(_mediaWssMap, _mediaWs);
+  } finally {
+    icpMediaLifecycle.releasePreview(_mediaWs);
+    _mediaWs.MspPlayer = null;
+    // 首位读者可能同步关闭本路。该帧仍需借给分发前就在列表中的其余读者。
+    if (!_mediaWs.renderingFlag) _mediaWs.videoPlayers = [];
+  }
+}
+
+/** 按旧 BDC 域名规则拼接地址，保留末尾端口分隔符。 */
+function ipToDomainCustom(ip) {
+  // 直接将IP的每个部分拼接成字符串
+  const ipParts = ip.split('.');
+  const hexString = ipParts.join('');
+
+  return `bdc${hexString}.eapp610.huawei.com:`;
+}
+
+// 监控自动重连：每个摄像头连续重连的次数（断开后重新发起监控算一次，画面稳定播放一段时间后清零）
+const _monitorReconnectCounts = new Map();
+// 监控媒体重建：每个摄像头连续“重建成功后不久又断开”的次数，超过上限后不再只重建媒体连接，改为挂断后重新发起监控
+const _monitorRebuildCounts = new Map();
+// 上次重连后的连接保持打开超过该时长，视为已经稳定，重连次数重新累计
+const MONITOR_RECONNECT_STABLE_MS = 60000;
+// 重建媒体连接后，在该时长内没有解出画面，视为本次重建失败
+const MONITOR_MEDIA_REBUILD_TIMEOUT_MS = 15000;
+// 呼叫类型和通话状态：取值与 SDK 工作线程里 callStatusMgr 的 MONITOR、"通话中"状态值一致
+const SDK_CALL_TYPE_MONITOR = 4;
+const SDK_CALL_STATE_IN_CALL = 2;

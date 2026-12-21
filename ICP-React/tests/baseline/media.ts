@@ -29,8 +29,8 @@ type Link = {
 };
 
 /** 同一页复用连接、窗口与色块，分别观察切档前后、容器替换、上下文丢失和停止后的行为。 */
-export async function checkMedia(page: Page) {
-  const result = await page.evaluate(async () => {
+export async function checkMedia(page: Page, integrated = false) {
+  const result = await page.evaluate(async (integrated) => {
     const sdk = window as unknown as {
       cloudICP: {
         util: object;
@@ -38,7 +38,16 @@ export async function checkMedia(page: Page) {
       };
       releaseMediaSdkServerWs: (link: Link) => void;
     };
-    // 两个分支都会 fetch；只有流式实例化会把整个内联地址当作脚本 URL。记录入口，不保存大参数。
+    // 原件先 fetch 内联地址再编译。组合只允许直接读取字节，防止长 URL 进入浏览器脚本记录。
+    // 只记录计数和参数类型，不保存 URL 正文、模块堆或任何帧引用。
+    const fetch = window.fetch;
+    let inlineFetches = 0;
+    window.fetch = new Proxy(fetch, {
+      apply(target, receiver, args) {
+        if (String(args[0] instanceof Request ? args[0].url : args[0]).startsWith('data:')) inlineFetches++;
+        return Reflect.apply(target, receiver, args);
+      },
+    });
     const compiled: string[] = [];
     const original = WebAssembly.instantiate;
     const streaming = WebAssembly.instantiateStreaming;
@@ -58,6 +67,9 @@ export async function checkMedia(page: Page) {
     const module = await import(path);
     const PlayerClass: new (config: object) => Player = module.MspPlayer;
     const wasm = await module.loadWasm();
+    window.fetch = fetch;
+    if (integrated && (inlineFetches || (await wasm?.ready) !== wasm || 'instantiateWasm' in wasm))
+      throw new Error('页端预热必须直接编译字节、返回同一实例且隐藏内部加载入口');
     WebAssembly.instantiate = original;
     WebAssembly.instantiateStreaming = streaming;
     if (!wasm || compiled.join() !== 'buffer') throw new Error('内联 WASM 初始化模式错误 ' + compiled.join());
@@ -293,7 +305,7 @@ export async function checkMedia(page: Page) {
       closed,
       answers,
     };
-  });
+  }, integrated);
   assert.deepEqual(result, {
     before: ['4216', '4216'],
     rotations: ['4216', '1462', '6124', '2641'],

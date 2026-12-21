@@ -1,10 +1,22 @@
 # ICP React 开发交接与计划
 
-更新于 2026-12-21。继续开发时先读 [AGENTS.md](../AGENTS.md) 和本页，再按任务打开相应源码及[验证记录](validation.md)。无需从还原脚本或全部聊天记录重新开始。
+更新于 2026-12-22。继续开发时先读 [AGENTS.md](../AGENTS.md) 和本页，再按任务打开相应源码及[验证记录](validation.md)。无需从还原脚本或全部聊天记录重新开始。
 
 ## 当前落点
 
-**旧工程多窗口基线已按范围补齐，后续新逻辑以 ICP-React 为维护入口。** `f452c4a` 只在旧树改了五份代码和重建的 `install/msp-plugin.js`。待取得新版 `strings_src.properties.xls` 后另核对，未改语言资源。原 Demo、React 运行锁及下方的独立候选没有切换。见[补齐明细与待匹配项](upstream-sync.md#2026-12-21-补齐多窗口兼容基线)、[双浏览器实测](validation.md#旧工程补齐验证)、[消息 132 与帧释放](video-monitor.md#57-同一帧送到多个窗口时由谁关闭)。[完整 SDK 源码化](architecture.md#完整-sdk-源码化的含义)尚在讨论，未启动。不要把本次修改旧目录的授权扩展到后续任务。
+**第一阶段已完成多窗口源码组合与本地验证，当前为稳定观察期。** [维护与观察计划](stage-one.md) · [构建和回退](build-contract.md#第一阶段组合构建) · [数据与限制](validation.md#第一阶段组合验证) · [收包到释放](video-monitor.md#58-为什么包数不能直接代表延迟)。旧工程继续维护公共与插件，新工程控制免插件实现和整套运行目录。默认 Demo 保持原运行锁。暂不进入真实环境、32 GB 机器和八小时长稳。第二阶段须在实际运行稳定后由用户明确启动。
+
+本次观察版为 `integrated-7c94f3bf8a8ee9c41f20`，旧源码锁定 `f452c4a`。两浏览器各 72 次开停，146 个专用线程和 37 个音频上下文全部关闭。本机 16 路独立浏览器解码已测，逐路 RTP 只完成到 4 路。可使用[试用记录样例](stage-one.md#试用记录样例)。优先复查[两轮解码间隔和投帧延迟](validation.md#十六路独立解码的最终对照)、[逐路监控与内存保护](validation.md#同一组合版的三种视频负载)、[主线程阻塞和有底噪的语音回环](validation.md#主线程阻塞与带底噪的长音)和[停流与重开](validation.md#重复监控视频电话和会议)。[按故障找入口](stage-one.md#维护时从哪里改)可直达源码和回归用例。
+
+- 在 `ICP-React` 下执行 `npm run build:integrated` 与 `npm run verify:integrated`。接入材料为 `dist/sdk/integrated-摘要/runtime/`。保留相对路径与 37 项清单，禁止拿旧包单件拼装。`build:sdk` 仍为此前的六改件候选。
+- 需要跨机试用时按[本地试用压缩包](build-contract.md#本地试用压缩包)执行 `npm run pack:integrated`。交付给上级的目录不需要 React 或打包工具。实际试用顺序见[第一次本地试用](stage-one.md#第一次本地试用)。
+- `npm run build` 和 `npm run verify:demo` 通过后执行 `npm run preview:integrated`，从[多窗口页](http://127.0.0.1:4517/sdk/multi/index.html)或[模拟器](http://127.0.0.1:4517/sdk/multi/mock-monitor.html)观察。普通 `5173` 入口用于锁定版。插件版仍用原 `window/wssflow`。免插件主测 `explore_more`。单窗口 `explore_one` 缺配套原件，不能用多窗口包冒充。
+- 媒体从 [src/sdk/noplugin](../ICP-React/src/sdk/noplugin) 入手。公共或插件变更从[只读比对与导入](upstream-sync.md#第一阶段源码同步)入手。未跟踪的同步材料和建议文档不属于交付物，保留原状。不要直接修改 `vendor/` 快照、聚合产物、压缩文件或原批处理。
+- 后续优先按本次摘要核对首句、出帧间隔、丢帧、内存和重入，分别写明共享显示、独立原生解码与逐路完整媒体链。触发内存保护只能记录未完成。继续保护上级接口、旧脚本顺序和数据协议。
+
+### 组合前的基线与历史候选
+
+**旧工程多窗口基线已按范围补齐，后续新逻辑以 ICP-React 为维护入口。** `f452c4a` 只在旧树改了五份代码和重建的 `install/msp-plugin.js`。待取得新版 `strings_src.properties.xls` 后另核对，未改语言资源。原 Demo、React 运行锁及下方的独立候选没有切换。见[补齐明细与待匹配项](upstream-sync.md#2026-12-21-补齐多窗口兼容基线)、[双浏览器实测](validation.md#旧工程补齐验证)、[消息 132 与帧释放](video-monitor.md#57-同一帧送到多个窗口时由谁关闭)。随后第一阶段采用[多窗口源码组合](architecture.md#完整-sdk-源码化的含义)，原版与候选继续独立保留。不要把本次修改旧目录的授权扩展到后续任务。
 
 **挂载完成即挂断的 Firefox 问题已在本机复现并修正。** 当前独立版 `candidate-e82458a0d6b2271b4279`，常速组合 `media-610434266510b2a844f9`。完整候选配套更新页端和 RTP 线程。两个 101 仍按原顺序发出，网络立即关闭。解码器尚未就绪时，只保留旧数据端口至本次解码清理结束或原超时。成功挂载后立即停止和登记失败回滚都用这套处理。见[反例和验证](validation.md#挂载后立即挂断)、[构建与回退](build-contract.md#视频建链与登记后失败)、[停止顺序](video-monitor.md#56-已经收到了两个停止确认为什么还要看线程列表)。日常调试用[多窗口 SDK](http://127.0.0.1:5173/sdk/multi/index.html)，比较改件时另开[候选模拟器](http://127.0.0.1:4378/sdk/multi/mock-monitor.html)并选择「打包产物链」。不要用 Demo 共享图源推算解码能力。
 
@@ -140,6 +152,8 @@ Chromium 159 与 Firefox 162 各通过 27 项工作台回归。两浏览器各�
 
 ## 下一步按顺序推进
 
+**第一阶段只做稳定观察和有证据的修复。** 在既有授权范围内使用 `--integrated`，验证边界和停止标准见[第一阶段计划](stage-one.md)。以下是历史实验与待现场条件恢复后再评估的事项，其中 `--sdk` 指原六改件候选。不要把本页的历史步骤当成第二阶段授权。
+
 **当前只推进本地任务。** 逐批对照、设备暂停、透传中同步挂断及单路点呼分段计时已完成。复测用 `sdk-wall-*.json` 的 `timeline` 和 `steady` 区分首秒唤醒与持续同步工作，用 `pcm-call-*.json` 区分挂断后应跳过的播放与下一代正常入队。用 `call-timing-*.json` 检查标记是否齐全及阻塞后末标时差，不能单看排程峰值。下面涉及 32 GB、完整 16 路、八小时及实机的步骤暂存，待用户恢复该范围后再运行。原内存保护不变。
 
 在系统有足够余量时，用 `npm run test:wall16 -- --sdk` 对应上文全部改件。Firefox 可按[构建规范](build-contract.md#独立-sdk-与工作台组合)对照逐路画布。完成短测后按浏览器与分辨率分别开启八小时测试。以下早期对照继续保留，普通 `test:wall16` 不含新三项。音频可用 `npm run test:sdk -- --grep '语音提示'` 重放中英文包内样本。后续用获准的脱敏对话与声卡听测核对可懂度。
@@ -151,6 +165,8 @@ Chromium 159 与 Firefox 162 各通过 27 项工作台回归。两浏览器各�
 5. **交付前核验。** 需要真实上级交付清单、单窗口成套材料、目标浏览器设备与获准的联调环境。实验不会自动进入原 SDK。保留旧交付整套文件作为回退基线，新增站点可以独立撤下。
 
 ## 最短复现
+
+本阶段见[第一阶段组合构建](build-contract.md#第一阶段组合构建)与[复测命令](validation.md#第一阶段组合验证)。下方保留早期单项实验的复现路径。
 
 在本机 PowerShell 执行。已有依赖可直接启动，浏览器测试应串行运行。更完整的参数和结果见[验证记录](validation.md)。
 
@@ -238,4 +254,4 @@ Remove-Item Env:ICP_LADDER_TIMELINE, Env:ICP_LADDER_LAST_SECONDS, Env:ICP_LADDER
 
 ## 新会话可直接发送
 
-> 继续 ICP React 重构。先读工作区 AGENTS.md 和 docs/handoff.md，检查 git status，保留当前未提交及未跟踪文件。优先优化免插件 SDK，Demo 只展示功能、调用和调试。分开复核独立 SDK、16 路合成显示和资源释放数据，暂不进入真实环境、32 GB 测机、完整 16 路和八小时验证。只在 ICP-React 开发，保持原 SDK、服务器、MSP 及上级交付契约不变。自行完成本地测试，更新交接和验证记录。
+> 继续 ICP React 第一阶段稳定观察，不启动第二阶段或发布。先读工作区 AGENTS.md、docs/stage-one.md 和 docs/handoff.md，以 build:integrated 为当前组合入口，检查 git status，保留当前未提交及未跟踪文件。优先优化免插件 SDK，Demo 只展示功能、调用和调试。分开复核独立 SDK、16 路合成显示和资源释放数据，暂不进入真实环境、32 GB 测机、完整 16 路和八小时验证。只在 ICP-React 开发，保持原 SDK、服务器、MSP 及上级交付契约不变。自行完成本地测试，更新交接和验证记录。

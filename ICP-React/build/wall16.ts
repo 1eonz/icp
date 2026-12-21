@@ -32,17 +32,24 @@ interface Report {
 }
 
 /**
- * 核对整轮数据与本次六文件摘要。只判定预定采样和停流是否完成，不给未知显卡设定合格帧率。
+ * 核对整轮数据与本次运行清单。只判定预定采样和停流是否完成，不给未知显卡设定合格帧率。
  * 文件不匹配或结构缺失属于脚本错误。资源保护属于未测完，保留其停止原因供现场人员核对。
  */
-export function reviewWall(report: Report, expected: Record<string, string>, engine: string, soak = false) {
+export function reviewWall(
+  report: Report,
+  expected: Record<string, string>,
+  engine: string,
+  soak = false,
+  integrated = false,
+) {
+  const requiredFiles = integrated ? 37 : 6;
   if (
     report.engine !== engine ||
-    Object.keys(expected).length !== 6 ||
-    Object.keys(report.overrides).length !== 6 ||
+    Object.keys(expected).length !== requiredFiles ||
+    Object.keys(report.overrides).length !== requiredFiles ||
     Object.entries(expected).some(([name, hash]) => report.overrides[name] !== hash)
   )
-    throw new Error('报告不属于当前浏览器或六文件组合');
+    throw new Error(integrated ? '报告不属于当前浏览器或第一阶段 37 个运行文件' : '报告不属于当前浏览器或六文件组合');
   const blocked = report.rows.find((row) => row.status !== 'complete' || row.reason);
   if (blocked) return blocked.count + ' 路 ' + (blocked.reason || blocked.status);
   const planned = soak ? soakSteps : steps;
@@ -81,21 +88,37 @@ async function preflight() {
 /** 长稳必须指定唯一的浏览器和分辨率，避免一次误启动 32 小时。普通复测仍按旧四组计划运行。 */
 export function wallPlan(args: string[]) {
   const wasm = workerOption(args, true) ?? 'rtp';
+  const integrated = args.includes('--integrated');
+  // 执行前可单独核验整套文件与系统余量。预检绝不继续启动浏览器，避免误把观察机投入长时间压测。
+  const preflightOnly = args.includes('--preflight');
   const sdk = args.includes('--sdk');
   const noSurface = args.includes('--no-surface');
   const long = args.find((arg) => arg.startsWith('--soak='));
   const match = long?.match(/^--soak=(chromium|firefox)-(720|1080)$/);
-  const allowed = new Set(['--sdk', '--wasm=' + wasm, ...(sdk ? ['--no-surface'] : []), ...(match ? [long!] : [])]);
+  const allowed = new Set([
+    '--sdk',
+    '--integrated',
+    '--preflight',
+    '--wasm=' + wasm,
+    ...(sdk ? ['--no-surface'] : []),
+    ...(match ? [long!] : []),
+  ]);
   if (
     args.some((arg) => !allowed.has(arg)) ||
     new Set(args).size !== args.length ||
+    (preflightOnly && !!long) ||
     !['64', 'rtp'].includes(wasm) ||
+    (integrated && (sdk || args.some((arg) => arg.startsWith('--wasm=')))) ||
     (sdk && wasm !== 'rtp')
   )
-    throw new Error('请选择 --wasm=64、--wasm=rtp 或 --sdk，可加 --soak=chromium-1080 等指定单组八小时长稳');
+    throw new Error(
+      '请选择 --wasm=64、--wasm=rtp、--sdk 或 --integrated，可单独加 --preflight 预检或 --soak=chromium-1080 等指定单组八小时长稳',
+    );
   return {
     wasm,
     sdk,
+    integrated,
+    preflightOnly,
     noSurface,
     soak: !!match,
     engines: match ? [match[1]!] : ['chromium', 'firefox'],
@@ -103,20 +126,22 @@ export function wallPlan(args: string[]) {
   };
 }
 
-/** 复用隔离站点和浏览器启动器，SDK 组的六个变更摘要必须与独立构建一致，不登录或发布。 */
+/** 复用隔离站点和浏览器启动器，历史 SDK 核六个改件，阶段一组合核全套 37 个文件，不登录或发布。 */
 async function run() {
-  const { wasm, sdk, noSurface, soak, engines, heights } = wallPlan(process.argv.slice(2));
-  const combo = await mediaCandidate({
-    bridge: true,
-    capture: true,
-    transfer: true,
-    wasm,
-    surface: sdk && !noSurface,
-    speech: sdk,
-    flow: sdk,
-  });
+  const { wasm, sdk, integrated, preflightOnly, noSurface, soak, engines, heights } = wallPlan(process.argv.slice(2));
+  const combo = integrated
+    ? await (await import('./sdk-runtime.ts')).prepareSdkRuntime({ integrated: true })
+    : await mediaCandidate({
+        bridge: true,
+        capture: true,
+        transfer: true,
+        wasm,
+        surface: sdk && !noSurface,
+        speech: sdk,
+        flow: sdk,
+      });
   if (sdk) {
-    const files = await (await import('./sdk-runtime.ts')).sdkRuntime(false, false, noSurface);
+    const files = await (await import('./sdk-runtime.ts')).prepareSdkRuntime({ noSurface });
     for (const [name, bytes] of combo)
       if (!bytes.equals(files.get(name) ?? Buffer.alloc(0))) throw new Error('独立 SDK 与压测组合不一致 ' + name);
   }
@@ -137,6 +162,8 @@ async function run() {
           status,
           wasm,
           sdk,
+          integrated,
+          preflightOnly,
           noSurface,
           soak,
           engines,
@@ -157,6 +184,12 @@ async function run() {
     return 2;
   }
 
+  if (preflightOnly) {
+    save('仅启动前预检，未运行媒体');
+    console.log('仅检查当前余量，未启动浏览器或媒体');
+    return 0;
+  }
+
   save('尚未完成');
   // 忽略上一轮手工实验的参数。每轮保持相同喂流、窗口、观察时间和私有端口确认，禁止混入单项替换。
   const clean = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('ICP_')));
@@ -166,12 +199,16 @@ async function run() {
       process.execPath,
       [
         'build/browser-tests.ts',
-        'bridge-ladder',
-        '--capture',
-        '--transfer',
-        '--wasm=' + wasm,
-        ...(sdk && !noSurface ? ['--surface'] : []),
-        ...(sdk ? ['--speech', '--flow'] : []),
+        ...(integrated
+          ? ['sdk-ladder', '--integrated']
+          : [
+              'bridge-ladder',
+              '--capture',
+              '--transfer',
+              '--wasm=' + wasm,
+              ...(sdk && !noSurface ? ['--surface'] : []),
+              ...(sdk ? ['--speech', '--flow'] : []),
+            ]),
         // 长稳时关闭逐步录制，保留心跳与定期摘要，避免测试工具自身缓存八小时画面。
         ...(soak ? ['--trace=off', '--grep', '分档播放与安全停止 ' + heights[0]] : []),
         '--output=dist/reports/' + batch + '/playwright-' + engine,
@@ -203,7 +240,7 @@ async function run() {
       );
       if (files.length !== 1) throw new Error('本轮分档报告缺失或重复');
       const data: Report = JSON.parse(readFileSync(within(folder, files[0]!), 'utf8'));
-      const reason = reviewWall(data, expected, engine, soak);
+      const reason = reviewWall(data, expected, engine, soak, integrated);
       if (reason) incomplete = true;
       results.push({ engine, version: data.browser, height, reason, file: files[0], summary: data.summary });
       console.log(engine, height, reason || '采样完成');
