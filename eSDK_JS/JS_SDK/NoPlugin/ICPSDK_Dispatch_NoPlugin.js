@@ -69,11 +69,240 @@ var ACTION_MSG_TYPE = {
 		DEGRADE_LOG: 129,	// 解码 worker 的降级诊断日志（worker console 不进 serverLogger，需主线程落盘）
 		YUV_DATA_ACK: 130,	// 主线程已消费一帧 YUV，通知解码 worker 解除在途帧限流
 		DEMUX_DATA_ACK: 131,	// 主线程已渲染一帧 webcodecs 解码帧，通知解码 worker 解除在途帧背压
+		DECODE_TIER_CHANGED: 132,	// 解码档位变化（重建/降档）：主线程需把渲染通道切到 WebGL，禁止软解帧走 2D 上传
 	},
 	ACTION_TYPE: {
 		STOP_WASM: 'STOP_WASM'
 	}
 };
+
+// 消息 132 只在页端与解码线程之间使用。偏好软解时直接上传 VideoFrame，
+// WASM 输出沿用 WebglScreen 的三平面 YUV 纹理。都不把帧回退到 2D 逐帧转换。
+// 上下文丢失时只丢当前显示帧，正常回送消费确认，解码和音频继续运行。
+const RENDER_GL_RECOVER_DELAY_MS = 500;          // 给浏览器恢复 GPU 上下文留出时间
+const RENDER_GL_RECOVER_INTERVAL_MS = 1000;      // 同一路多次重建失败时按次数延长间隔
+const RENDER_GL_RECOVER_MAX_INTERVAL_MS = 5000;  // 保持有限的重试频率，停流时立即撤销
+const RENDER_GL_SWITCH_THROTTLE_MS = 500;        // 合并连续帧和切档通知触发的重建
+
+/** 给配套播放器补充单纹理绘制。复用 YUV 顶点与坐标缓冲区，按上下文只创建一次程序和纹理。 */
+function installGLFrameRenderer() {
+	const GL = window.__MSP_GLRenderer;
+	if (!GL) return false;
+	if (GL.prototype.__frameRendererInstalled) return true;
+	// 按输出像素反查源纹理坐标。绕 (0.5, 0.5) 旋转，避免负坐标被钳在图像边缘。
+	const vsSrc = 'attribute vec2 aPos;attribute vec2 aUv;uniform mat2 uRot;varying vec2 vUv;' +
+		'void main(){vUv=uRot*(aUv-vec2(0.5))+vec2(0.5);gl_Position=vec4(aPos,0.0,1.0);}';
+	const fsSrc = 'precision mediump float;varying vec2 vUv;uniform sampler2D uTex;' +
+		'void main(){gl_FragColor=texture2D(uTex,vUv);}';
+	const rotations = {
+		0: new Float32Array([1, 0, 0, 1]),
+		90: new Float32Array([0, -1, 1, 0]),
+		180: new Float32Array([-1, 0, 0, -1]),
+		270: new Float32Array([0, 1, -1, 0])
+	};
+
+	// 现有渲染器把 Y/U/V 绑定在单元 0/1/2，renderImg 依赖这些状态。新程序只用单元 3。
+	GL.prototype.__initFrameRenderer = function () {
+		const g = this.gl;
+		const yuvProgram = g.getParameter(g.CURRENT_PROGRAM);
+		if (!yuvProgram) return false;
+		const vertex = this._compileShader(vsSrc, g.VERTEX_SHADER);
+		const fragment = this._compileShader(fsSrc, g.FRAGMENT_SHADER);
+		const program = g.createProgram();
+		const active = g.getParameter(g.ACTIVE_TEXTURE);
+		try {
+			if (!program || !vertex || !fragment) return false;
+			g.attachShader(program, vertex);
+			g.attachShader(program, fragment);
+			g.bindAttribLocation(program, g.getAttribLocation(yuvProgram, 'a_vertexPosition'), 'aPos');
+			g.bindAttribLocation(program, g.getAttribLocation(yuvProgram, 'a_texturePosition'), 'aUv');
+			g.linkProgram(program);
+			if (!g.getProgramParameter(program, g.LINK_STATUS)) return false;
+			g.useProgram(program);
+			g.activeTexture(g.TEXTURE3);
+			this.__frameTex = this._createTexture();
+			if (!this.__frameTex) return false;
+			g.uniform1i(g.getUniformLocation(program, 'uTex'), 3);
+			this.__frameRotation = g.getUniformLocation(program, 'uRot');
+			this.__yuvProgram = yuvProgram;
+			this.__yuvTextureUnit = active;
+			this.__frameProgram = program;
+			return true;
+		} finally {
+			g.activeTexture(active);
+			g.useProgram(yuvProgram);
+			if (vertex) g.deleteShader(vertex);
+			if (fragment) g.deleteShader(fragment);
+			if (program && !this.__frameProgram) g.deleteProgram(program);
+		}
+	};
+
+	// 调用方拥有 VideoFrame。缩放结束传 null 时仅重画纹理，不跨帧持有解码器资源。
+	GL.prototype.renderVideoFrame = function (frame, fit, rotationDeg) {
+		const g = this.gl;
+		if (!g || g.isContextLost()) return false;
+		const rot = ((Number(rotationDeg) || 0) % 360 + 360) % 360;
+		const width = frame ? frame.displayWidth || frame.codedWidth : this.__frameWidth;
+		const height = frame ? frame.displayHeight || frame.codedHeight : this.__frameHeight;
+		if (!width || !height) return false;
+		if (!this.__frameProgram && !this.__initFrameRenderer()) return false;
+		const swap = rot === 90 || rot === 270;
+		const settings = this._calculateRenderSettings(swap ? height : width, swap ? width : height, fit || 'contain');
+		const viewport = settings.viewport;
+		try {
+			g.useProgram(this.__frameProgram);
+			g.activeTexture(g.TEXTURE3);
+			g.bindTexture(g.TEXTURE_2D, this.__frameTex);
+			if (frame) {
+				g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, frame);
+				this.__frameWidth = width;
+				this.__frameHeight = height;
+			}
+			if (settings.clear) {
+				g.clearColor(0, 0, 0, 1);
+				g.clear(g.COLOR_BUFFER_BIT);
+			}
+			g.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
+			g.uniformMatrix2fv(this.__frameRotation, false, rotations[rot] || rotations[0]);
+			g.drawArrays(g.TRIANGLE_STRIP, 0, 4);
+			return !g.isContextLost();
+		} finally {
+			// 软解可继续降级到 WASM。即使上传异常，也要还原 YUV 程序与活动纹理单元。
+			g.activeTexture(this.__yuvTextureUnit);
+			g.useProgram(this.__yuvProgram);
+		}
+	};
+	GL.prototype.__frameRendererInstalled = true;
+	return true;
+}
+
+/** WebglScreen 可能构造成功但拿不到上下文。只有真实且未丢失的上下文才能接收帧。 */
+function getPlayerGLContext(player) {
+	return player && player.gl && player.gl.gl;
+}
+
+// 只查询浏览器实际状态。业务标记 __glInvalid 由外层判断，不能用旧标志否定刚建好的上下文。
+function isPlayerGLContextHealthy(player) {
+	const ctx = getPlayerGLContext(player);
+	return !!ctx && !ctx.isContextLost();
+}
+
+/** 丢失过的上下文即使自行恢复，程序和纹理也已失效，必须先重建后再放行。 */
+function isPlayerGLUsable(player) {
+	return !!player && !player.stopStatus && !player.__glInvalid && isPlayerGLContextHealthy(player);
+}
+
+/** 用即将接替的画布探测，成功时交由 WebglScreen 复用，避免 16 路同时额外占用探测上下文。 */
+function isWebGLAvailable(canvas) {
+	const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+	return !!gl && !gl.isContextLost();
+}
+
+/** 每张画布只保留一个丢失监听。换画布和 stop 时解绑，迟到的旧事件不能重启已结束的通话。 */
+function ensurePlayerGLContextLossListeners(player) {
+	const canvas = player.canvas;
+	if (!canvas || player.__glLossCanvas === canvas) return;
+	if (player.__removeGLListener) player.__removeGLListener();
+	function onLost(event) {
+		if (player.stopStatus || player.canvas !== canvas) return;
+		event.preventDefault();
+		markPlayerGLInvalid(player);
+	}
+	canvas.addEventListener('webglcontextlost', onLost);
+	player.__glLossCanvas = canvas;
+	player.__removeGLListener = function () {
+		canvas.removeEventListener('webglcontextlost', onLost);
+		player.__glLossCanvas = null;
+		player.__removeGLListener = null;
+	};
+}
+
+/** 浏览器可能先静默忽略绘制、稍后才通知丢失。两条路径合并成一次恢复。 */
+function markPlayerGLInvalid(player) {
+	if (!player || player.stopStatus || !player.canvas) return;
+	player.__glInvalid = true;
+	scheduleRenderChannelRecovery(player, RENDER_GL_RECOVER_DELAY_MS);
+}
+
+/** 同一播放器仅有一个恢复任务。每次唤醒都核实原画布仍归本路，绝不按 cid 查找新通话。 */
+function scheduleRenderChannelRecovery(player, delayMs) {
+	if (player.stopStatus || !player.canvas || player.__glRecoverTimer != null) return;
+	const canvas = player.canvas;
+	player.__glRecoverTimer = setTimeout(function () {
+		player.__glRecoverTimer = null;
+		if (player.stopStatus || player.canvas !== canvas) return;
+		switchPlayerRenderToGL(player, player.__renderMode);
+	}, delayMs);
+}
+
+/**
+ * 同一画布无法从 2D 切到 WebGL，先在未挂载的新画布上初始化，成功才替换原节点。
+ * 返回 false 时本帧不能绘制，恢复定时器在旧画布上等待，绝不逐帧创建上下文。
+ */
+function switchPlayerRenderToGL(player, mode) {
+	if (!player || player.stopStatus || !player.canvas) return false;
+	player.__renderMode = mode;
+	if (isPlayerGLUsable(player)) {
+		ensurePlayerGLContextLossListeners(player);
+		return mode === 'gl-yuv' || installGLFrameRenderer();
+	}
+	if (player.__glRecoverTimer != null) return false;
+	const nowMs = performance.now();
+	if (player.__glSwitchAt != null && nowMs - player.__glSwitchAt < RENDER_GL_SWITCH_THROTTLE_MS) {
+		scheduleRenderChannelRecovery(player, RENDER_GL_SWITCH_THROTTLE_MS);
+		return false;
+	}
+	player.__glSwitchAt = nowMs;
+	const oldCanvas = player.canvas;
+	const oldGL = player.gl;
+	const box = oldCanvas.parentNode;
+	const next = oldCanvas.cloneNode(false);
+	let available = false;
+	try {
+		// 允许上级移动整张画布，按实际父节点原位替换；没有父节点时由播放器按容器 id 重新挂载。
+		available = installGLFrameRenderer() && isWebGLAvailable(next);
+		if (available) {
+			const renderer = new window.__MSP_GLRenderer(next);
+			if (isPlayerGLContextHealthy({ gl: renderer })) {
+				if (box) box.replaceChild(next, oldCanvas);
+				if (player.__removeGLListener) player.__removeGLListener();
+				player.canvas = next;
+				player.canvasCtx = null;
+				player.gl = renderer;
+				player.__glInvalid = false;
+				player.__glRecoverRetry = 0;
+				player.__glFrameDropLogged = false;
+				ensurePlayerGLContextLossListeners(player);
+				// cloneNode 保留宽高、样式与 id；释放旧位图及上下文，不等待浏览器回收。
+				oldCanvas.width = oldCanvas.height = 0;
+				if (oldGL && oldGL.gl && !oldGL.gl.isContextLost()) oldGL.destroy();
+				return true;
+			}
+		}
+	} catch (error) {
+		if (!player.__glRecoverRetry) console.warn('[render] WebGL 初始化失败，等待重试', error);
+	}
+	// 着色器初始化或替换失败时，新上下文还不属于播放器，不能留给后续 stop 才释放。
+	if (available && player.canvas !== next) {
+		const gl = next.getContext('webgl') || next.getContext('experimental-webgl');
+		if (gl && !gl.isContextLost()) gl.getExtension('WEBGL_lose_context')?.loseContext();
+	}
+	player.__glInvalid = true;
+	player.__glRecoverRetry = (player.__glRecoverRetry || 0) + 1;
+	const retryMs = Math.min(RENDER_GL_RECOVER_INTERVAL_MS * player.__glRecoverRetry, RENDER_GL_RECOVER_MAX_INTERVAL_MS);
+	scheduleRenderChannelRecovery(player, retryMs);
+	return false;
+}
+
+/** 一路绘制失败不能阻断同帧的其它窗口。仅上下文确实丢失时才排队重建，避免错误帧造成反复换画布。 */
+function handlePlayerRenderError(player, error) {
+	if (player.stopStatus) return;
+	if (player.gl && !isPlayerGLContextHealthy(player)) markPlayerGLInvalid(player);
+	if (!player.__glFrameDropLogged) {
+		player.__glFrameDropLogged = true;
+		console.warn('[video.render] 忽略本窗口的异常帧', error);
+	}
+}
 
 var ringingList = [];
 
@@ -1062,29 +1291,13 @@ ICPSDK_Dispatch_NoPlugin.prototype.buildWebsocketCon = function (param, type, ha
 										_mediaWssMap.set(_mediaSDKServerWs.videoPlayers[i].rtpCID, Obj);
 									}
 									let player = _mediaSDKServerWs.videoPlayers[i];
-									// 解码降级兼容：播放器按 webcodecs 创建时是 2D canvas 渲染器（gl 为 null），
-									// wasm 输出的紧凑 YUV420P 无法走 gl.renderImg，转成 VideoFrame 复用其 2D 渲染通路
-									if (null == player.gl && player.canvasCtx && typeof VideoFrame !== 'undefined') {
-										let frame = null;
-										try {
-											frame = new VideoFrame(_mediaSDKServerWs.bitmap.data, {
-												format: 'I420',
-												codedWidth: _mediaSDKServerWs.bitmap.width,
-												codedHeight: _mediaSDKServerWs.bitmap.height,
-												timestamp: Number(_mediaSDKServerWs.bitmap.pts) || 0
-											});
-											player.handleFrame(frame, true);
-											frame = null;
-										} catch (e) {
-											if (frame) { try { frame.close(); } catch (e2) { } }
-											if (!_mediaSDKServerWs.yuvRenderErrorLogged) {
-												_mediaSDKServerWs.yuvRenderErrorLogged = true;
-												console.error('[video.render] wasm YUV->VideoFrame render failed, cid:', _mediaSDKServerWs.cid, e);
-											}
-										}
-									} else {
-										player.handleYUVData(_mediaSDKServerWs.bitmap.data, _mediaSDKServerWs.bitmap.size, 
-											_mediaSDKServerWs.bitmap.pts, _mediaSDKServerWs.bitmap.width, _mediaSDKServerWs.bitmap.height, 0, 1);
+									// 逐个窗口同步上传紧凑 YUV420P。任一路不可用时只跳过本窗口，最后统一回送 130。
+									if (!switchPlayerRenderToGL(player, 'gl-yuv')) continue;
+									try {
+										player.handleYUVData(resultVal.data, resultVal.size,
+											resultVal.pts, resultVal.width, resultVal.height, 0, 1);
+									} catch (error) {
+										handlePlayerRenderError(player, error);
 									}
 								}
 								_mediaSDKServerWs.renderTimeTotal += (performance.now() - _mediaSDKServerWs.renderStartTime);
@@ -1106,6 +1319,18 @@ ICPSDK_Dispatch_NoPlugin.prototype.buildWebsocketCon = function (param, type, ha
 							}
 						})();
 					break;
+				case ACTION_MSG_TYPE.DATA_TYPE.DECODE_TIER_CHANGED: {
+					// 只接受本次连接的解码线程。保存类型，供同一监控流后续新加入的播放器选择通道。
+					if (_mediaSDKServerWs && _mediaSDKServerWs.videoDecodeWorker === event.target &&
+						(resultVal.tier === 1 || resultVal.tier === 2)) {
+						const mode = resultVal.tier === 2 ? 'gl-yuv' : 'gl-frame';
+						_mediaSDKServerWs.__renderMode = mode;
+						for (const player of _mediaSDKServerWs.videoPlayers || []) {
+							switchPlayerRenderToGL(player, mode);
+						}
+					}
+					break;
+				}
 				case ACTION_MSG_TYPE.DATA_TYPE.DEMUX_DATA: {
 					// 重建的媒体连接第一次解出画面：通知重建流程本次重建成功
 					if (_mediaSDKServerWs.mediaRebuildProbe) {
@@ -1138,7 +1363,17 @@ ICPSDK_Dispatch_NoPlugin.prototype.buildWebsocketCon = function (param, type, ha
 										Obj.height = _mediaSDKServerWs.bitmap.frameDecData.displayHeight;
 										_mediaWssMap.set(_mediaSDKServerWs.videoPlayers[i].rtpCID, Obj);
 									}
-									_mediaSDKServerWs.videoPlayers[i].handleFrame(_mediaSDKServerWs.bitmap.frameDecData, true);
+									const player = _mediaSDKServerWs.videoPlayers[i];
+									// 132 只影响后续软解帧。未通知时沿用原 2D 绘制，多个窗口共同借用一帧。
+									if (player.stopStatus) continue;
+									if (_mediaSDKServerWs.__renderMode === 'gl-frame' &&
+										!switchPlayerRenderToGL(player, 'gl-frame')) continue;
+									try {
+										// 让播放器统一处理容器重挂、旋转和窗口适配，所有消费者返回后再关闭帧。
+										player.handleFrame(frameDecData, false);
+									} catch (error) {
+										handlePlayerRenderError(player, error);
+									}
 								}
 								_mediaSDKServerWs.renderTimeTotal += (performance.now() - _mediaSDKServerWs.renderStartTime);
 								if (0 == _mediaSDKServerWs.renderCountTotal % 100) {
@@ -1151,7 +1386,7 @@ ICPSDK_Dispatch_NoPlugin.prototype.buildWebsocketCon = function (param, type, ha
 								}
 							}
 							} finally {
-								// 无播放器/渲染异常时也要关闭 VideoFrame，避免显存泄漏；正常渲染时播放器内部已 close
+								// 解码线程已转移所有权。无窗口、丢帧和异常路径也在这里关闭一次，然后回送 131。
 								try {
 									if (frameDecData && !frameDecData.closed) {
 										frameDecData.close();
@@ -1329,6 +1564,13 @@ ICPSDK_Dispatch_NoPlugin.prototype.buildWebsocketCon = function (param, type, ha
 			return;
 		}
 		const cid = param["cid"];
+		// 旧 Worker 可能未先发出 132。按原重建时序切换所有已挂载窗口，后续 YUV 继续沿用此通道。
+		_mediaSDKServerWs.__renderMode = 'gl-yuv';
+		if (_mediaSDKServerWs.videoPlayers) {
+			for (let i = 0; i < _mediaSDKServerWs.videoPlayers.length; i++) {
+				switchPlayerRenderToGL(_mediaSDKServerWs.videoPlayers[i], 'gl-yuv');
+			}
+		}
 		cloudICP.util.log(tabPageId, {
 			"logLevel": "warn",
 			"logMsg": 'cid=' + cid + ' decode degrade: rebuild video worker to wasm, reason: ' + reason

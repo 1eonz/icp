@@ -55,9 +55,10 @@ window.addEventListener('beforeunload', function () {
 var jsonObject = undefined;
 var tabPageId = undefined;
 
-const INIT_MAX_NUM = 3000;
-// funcId有两种函数类型：1.数字（>=INIT_MAX_NUM）：JSSDK接口请求的回调函数；2.数字（<INIT_MAX_NUM）和字符串eventName + envetType:事件的回调函数
-var funcId = INIT_MAX_NUM;
+const INIT_FUNCID_OVER_NUM = 1000;
+// 与多窗口运行件保持相同起点。较小的数字和字符串为预留回调；动态编号中，
+// EVENTREGISTER 等持续回调需单独保留，不能被单次应答或五分钟兜底清理。
+var funcId = INIT_FUNCID_OVER_NUM;
 var mediadataFuncId = -1; // 上册用户，注册获取音视频数据事件对应的funId
 var webcodecsSupportFuncId = -1; // 注册获取webcodecs视频解码支持事件对应的funcId
 var webcodecsNotSupportFuncId = -1; // 注册获取webcodecs视频解码不支持事件对应的funcId
@@ -569,7 +570,7 @@ function sendMsg2ShareWorker(messageType, operateId, param){
             // 超过 5 分钟仍未应答的单次接口回调在此释放
             (function(asyncFuncId) {
                 setTimeout(function() {
-                    if (asyncFuncId >= 1000
+                    if (asyncFuncId >= INIT_FUNCID_OVER_NUM
                         && asyncFuncId != mediadataFuncId
                         && asyncFuncId != webcodecsSupportFuncId
                         && asyncFuncId != webcodecsNotSupportFuncId) {
@@ -767,6 +768,28 @@ var cloudICP;
             cloudICP.dispatch.util.initFuncMap();
             window.myWorker.port.onmessage = function (e) {
                 var jsonMsg = e.data;
+                // 已登录时 SharedWorker 会在页面握手前单独推送登录上下文，外层和 value 均可为 JSON。
+                // 先识别这类纯数据消息，避免旧 string2Json 的函数还原或报错日志接触会话内容。
+                // 其他消息仍沿用原解析器、回调和初始化次序。上下文不写入全局的上一条事件 jsonObject。
+                if (typeof jsonMsg === 'string' && jsonMsg.indexOf('"loginContext"') !== -1) {
+                    try {
+                        var loginMessage = JSON.parse(jsonMsg);
+                        if (loginMessage.type === "loginContext") {
+                            var ctxValue = loginMessage.value;
+                            if (typeof ctxValue === 'string') ctxValue = JSON.parse(ctxValue);
+                            if (ctxValue && typeof ctxValue === 'object' && !Array.isArray(ctxValue)) {
+                                cloudICP.userInfo["session"] = ctxValue.session || "";
+                                cloudICP.userInfo["ws"] = ctxValue.ws || "";
+                                cloudICP.userInfo["param"] = ctxValue.param || "";
+                                cloudICP.userInfo["isdn"] = ctxValue.isdn || "";
+                            }
+                            return;
+                        }
+                    } catch (e) {
+                        // 畸形上下文不能触发握手，也不能打印含有登录参数的原报文。
+                        return;
+                    }
+                }
                 jsonObject = string2Json(jsonMsg)
 
                 if (jsonObject.value != undefined && jsonObject.value != "" && typeof jsonObject.value == 'string') {
@@ -870,14 +893,15 @@ var cloudICP;
                     return;
                 }
 
+                // 旧 Demo 的 registerEvent 会同步调用检查 isInit 的接口，先按完成握手的状态放行。
+                if (isInit != true) {
+                    isInit = true;
+                }
+
                 if (config["isDemo"] && !config["isRegister"]) {
                     console.log("demo page start register event")
                     registerEvent();
                     config["isRegister"] = true;
-                }
-
-                if (isInit != true) {
-                    isInit = true;
                 }
 
                 do {
@@ -918,7 +942,7 @@ var cloudICP;
                         // 仅释放数字 key（>=1000）中的单次接口回调；事件注册登记的回调（eventCallbackFuncIds）会被反复调用，
                         // 和音视频数据/编解码能力事件回调一样保留。字符串 key 为事件处理回调（如 sdkStatusNotify），
                         // 以及 FUNCID_ENUM 静态注册项（1~45）均不能释放。
-                        if ('number' == typeof tempFuncId && tempFuncId >= INIT_MAX_NUM
+                        if ('number' == typeof tempFuncId && tempFuncId >= INIT_FUNCID_OVER_NUM
                             && !eventCallbackFuncIds[tempFuncId]
                             && tempFuncId != mediadataFuncId
                             && tempFuncId != webcodecsSupportFuncId

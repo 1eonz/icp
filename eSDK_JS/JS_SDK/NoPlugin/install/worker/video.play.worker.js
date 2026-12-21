@@ -82,6 +82,7 @@ const DEGRADE_REBUILD_THRESHOLD = 3;           // 同一档位内解码器重建
 const DEGRADE_REBUILD_WINDOW_MS = 300000;      // 重建计数窗口：距上次重建超过5分钟视为偶发，计数清零
 const DEGRADE_REBUILD_GRACE_MS = 10000;        // 解码器重建后的宽限期：期间不判定出帧停滞
 let g_decodeTier = 2;                          // 当前档位（INIT 后按解码模式设定）
+let g_startDecodeType = null;                  // 起播时 WebCodecs 选定的加速偏好，初始化成功后才赋值，不代表浏览器底层硬件状态
 let g_degradeTimer = null;                     // 看门狗定时器
 let g_degradeTriggered = false;                // 当前档位是否已触发降级（防重入）
 let g_wasmFallbackRequested = false;           // 是否已请求主线程切 wasm（每会话一次）
@@ -326,6 +327,7 @@ const ACTION_MSG_TYPE = {
         DEGRADE_LOG: 129,              // 降级诊断日志：worker 的 console 不进 serverLogger，需投递主线程落盘
         YUV_DATA_ACK: 130,             // 主线程已消费一帧 YUV，解除在途帧限流
         DEMUX_DATA_ACK: 131,           // 主线程已渲染一帧 webcodecs 解码帧，解除在途帧背压
+        DECODE_TIER_CHANGED: 132,      // 解码档位变化：主线程需把渲染通道切到 WebGL，禁止软解帧走 2D 上传
     },
     ACTION_TYPE: {
       STOP_WASM: 'STOP_WASM'
@@ -333,6 +335,16 @@ const ACTION_MSG_TYPE = {
 };
 const PROMISE_KEY_FRAME_TYPE_H264 = 5;
 const PROMISE_KEY_FRAME_TYPE_H265 = 19;
+
+// 通知主线程切换绘制通道。1 表示 WebCodecs 偏好软解，2 表示转向 WASM 的 YUV 输出。
+// 依赖消息端口的先进先出：该消息先于后续软解帧投递。
+const notifyDecodeTierChanged = (tier) => {
+    try {
+        self.postMessage({ type: ACTION_MSG_TYPE.DATA_TYPE.DECODE_TIER_CHANGED, cid: g_cid, tier: tier });
+    } catch (e) {
+        // 通知失败不阻塞解码主流程
+    }
+};
 
 // 降级诊断日志：worker 的 console 不会进入页面 serverLogger 文件，同时投递主线程落盘
 const degradeLog = (...args) => {
@@ -387,6 +399,7 @@ const initWebCodecsDecoder = async () => {
                 g_firstFrameOut = false;
                 g_firstKeyFrameFedMs = 0;
                 g_lastRebuildMs = performance.now();
+                // 此刻新解码器尚未创建，实际档位未知，不再提前上报软解；由重建完成后的 recovered 按实际档位判断
             }
             degradeLog('[' + getCurrentDate() + '][W.Decoder][degrade] decoder error:', error.type, ',', error.message);
         },
@@ -397,12 +410,18 @@ const initWebCodecsDecoder = async () => {
                   // 等待关键帧
                   console.info('[' + getCurrentDate() + '][W.Decoder] worker 解码器状态:', statusInfo.message);
                   break;
-                case 'recovered':
+                case 'recovered': {
                     g_webcodecsRebuildCount++;
                     g_lastRebuildMs = performance.now();
+                    // 重建完成后再读取解码器选定的偏好，避免仅因重建就切换绘制通道。
+                    const dt = (null != webVideoCodecsDecoder) ? webVideoCodecsDecoder.getDecodeType() : '';
+                    if ('prefer-software' === dt) {
+                        notifyDecodeTierChanged(1);
+                    }
                     degradeLog('[' + getCurrentDate() + '][W.Decoder][degrade] webcodecs status recovered (rebuild '
-                        + g_webcodecsRebuildCount + '):', statusInfo.message);
+                        + g_webcodecsRebuildCount + '):', statusInfo.message, ', decodeType:', dt);
                   break;
+                }
                 case 'failed':
                     g_webcodecsErrorCount++;
                     degradeLog('[' + getCurrentDate() + '][W.Decoder][degrade] webcodecs status failed:', statusInfo.message);
@@ -421,6 +440,8 @@ const initWebCodecsDecoder = async () => {
     };
     webVideoCodecsDecoder = new VideoStreamDecoder(config);
     await webVideoCodecsDecoder.init(g_videoPtType, g_systemType, handleFrame);
+    // 仅 init 成功后记录解码偏好（init 抛异常时构造函数默认值 prefer-software 会造成误判）
+    g_startDecodeType = webVideoCodecsDecoder.getDecodeType();
     webVideoCodecsDecoder.readyFlag = true;
 };
 
@@ -448,6 +469,7 @@ const requestWasmFallback = (reason) => {
     if (g_wasmFallbackRequested) return;
     g_wasmFallbackRequested = true;
     g_decodeTier = 2;
+    notifyDecodeTierChanged(2);
     g_degradeTriggered = true;
     stopDegradeWatchdog();
     if (null != webVideoCodecsDecoder) {
@@ -474,6 +496,7 @@ const triggerDegrade = async (reason) => {
             const ok = (null != webVideoCodecsDecoder) && await webVideoCodecsDecoder.degradeToSoftware();
             if (ok) {
                 g_decodeTier = 1;
+                notifyDecodeTierChanged(1);
                 webVideoCodecsDecoder.readyFlag = true;
                 resetDecodeHealthStats();
                 // 软解重建后需要重新等关键帧，清理实时性保护遗留状态避免误判
@@ -1144,6 +1167,7 @@ self.onmessage = async function MessageHander(event) {
                     g_iDecodeType = mspPlayConfig.decodeMode == 0 ? 1 : 0; // 解码模式：0--webcodecs解码  1--wasm解码
                     g_videoPtType = mspPlayConfig.videoPtType;
                     g_systemType = mspPlayConfig.systemType;
+                    g_startDecodeType = null;
                     g_cid = event.data.cid;
                     // 限流统计起点从流初始化时开始计时，保证起播后第一个 10 秒窗口也被统计
                     g_yuvStatTime = performance.now();
@@ -1212,11 +1236,17 @@ self.onmessage = async function MessageHander(event) {
                     );
                     g_rtpDecoderIsInit = true;
                     // 解码降级：按解码模式设定初始档位并启动健康看门狗（wasm 解码档不降级）
-                    g_decodeTier = (0 == g_iDecodeType) ? 0 : 2;
+                    // 起播即探测到软解时直接置为 t1，与中途降级到软解的状态一致，否则永远停在 2D 逐帧上传路径
+                    g_decodeTier = (0 == g_iDecodeType) ? (('prefer-software' === g_startDecodeType) ? 1 : 0) : 2;
                     g_wasmFallbackRequested = false;
                     g_degradeTriggered = false;
                     resetDecodeHealthStats();
                     startDegradeWatchdog();
+                    if (1 == g_decodeTier) {
+                        // 主线程先把渲染通道切到 gl-frame；该消息先于放行后的首帧 DEMUX 投递
+                        notifyDecodeTierChanged(1);
+                        degradeLog('[' + getCurrentDate() + '][W.Decoder][degrade] start with webcodecs software, render channel -> webgl, cid:', g_cid);
+                    }
                     sendDataToRtpWorker({type: ACTION_MSG_TYPE.DATA_TYPE.DECODE_WORKER_INIT_WASM_OVER, data: {}});
                     console.log('[' + getCurrentDate() + '][W.Decoder][_1] init_video_decoder end.');
                     // 默认wasm日志关闭：wasm 内部 av_log(ffmpeg/x264) 错误输出会伴随巨量 base64 堆栈 dump，

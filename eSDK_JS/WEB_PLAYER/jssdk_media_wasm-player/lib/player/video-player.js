@@ -401,6 +401,9 @@ class NV12WebGLRenderer {
   }
 }
 
+// 容器可能先被同 id 的下一路接管。只在节点存活期间记录归属，旧路不得重新挂到新路上。
+const mountedPlayers = new WeakMap();
+
 export class MspPlayer {
   static i18n = {
     'zh-CN': {
@@ -630,7 +633,8 @@ export class MspPlayer {
  *                              (注：根据当前定义，没有 'cover' 模式)
  */
 setVideoWindowMode(mode) {
-  if (!this.playConfig || !this.canvasCtx) {
+  // GL 渲染通道（wasm 软解 / 降级后 webcodecs 软解）没有 canvasCtx，但同样要支持画面模式切换
+  if (!this.playConfig || (!this.canvasCtx && !this.gl)) {
     console.warn('Player not initialized. Cannot set video window mode.');
     return;
   }
@@ -731,8 +735,11 @@ setVideoWindowMode(mode) {
     // 形成“写画布尺寸 -> 容器变化 -> 再写画布尺寸”的循环，导致画面尺寸持续变化，
     // 且每轮重设 canvas.width/height 会清空画布内容造成闪烁。
     // 这里对 CSS 尺寸取整并以“宽x高@dpr”去重，尺寸无实质变化时不再重设画布。
-    width = Math.max(1, Math.round(width));
-    height = Math.max(1, Math.round(height));
+    width = Math.round(width);
+    height = Math.round(height);
+    // 容器被隐藏（如切页签）时尺寸为 0：保持画布原尺寸和内容不动，
+    // 否则切回来还要重设一次画布尺寸，内容被清空后会黑一下直到下一帧
+    if (width < 1 || height < 1) return;
     const resizeKey = `${width}x${height}@${dpr}`;
     if (this._resizeKey === resizeKey) return;
     this._resizeKey = resizeKey;
@@ -770,17 +777,63 @@ setVideoWindowMode(mode) {
     console.log('重新设置画布大小 width: ', width, ' height: ', height, ' DPR: ', dpr);
 }
 
-#setupResizeObserver() {
+  /**
+   * 画布脱离文档时重新挂载。
+   * 页面切换页签时，框架可能销毁并按原 id 重建播放容器，画布随旧容器脱离文档，
+   * 之后每帧仍绘制在脱离文档的画布上，页面表现为黑屏。
+   * 这里按容器 id 找到新容器，重新挂载画布并重新监听尺寸（旧容器的监听已失效）。
+   */
+  #ensureMounted() {
+    if (!this.canvas || !this.containerBoxId || this.canvas.isConnected) return;
+    const containerBox = document.getElementById(this.containerBoxId);
+    if (!containerBox || this.stopStatus) return;
+    const owner = mountedPlayers.get(containerBox);
+    if (owner && owner !== this) return;
+    // 忽略旧容器最后一次尺寸通知，防止其防抖任务在新容器上重放旧尺寸。
+    this.#clearResizeState();
+    if (mountedPlayers.get(this.containerBox) === this) mountedPlayers.delete(this.containerBox);
+    mountedPlayers.set(containerBox, this);
+    this.containerBox = containerBox;
+    containerBox.style.position = 'relative';
+    if (this.statusTextDiv && this.statusTextDiv.parentElement !== containerBox) {
+      containerBox.appendChild(this.statusTextDiv);
+    }
+    // 容器若被整棵克隆，会带一份没有绘图上下文、id 相同的画布副本，需移除以免与真画布叠放；
+    // 页面或其他组件放在容器里的其他 canvas 不属于本播放器，不能动
+    Array.from(containerBox.children).forEach(child => {
+      if (child !== this.canvas && child.tagName === 'CANVAS' && child.id === this.canvasId) child.remove();
+    });
+    containerBox.appendChild(this.canvas);
+    if (this.resizeObserver) {
+      this.resizeObserver.disconnect();
+      this.resizeObserver.observe(containerBox);
+    }
+    if (containerBox.clientWidth > 0 && containerBox.clientHeight > 0) {
+      this.handleResize(containerBox.clientWidth, containerBox.clientHeight);
+    }
+    console.warn('[MspPlayer] player container was rebuilt, video canvas remounted. id:', this.containerBoxId);
+  }
+
+  #setupResizeObserver() {
     // 创建ResizeObserver实例
     this.resizeObserver = new ResizeObserver(entries => {
         entries.forEach(entry => {
+            // disconnect 前已排队的旧回调不能在挂断或重挂后再次创建定时器。
+            if (this.stopStatus || !this.canvas || entry.target !== this.containerBox) return;
             const { width, height } = entry.contentRect;
             console.log(`元素新尺寸: ${width} x ${height}`);
 
-            // 拖动右下角灰框缩放窗口时尺寸会连续变化，若每次变化都重设 canvas.width/height，
-            // 画布内容会被清空并填黑，表现为拖动过程中黑屏闪烁（问题 a）。
-            // 这里只记录最新尺寸并做防抖：拖动期间画布位图保持不动（由 CSS 100% 拉伸显示），
-            // 等尺寸稳定（鼠标释放）后再按最终尺寸重建一次画布。
+            // 第一次变为可见或开始拖动时立即适配。连续变化时交给 200 ms 尾部刷新，
+            // 避免重复改写画布尺寸。隐藏或收到初始相同尺寸时不保留额外的整帧。
+            if (width < 1 || height < 1) {
+                this.#clearResizeState();
+                return;
+            }
+            if (this._pendingResizeWidth == null) {
+                const before = this._resizeKey;
+                this.handleResize(width, height);
+                if (this._resizeKey === before) return;
+            }
             this._pendingResizeWidth = width;
             this._pendingResizeHeight = height;
             if (this._resizeDebounceTimer) clearTimeout(this._resizeDebounceTimer);
@@ -788,19 +841,60 @@ setVideoWindowMode(mode) {
                 this._resizeDebounceTimer = null;
                 const w = this._pendingResizeWidth;
                 const h = this._pendingResizeHeight;
-                if (w == null || h == null) return;
+                if (this.stopStatus || w == null || h == null) return;
                 this._pendingResizeWidth = null;
                 this._pendingResizeHeight = null;
-                // 强制按最终尺寸刷新一次，避免与拖动前尺寸相同被去重逻辑跳过
-                this._resizeKey = null;
+                // 尺寸与隐藏前（或拖动前）一致时由 handleResize 去重跳过，不重设画布，
+                // 否则切回页签时画布内容会被清空，黑一下直到下一帧
+                const bitmapWidth = this.canvas ? this.canvas.width : 0;
+                const bitmapHeight = this.canvas ? this.canvas.height : 0;
                 this.handleResize(w, h);
+                this.#redrawKeptFrame(bitmapWidth, bitmapHeight);
             }, 200);
         });
     });
-  
+
     // 开始观察目标元素（纯音频模式未创建渲染容器，无需监听）
     if (this.containerBox) this.resizeObserver.observe(this.containerBox);
   }
+
+  /**
+   * 画布按新尺寸重建后重绘保留的最新一帧。
+   * 重设 canvas.width/height 会清空内容，下一帧到来前会黑一下；尺寸调整待定期间保留的帧用完即释放。
+   */
+  #redrawKeptFrame(bitmapWidth, bitmapHeight) {
+    const resized = !!this.canvas && (this.canvas.width !== bitmapWidth || this.canvas.height !== bitmapHeight);
+    try {
+      if (resized && this.canvasCtx && this._keptFrame) {
+        this.handleFrame(this._keptFrame, false);
+      } else if (resized && this.gl && !this.__glInvalid && this.__renderMode === 'gl-frame') {
+        // WebGL 的上一帧已在单纹理里，不再拷贝一份位图，也不借用已关闭的 VideoFrame。
+        this.gl.renderVideoFrame(null, this.playConfig.videoFitMode, this.rotationAngle);
+      } else if (resized && this.gl && !this.__glInvalid && this._keptYuv) {
+        this.gl.renderImg(this._keptYuv.width, this._keptYuv.height, this._keptYuv.data, this.playConfig.videoFitMode);
+      }
+    } catch (e) {
+      console.warn('[MspPlayer] redraw kept frame after resize failed:', e);
+    } finally {
+      this.#clearResizeState();
+    }
+  }
+
+  /** 尺寸稳定、容器重建、隐藏和停止共用同一清理路径，最多保留一帧，并释放临时画布位图。 */
+  #clearResizeState() {
+    if (this._resizeDebounceTimer != null) clearTimeout(this._resizeDebounceTimer);
+    this._resizeDebounceTimer = null;
+    this._pendingResizeWidth = null;
+    this._pendingResizeHeight = null;
+    this._keptFrame = null;
+    if (this._keptCanvas) {
+      this._keptCanvas.width = 0;
+      this._keptCanvas.height = 0;
+      this._keptCanvas = null;
+    }
+    this._keptYuv = null;
+  }
+
   /**
    * 初始化webcodecs解码器
    */
@@ -992,6 +1086,9 @@ setVideoWindowMode(mode) {
     } else {
       throw new Error('Container box must be an Element or valid element ID');
     }
+    // 记下容器 id：容器被页面重建后按 id 重新挂载画布（见 #ensureMounted）
+    this.containerBoxId = this.containerBox.id || null;
+    mountedPlayers.set(this.containerBox, this);
 
     // 设置容器为相对定位
     this.containerBox.style.position = 'relative';
@@ -1083,7 +1180,8 @@ setVideoWindowMode(mode) {
             imageRendering: 'crisp-edges', // 使用最高质量渲染，减少锯齿 'crisp-edges'
             transform: 'translateZ(0)',
             willChange: 'transform',
-            objectFit: 'contain' // 保持宽高比
+            // 保持宽高比显示
+            objectFit: 'contain'
         });
 
         // 将画布添加到容器
@@ -1211,6 +1309,12 @@ setVideoWindowMode(mode) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
     }
+    this.#clearResizeState();
+    // 页面调度层为本播放器登记的上下文恢复任务，必须先于 destroy 主动丢失 GL 上下文时解绑。
+    if (this.__glRecoverTimer != null) clearTimeout(this.__glRecoverTimer);
+    this.__glRecoverTimer = null;
+    if (this.__removeGLListener) this.__removeGLListener();
+    this.__renderMode = null;
 
     if (this.nv12Render) {
       this.nv12Render.dispose();
@@ -1218,12 +1322,14 @@ setVideoWindowMode(mode) {
     } else {
       // 清理Canvas资源
       if (this.gl) {
-        this.gl.destroy();
+        // WebglScreen 创建失败时包装实例仍存在，内部上下文可能为空。
+        if (this.gl.gl && !this.gl.gl.isContextLost()) this.gl.destroy();
         this.gl = null;
       }
     }
 
     if (this.canvas) {
+      this.canvas.remove();
       this.canvas.width = 0;
       this.canvas.height = 0;
       this.canvas = null;
@@ -1244,13 +1350,14 @@ setVideoWindowMode(mode) {
       this.video = null;
     }
 
-    // 清理容器
-    if (this.containerBox) {
-      while (this.containerBox.firstChild) {
-        this.containerBox.removeChild(this.containerBox.firstChild);
-      }
-      this.containerBox = null;
-    }
+    // 重挂后的容器可能还包含上级的画布、按钮或同号新通话。只回收本次播放创建的节点。
+    this.resolutionButton?.remove();
+    this.resolutionButton = null;
+    this._controls?.remove();
+    this._controls = null;
+    if (mountedPlayers.get(this.containerBox) === this) mountedPlayers.delete(this.containerBox);
+    this.containerBox = null;
+    this.containerBoxId = null;
   }
 
   #initAudioPlayer(audioConfig) {
@@ -1264,7 +1371,8 @@ setVideoWindowMode(mode) {
       channels: audioConfig.channels,
       sampleRate: audioConfig.sampleRate,
       flushTime: audioConfig.flushTime,
-      deviceId:audioConfig.deviceId
+      deviceId:audioConfig.deviceId,
+      maxDelay: audioConfig.maxDelay
     });
     if (
       typeof audioConfig.audioVolume === 'number' &&
@@ -1406,6 +1514,7 @@ setVideoWindowMode(mode) {
     // type 0 要读 wasm 堆；audioDecodedInWorker 模式下页面不加载 wasm，只支持 type 1（数据由解码 worker 传入）
     if (this.stopStatus || (!this.wasmInstance && (0 === type || !this.audioDecodedInWorker))) return; // 回调全局注册在共享 wasm 上，stop() 后未注销，仍可能被其它播放器的码流触发
 
+    this.#ensureMounted();
     this.glWidth = width;
     this.glHeight = height;
     let u8s = null;
@@ -1431,6 +1540,12 @@ setVideoWindowMode(mode) {
         this.glHeight = width;
       }
       finalOutput = this.rotateYUV420P(output, width, height, normalizedRotation);
+    }
+    // 待重绘的像素需要活到下一次尺寸稳定。堆视图在上面已复制，Worker 的 ArrayBuffer
+    // 可能被调用方复用，只有这种情况下才额外复制一次，避免保留后续会被覆盖的数据。
+    if (this._pendingResizeWidth != null) {
+      const data = finalOutput.buffer === start ? finalOutput.slice() : finalOutput;
+      this._keptYuv = { data, width: this.glWidth, height: this.glHeight };
     }
     this.gl.renderImg(this.glWidth, this.glHeight, finalOutput, this.playConfig.videoFitMode);
     if (this.playerDebug.isSavedReceivedPCM) this.addFrame(output)
@@ -1521,7 +1636,34 @@ setVideoWindowMode(mode) {
   }
   
   handleFrame = (videoFrame, closeFlag = true) => {
-    if (!this.canvasCtx) return videoFrame?.close();
+    // 由页面分发时只借用帧，多个窗口共享同一 VideoFrame，最后由分发层关闭。
+    // 直接调用仍沿用 closeFlag 的约定，WebGL 路径同样在重挂完成后才绘制。
+    if (this.stopStatus || !this.canvasCtx) {
+      try {
+        if (this.stopStatus || !this.gl || this.__glInvalid || this.__renderMode !== 'gl-frame') return;
+        this.#ensureMounted();
+        if (!this.gl.renderVideoFrame(videoFrame, this.playConfig.videoFitMode, this.rotationAngle)) {
+          throw new Error('WebGL 视频帧绘制失败');
+        }
+      } finally {
+        if (closeFlag) videoFrame?.close();
+      }
+      return;
+    }
+    this.#ensureMounted();
+    // 2D 尺寸调整期间只保留最新一帧的位图副本，画布按新尺寸重建后立即重绘。
+    // 不直接保留 VideoFrame：SDK 调用方在本函数返回后会关闭它，重绘时已不可用
+    if (this._pendingResizeWidth != null) {
+      const keptWidth = Math.round(videoFrame.displayWidth);
+      const keptHeight = Math.round(videoFrame.displayHeight);
+      const keptCanvas = this._keptCanvas || (this._keptCanvas = document.createElement('canvas'));
+      if (keptCanvas.width !== keptWidth || keptCanvas.height !== keptHeight) {
+        keptCanvas.width = keptWidth;
+        keptCanvas.height = keptHeight;
+      }
+      keptCanvas.getContext('2d').drawImage(videoFrame, 0, 0, keptWidth, keptHeight);
+      this._keptFrame = { __drawSource: keptCanvas, displayWidth: keptWidth, displayHeight: keptHeight };
+    }
     const dpr = this.dpr || window.devicePixelRatio || 1;
     const canvasWidth =
       this.renderCanvasWidth ||
@@ -1533,6 +1675,8 @@ setVideoWindowMode(mode) {
       this.canvas.height / dpr;
     const videoWidth = Math.round(videoFrame.displayWidth);
     const videoHeight = Math.round(videoFrame.displayHeight);
+    // 绘制来源：VideoFrame，或重绘时使用的保留位图副本
+    const drawSource = videoFrame.__drawSource || videoFrame;
     const normalizedRotation = ((this.rotationAngle % 360) + 360) % 360;
     const shouldSwapAxes = normalizedRotation === 90 || normalizedRotation === 270;
     
@@ -1634,7 +1778,7 @@ setVideoWindowMode(mode) {
       sourceCtx.imageSmoothingQuality = 'high';
       // 绘制当前视频帧
       sourceCtx.drawImage(
-        videoFrame,
+        drawSource,
         0, 0, videoWidth, videoHeight
       );
       this.canvasCtx.drawImage(
@@ -1647,7 +1791,7 @@ setVideoWindowMode(mode) {
     } else {
       // 直接绘制视频帧
       this.canvasCtx.drawImage(
-        videoFrame, 
+        drawSource,
         drawX, 
         drawY, 
         drawWidth, 
@@ -2067,6 +2211,8 @@ setVideoWindowMode(mode) {
 
     controls.appendChild(pauseBtn);
     controls.appendChild(stopBtn);
+    // 与画布分别持有，重挂后停止时仍可精确移除本播放器的控件。
+    this._controls = controls;
     this.containerBox.appendChild(controls);
   }
 
@@ -2132,6 +2278,7 @@ setVideoWindowMode(mode) {
         sampleRate: this.audioConfig.sampleRate,
         flushTime: this.audioConfig.flushTime,
         deviceId: deviceId,
+        maxDelay: this.audioConfig.maxDelay,
       });
  
       if (
