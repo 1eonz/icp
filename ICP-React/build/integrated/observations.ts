@@ -18,6 +18,13 @@ export interface NativeReport extends Evidence {
   engine: string;
   formats: string[];
   drawP95Ms: number;
+  // 历史组没有独立输出模式。新增诊断即使被手动改名，也不可据此声称 16 个窗口已显示。
+  outputOnly?: boolean;
+  drawCount?: number;
+  drawTotalMs?: number;
+  // 以首批提交为原点。最长的同步绘制可能跨过第 1 秒，读回耗时已经包含在这次调用内。
+  startupDraw?: { lane: number; atMs: number; elapsedMs: number; readMs: number } | null;
+  startupReadbacks?: { count: number; totalMs: number; maxMs: number };
   // 同一组内只有可见画布原点的单像素检查计入。历史记录未测量时保留缺项。
   steadyReadbacks?: { count: number; totalMs: number; maxMs: number };
   completed: boolean;
@@ -69,6 +76,9 @@ export interface LadderReport extends Evidence {
   summary: {
     count: number;
     elapsedMs: number;
+    // 合成源与画布共用页面线程。实际投递速度有时也低于标称值，需与最慢一格一起看。
+    inputFps?: number;
+    allVisibleMs?: number;
     slowestFps: number;
     stalls: number;
     skipped: number;
@@ -177,14 +187,85 @@ function summarizeReadbacks(report: NativeReport) {
   return { reads: count, readTotalMs: totalMs.toFixed(1), readMaxMs: maxMs.toFixed(1) };
 }
 
+/**
+ * 首秒的单次慢绘制可能挡住其它 15 个窗口的主线程回调。用本页单调钟求最长两段时间的交集，
+ * 不预设它们来自同一路，也不能用这段交集推断设备或 GPU 的耗时。历史样本缺测时不伪造为零。
+ */
+function summarizeDrawing(report: NativeReport, slowest: NativeReport['lanes'][number]) {
+  const { drawTotalMs, startupDraw: draw, startupReadbacks: reads, steadyReadbacks: steady } = report;
+  const totals = { drawTotalMs: drawTotalMs?.toFixed(1) ?? null };
+  if (draw === undefined && reads === undefined) return totals;
+  // 新报告同时有首秒、后续两段读回计数，允许在首秒内开始的最后一次读回跨界。
+  if (
+    !reads ||
+    !steady ||
+    draw === undefined ||
+    drawTotalMs === undefined ||
+    !Number.isInteger(reads.count) ||
+    reads.count < 0 ||
+    reads.count + steady.count > report.released ||
+    !Number.isFinite(reads.totalMs) ||
+    !Number.isFinite(reads.maxMs) ||
+    reads.maxMs < 0 ||
+    reads.totalMs < reads.maxMs ||
+    reads.totalMs > reads.count * reads.maxMs + 0.001 ||
+    reads.totalMs + steady.totalMs > drawTotalMs + 0.001 ||
+    (draw === null && reads.count > 0)
+  )
+    throw new Error('首秒读回次数或用时不符');
+  const samples = { ...totals, startupReads: reads.count, startupReadMs: reads.totalMs.toFixed(1) };
+  if (draw === null) return samples;
+  if (
+    !Number.isInteger(draw.lane) ||
+    draw.lane < 1 ||
+    draw.lane > report.lanes.length ||
+    !Number.isFinite(draw.atMs) ||
+    draw.atMs < report.lanes[draw.lane - 1]!.firstMs ||
+    draw.atMs >= 1000 ||
+    !Number.isFinite(draw.elapsedMs) ||
+    draw.elapsedMs < 0 ||
+    draw.elapsedMs > drawTotalMs + 0.001 ||
+    draw.atMs + draw.elapsedMs > report.elapsedMs + 0.001 ||
+    !Number.isFinite(draw.readMs) ||
+    draw.readMs < 0 ||
+    draw.readMs > draw.elapsedMs + 0.001 ||
+    draw.readMs > reads.totalMs + steady.totalMs + 0.001
+  )
+    throw new Error('首秒最长绘制和读回记录不符');
+  const from = Math.max(slowest.worstAtMs, draw.atMs);
+  const until = Math.min(slowest.worstAtMs + slowest.worstMs, draw.atMs + draw.elapsedMs);
+  return {
+    ...samples,
+    drawLane: draw.lane,
+    drawStartMs: draw.atMs.toFixed(1),
+    longestDrawMs: draw.elapsedMs.toFixed(1),
+    insideReadMs: draw.readMs.toFixed(1),
+    gapOverlapMs: Math.max(0, until - from).toFixed(1),
+  };
+}
+
 /** 16 份独立合成输入。每路必须收到同样数量的帧，且原生帧、解码器均已归还。 */
 export function summarizeNative(report: NativeReport, expected: FileDigests, height: number) {
   const identity = checkIdentity(report, expected, report.files);
+  if (report.outputOnly !== undefined && report.outputOnly !== false) throw new Error('仅解码输出不能代替逐路显示');
   if (report.queueOverflow !== undefined) {
     if (report.completed !== false) throw new Error('解码排队中止与完成状态冲突');
     throw new Error('独立解码中止，' + describeQueueOverflow(report.queueOverflow));
   }
   if (report.completed !== true || report.memory.reason !== '') throw new Error('独立解码被中止或触发内存保护');
+  // 新组每个归还句柄必须对应一次画面调用。同步 draw 不能占用比整个测量更长的页面时间。
+  const measuredDraws = report.drawCount !== undefined || report.drawTotalMs !== undefined;
+  if (measuredDraws || report.outputOnly === false) {
+    const { drawCount, drawTotalMs } = report;
+    if (
+      drawCount !== report.released ||
+      typeof drawTotalMs !== 'number' ||
+      !Number.isFinite(drawTotalMs) ||
+      drawTotalMs < 0 ||
+      drawTotalMs > report.elapsedMs + 0.001
+    )
+      throw new Error('绘制次数或同步时长不符');
+  }
   if (
     report.height !== height ||
     report.width !== (height * 16) / 9 ||
@@ -217,6 +298,7 @@ export function summarizeNative(report: NativeReport, expected: FileDigests, hei
     drawP95Ms: report.drawP95Ms.toFixed(2),
     peakQueue: peakQueueDepth(report.lanes),
     ...summarizeReadbacks(report),
+    drawing: summarizeDrawing(report, slowest),
     maxGapMs: slowest.worstMs.toFixed(1),
     gapStartMs: slowest.worstAtMs.toFixed(1),
     // 逐路取投帧到输出回调的 P95，再列最慢一路。它包含浏览器内部等待和同一线程其它输出的占用。
@@ -336,6 +418,8 @@ export function summarizeLadder(
       stage.count !== count ||
       !positive(stage.elapsedMs) ||
       stage.elapsedMs < 10000 ||
+      (stage.inputFps !== undefined && !positive(stage.inputFps)) ||
+      (stage.allVisibleMs !== undefined && !positive(stage.allVisibleMs)) ||
       !positive(stage.slowestFps) ||
       !positive(stage.maxGapMs) ||
       !Number.isInteger(stage.stalls) ||
@@ -354,6 +438,9 @@ export function summarizeLadder(
   return {
     ...identity,
     maximum: last.count,
+    // 历史组缺少读数时不能用目标 25 FPS 或 0 ms 补位。首档首绘还包含合成码流的准备时间。
+    inputFps: last.inputFps?.toFixed(2) ?? null,
+    allVisibleMs: last.allVisibleMs ?? null,
     slowestFps: last.slowestFps.toFixed(2),
     maxGapMs: last.maxGapMs,
     stalls: last.stalls,

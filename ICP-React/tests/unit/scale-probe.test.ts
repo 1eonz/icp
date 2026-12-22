@@ -7,8 +7,39 @@ import { expect, test, vi } from 'vitest';
 import { traceWorker } from '../e2e/decode-probe';
 import { createSurface, withWorkerSurface } from '../e2e/worker-surface';
 import { drawDelta, parseDrawMode, withDrawCost } from '../e2e/draw-cost';
+import { drawingDelta } from '../e2e/ladder-drawing';
 import { alignedMonitor, withFeedClock } from '../../build/monitor-clock';
 import { summarizeScaling, withPacingProbe, withScaleProbe, type ScaleSample } from '../e2e/scale-probe';
+
+/** 从累计数中扣掉预热和上一个档位。即使一个浏览器里混合输出格式，也只按最终窗口的绘制计数。 */
+test('逐路同步绘制分开核对直接绘制、原尺寸转换和读回，禁止重复计算', () => {
+  const before = {
+    source: { count: 5, totalMs: 3 },
+    scale: { count: 5, totalMs: 2 },
+    direct: { count: 3, totalMs: 4 },
+    readback: { count: 1, totalMs: 0 },
+  };
+  const after = {
+    source: { count: 8, totalMs: 5 },
+    scale: { count: 8, totalMs: 3 },
+    direct: { count: 4, totalMs: 8 },
+    readback: { count: 2, totalMs: 15 },
+  };
+  expect(drawingDelta(before, after, 4, 22)).toEqual({
+    source: { count: 3, totalMs: 2 },
+    scale: { count: 3, totalMs: 1 },
+    direct: { count: 1, totalMs: 4 },
+    readback: { count: 1, totalMs: 15 },
+  });
+  const inspect = (change: Partial<typeof after>) => drawingDelta(before, { ...after, ...change }, 4, 22);
+  expect(() => inspect({ source: { count: 9, totalMs: 5 } })).toThrow('可见帧');
+  expect(() => inspect({ scale: { count: 4, totalMs: 2 } })).toThrow('计数或时间');
+  expect(() => inspect({ direct: { count: 4, totalMs: NaN } })).toThrow('计数或时间');
+  expect(() => inspect({ readback: { count: 1, totalMs: 15 } })).toThrow('计数或时间');
+  expect(() => drawingDelta(undefined, after, 4, 22)).toThrow('缺少');
+  expect(() => drawingDelta(before, after, 7, 22)).toThrow('可见帧');
+  expect(() => drawingDelta(before, after, 4, 21)).toThrow('采样时长');
+});
 
 /** 模拟器替换只发生在内存副本，普通站点与已有候选均保持不变。已替换过的同一目标拒绝重复加工。 */
 test('校时预览只覆盖独立送包脚本，保持压缩帧、RTP 序号、时间戳和建链计时', () => {

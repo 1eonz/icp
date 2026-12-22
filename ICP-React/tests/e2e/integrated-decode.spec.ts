@@ -2,6 +2,7 @@
  * 组合版和锁定原件共用十六路 WebCodecs 验收。每次仅使用同一份清单内的 webcodecs.js 与 msp-plugin.js，
  * 十六份合成 H.264、十六个独立 VideoDecoder 和十六个播放器。这里刻意不创建十六份 WASM 堆或网络，
  * 不等同于 32 GB 现场的完整 RTP、采集及解码压力测试。全部输入只在本机页面内存中存活。
+ * 仅诊断时允许省略绘制，定位浏览器解码输出阶段的上限。报告单独命名，不进入正式显示验收。
  */
 import { expect, test } from '@playwright/test';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -26,8 +27,14 @@ interface Player {
   stop(): void;
 }
 
+interface DecodeTrial {
+  base: string;
+  height: number;
+  outputOnly: boolean;
+}
+
 /** 在同一个本地文档顺序准备不同底色、带移动色块的短片。一次只占一个编码器，计时不含冷启动与制片。 */
-async function exerciseDecoders({ base, height }: { base: string; height: number }) {
+async function exerciseDecoders({ base, height, outputOnly }: DecodeTrial) {
   const { default: Adapter } = (await import(base + 'worker/webcodecs.js')) as {
     default: new (settings: object) => Decoder;
   };
@@ -123,8 +130,14 @@ async function exerciseDecoders({ base, height }: { base: string; height: number
   const bars: number[] = [];
   const nativeInstances = new Set<VideoDecoder>();
   // 原版和组合版都只观察各自播放器的可见画布。临时包装实例方法，不替换全局原型，不读取像素内容。
-  // 计时从第 1 秒后开始，避免首次图形资源建立的开销盖过持续等待。最终核对亮度和移动块不进入此统计。
+  // 按调用起点区分首秒和持续播放。只登记相对时间、次数与窗口序号，不读取画面内容，不持有原生帧。
+  // 只看首秒后的 P95 会漏掉冷启动停顿。最长的一次 handleFrame 和其中的同步读回需在同一调用内对账。
+  const startupReadbacks = { count: 0, totalMs: 0, maxMs: 0 };
   const steadyReadbacks = { count: 0, totalMs: 0, maxMs: 0 };
+  const startup: { longest: { lane: number; atMs: number; elapsedMs: number; readMs: number } | null } = {
+    longest: null,
+  };
+  let currentReadMs = 0;
   const restoreReaders: (() => void)[] = [];
 
   /** 只统计原点单像素的同步检查。原方法抛错时仍按播放器自己的失败分支处理，未完成的检查不计数。 */
@@ -136,12 +149,12 @@ async function exerciseDecoders({ base, height }: { base: string; height: number
         return original.call(this, x, y, sampleWidth, sampleHeight, ...options);
       const began = performance.now();
       const result = original.call(this, x, y, sampleWidth, sampleHeight, ...options);
-      if (began - start >= 1000) {
-        const elapsed = performance.now() - began;
-        steadyReadbacks.count++;
-        steadyReadbacks.totalMs += elapsed;
-        steadyReadbacks.maxMs = Math.max(steadyReadbacks.maxMs, elapsed);
-      }
+      const elapsed = performance.now() - began;
+      const sample = began - start < 1000 ? startupReadbacks : steadyReadbacks;
+      sample.count++;
+      sample.totalMs += elapsed;
+      sample.maxMs = Math.max(sample.maxMs, elapsed);
+      currentReadMs += elapsed;
       return result;
     };
     restoreReaders.push(() => {
@@ -220,9 +233,19 @@ async function exerciseDecoders({ base, height }: { base: string; height: number
         lane.last = frame.timestamp;
         lane.decoded++;
         formats.add(frame.format ?? 'unknown');
-        const drawStarted = performance.now();
-        player.handleFrame(frame, false);
-        drawDurationsMs.push(performance.now() - drawStarted);
+        // 保留同样的原生解码、输出回调、时标检查与帧归还。只有绘制调用和末帧读图在对照中省略。
+        if (!outputOnly) {
+          currentReadMs = 0;
+          const drawStarted = performance.now();
+          player.handleFrame(frame, false);
+          const elapsedMs = performance.now() - drawStarted;
+          drawDurationsMs.push(elapsedMs);
+          // 原点单像素读取可能等待之前的绘图任务。耗时已包含在本次同步绘制内，不能重复相加。
+          const atMs = drawStarted - start;
+          if (atMs < 1000 && (!startup.longest || elapsedMs > startup.longest.elapsedMs)) {
+            startup.longest = { lane: index + 1, atMs, elapsedMs, readMs: currentReadMs };
+          }
+        }
         // 回调只借用。由交付的输出处理器在 finally 中关闭，微任务再检查，不额外持有帧。
         queueMicrotask(() => {
           if (!frame.displayWidth) released++;
@@ -264,10 +287,12 @@ async function exerciseDecoders({ base, height }: { base: string; height: number
     }
     await Promise.all(lanes.map(({ codec }) => codec.flush()));
     elapsedMs = performance.now() - start;
-    for (const { player } of lanes) {
-      const ctx = player.canvas.getContext('2d')!;
-      levels.push(ctx.getImageData(12, 12, 1, 1).data[0]!);
-      bars.push(ctx.getImageData(((submitted - 1) % framesPerClip) * 10 + 20, 66, 1, 1).data[0]!);
+    if (!outputOnly) {
+      for (const { player } of lanes) {
+        const ctx = player.canvas.getContext('2d')!;
+        levels.push(ctx.getImageData(12, 12, 1, 1).data[0]!);
+        bars.push(ctx.getImageData(((submitted - 1) % framesPerClip) * 10 + 20, 66, 1, 1).data[0]!);
+      }
     }
   } finally {
     for (const restore of restoreReaders) restore();
@@ -285,8 +310,13 @@ async function exerciseDecoders({ base, height }: { base: string; height: number
     perLaneFps: (submitted * 1000) / elapsedMs,
     released,
     formats: [...formats],
+    startupReadbacks,
+    startupDraw: startup.longest,
     steadyReadbacks,
-    drawP95Ms: drawDurationsMs.sort((a, b) => a - b)[Math.ceil(drawDurationsMs.length * 0.95) - 1],
+    // 只计 handleFrame 同步段，不能与异步解码延迟相加。诊断组没有绘制样本，用 null 和 0 次标明。
+    drawCount: drawDurationsMs.length,
+    drawTotalMs: drawDurationsMs.reduce((total, ms) => total + ms, 0),
+    drawP95Ms: outputOnly ? null : drawDurationsMs.sort((a, b) => a - b)[Math.ceil(drawDurationsMs.length * 0.95) - 1],
     levels,
     bars,
     errors,
@@ -309,12 +339,12 @@ async function exerciseDecoders({ base, height }: { base: string; height: number
   };
 }
 
-test('@media-decode16 十六个独立 WebCodecs 解码器显示各自的移动 H.264 输入', async ({
-  page,
-  browser,
-  browserName,
-  baseURL,
-}) => {
+// 显式区分输出诊断和显示验收，保留默认 case 的标题和文件。命令行和 JSON 都能看到是否省略绘制。
+const outputOnly = process.env.ICP_DECODE_OUTPUT_ONLY === '1';
+const title = outputOnly
+  ? '十六个独立 WebCodecs 解码器仅计输出与归还，不绘制'
+  : '十六个独立 WebCodecs 解码器显示各自的移动 H.264 输入';
+test('@media-decode16 ' + title, async ({ page, browser, browserName, baseURL }) => {
   test.setTimeout(100000);
   // 本机站点已重算 37 件清单。另核对播放器摘要，防止原件与组合版的报告被错标或覆盖。
   const files = JSON.parse(process.env.ICP_TEST_FILES!) as Record<string, string>;
@@ -334,8 +364,10 @@ test('@media-decode16 十六个独立 WebCodecs 解码器显示各自的移动 H
   const height = Number(process.env.ICP_DECODE_HEIGHT || '360');
   if (![360, 540, 720].includes(height)) throw new Error('独立解码高度仅支持 360、540、720');
   mkdirSync('dist/reports', { recursive: true });
-  const file = 'dist/reports/' + group + '-decode16-' + browserName + (height === 360 ? '' : '-' + height);
+  const prefix = outputOnly ? 'output-only-' : '';
+  const file = 'dist/reports/' + prefix + group + '-decode16-' + browserName + (height === 360 ? '' : '-' + height);
   const info = {
+    outputOnly,
     version: browser.version(),
     files,
     engine: browserName,
@@ -347,7 +379,7 @@ test('@media-decode16 十六个独立 WebCodecs 解码器显示各自的移动 H
   try {
     const reason = await memory.begin();
     if (reason) throw new Error(reason);
-    const result = await page.evaluate(exerciseDecoders, { base: new URL('js/', host).href, height });
+    const result = await page.evaluate(exerciseDecoders, { base: new URL('js/', host).href, height, outputOnly });
     if (result.queueOverflow) {
       queueOverflow = result.queueOverflow;
       throw new Error(describeQueueOverflow(queueOverflow));
@@ -356,20 +388,46 @@ test('@media-decode16 十六个独立 WebCodecs 解码器显示各自的移动 H
     expect(result.errors).toEqual([]);
     expect(result.native).toBe(16);
     expect(result.formats.length).toBeGreaterThan(0);
-    expect(Number.isFinite(result.drawP95Ms)).toBe(true);
     expect(result.closed).toBe(16);
     // 360p 在 320×180 窗口恰好缩小两倍，不进入多级缩小检查。不给强机器或低帧率设备强加读回次数。
     const reads = result.steadyReadbacks;
-    if (height === 360) expect(reads.count).toBe(0);
+    const startup = result.startupReadbacks;
+    if (height === 360) expect(startup.count + reads.count).toBe(0);
+    // 首秒末尾开始的读取可以跨过 1 秒边界，不能把本次等待截成两个看似更短的数。
+    expect(startup.totalMs).toBeGreaterThanOrEqual(startup.maxMs);
+    expect(startup.totalMs + reads.totalMs).toBeLessThanOrEqual(result.drawTotalMs + 0.001);
     expect(reads.maxMs).toBeGreaterThanOrEqual(0);
     expect(reads.totalMs).toBeGreaterThanOrEqual(reads.maxMs);
     expect(reads.totalMs).toBeLessThanOrEqual(result.elapsedMs - 1000 + 0.001);
     expect(result.submitted).toBeGreaterThan(25);
     expect(result.released).toBe(result.submitted * 16);
     expect(result.lanes.every((lane) => lane.decoded === result.submitted)).toBe(true);
-    expect(new Set(result.levels).size).toBe(16);
-    expect(result.levels).toEqual([...result.levels].sort((a, b) => a - b));
-    expect(result.bars.every((value) => value > 222)).toBe(true);
+    if (outputOnly) {
+      // 不允许诊断组伪造零耗时样本，也不能在播放器之外额外读图或保留帧。
+      expect(result.drawCount).toBe(0);
+      expect(result.drawTotalMs).toBe(0);
+      expect(result.drawP95Ms).toBeNull();
+      expect(startup.count + reads.count).toBe(0);
+      expect(result.startupDraw).toBeNull();
+      expect(result.levels).toEqual([]);
+      expect(result.bars).toEqual([]);
+    } else {
+      expect(result.drawCount).toBe(result.released);
+      // 首个真实解码回调若已晚于 1 秒，允许没有启动期绘制记录，不能当作绘制用时为零。
+      const longest = result.startupDraw;
+      if (longest) {
+        expect(longest.lane).toBeGreaterThanOrEqual(1);
+        expect(longest.lane).toBeLessThanOrEqual(16);
+        expect(longest.atMs).toBeGreaterThanOrEqual(0);
+        expect(longest.atMs).toBeLessThan(1000);
+        expect(longest.readMs).toBeLessThanOrEqual(longest.elapsedMs + 0.001);
+      }
+      expect(Number.isFinite(result.drawP95Ms)).toBe(true);
+      expect(new Set(result.levels).size).toBe(16);
+      expect(result.levels).toEqual([...result.levels].sort((a, b) => a - b));
+      expect(result.bars).toHaveLength(16);
+      expect(result.bars.every((value) => value > 222)).toBe(true);
+    }
     expect(result.lanes.every((lane) => Number.isFinite(lane.outputP95Ms))).toBe(true);
     // 不使用目标帧率做通过条件。必须取得有效稳态间隔且它不大于整场最大值。
     for (const lane of result.lanes) {
@@ -386,6 +444,7 @@ test('@media-decode16 十六个独立 WebCodecs 解码器显示各自的移动 H
     );
     console.log(
       height + 'p',
+      outputOnly ? '仅解码输出' : '解码和绘制',
       result.perLaneFps.toFixed(2),
       '帧/秒，归还',
       result.released,

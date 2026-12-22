@@ -35,6 +35,7 @@ const original = values['compare-original'] ? await runtimeHashes('original') : 
 const folder = within(project, 'dist/reports');
 const variant = 'integrated-transfer-capture-worker-rtp-surface-speech-flow';
 const decoding: object[] = [];
+const drawing: object[] = [];
 const comparison: object[] = [];
 const ladder: object[] = [];
 const calls: object[] = [];
@@ -69,7 +70,15 @@ function collect(rows: object[], engine: string, subject: string, inspect: () =>
 for (const engine of ['chromium', 'firefox']) {
   for (const height of [360, 540, 720]) {
     collect(decoding, engine, '独立解码 16 × ' + height + 'p', () => {
-      return summarizeNative(latestDecode('integrated', engine, height), expected, height);
+      // 默认表保留原来的列。扩展表只列已经通过清单、画面和归还检查的常规样本。
+      const { drawing: detail, ...summary } = summarizeNative(
+        latestDecode('integrated', engine, height),
+        expected,
+        height,
+      );
+      if (values.extended)
+        drawing.push({ engine, height, gapStartMs: summary.gapStartMs, maxGapMs: summary.maxGapMs, ...detail });
+      return summary;
     });
     if (original) {
       collect(comparison, engine, '同条件对照 ' + height + 'p', () =>
@@ -100,11 +109,16 @@ for (const engine of ['chromium', 'firefox']) {
     });
   }
 }
-for (const rows of [decoding, comparison, ladder, calls]) if (rows.length) console.table(rows);
+for (const rows of [decoding, drawing, comparison, ladder, calls]) if (rows.length) console.table(rows);
 console.log('帧率单位为每路帧/秒，maxGapMs 为最大间隔毫秒。逐路只列实际末档，采样完成不代表达到 25 帧/秒。');
+console.log('逐路表 inputFps 为合成源实际投递速度，slowestFps 为最慢一格绘制速度，allVisibleMs 为本档全部首绘用时。');
 console.log('gapStartMs 为最大间隔的起点。steadyMaxMs 和 steadyP95Ms 为首秒后各路最大值、各路 P95 中的最大值。');
 console.log('peakQueue 为各路解码输入队列峰值中的最大值，单位为帧，不是实际等待时间。');
 console.log('outputP95Ms 为投帧到输出回调间隔的逐路 P95 中的最大值，单位毫秒，未计收包和屏幕合成。');
 console.log('reads、readTotalMs 和 readMaxMs 分别为首秒后同步读回次数、累计和单次最长用时。null 表示未测量。');
+if (drawing.length) {
+  console.log('drawTotalMs 为同步绘制合计。startupReads 和 startupReadMs 为首秒内开始的读回次数和累计耗时。');
+  console.log('longestDrawMs 是首秒开始的最长绘制，已含 insideReadMs。gapOverlapMs 仅表示与最长输出间隔重合的时间。');
+}
 if (original) console.log('deltaFps 为组合版减去原件。每组为独立短测，微小差值可能来自测试波动。');
 console.log('只核对本地记录。16 路完整逐路验收、八小时长稳和现场结论须另行确认。');

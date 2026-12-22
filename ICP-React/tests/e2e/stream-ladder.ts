@@ -1,6 +1,6 @@
 /**
  * 独立分档压测。依次复用同一页的合成源，各档都重新建链并等待停流，禁止跳过低档。
- * 普通实验用原锁，完整组合使用已校验的四文件或六文件清单，只有模拟器改动喂流、尺寸和兜底清理。
+ * 普通实验用原锁，历史候选核对四或六个改件，第一阶段组合核对全套 37 件。仅在本机模拟器改动喂流、尺寸和兜底清理。
  */
 import type { Page } from '@playwright/test';
 import { totalmem } from 'node:os';
@@ -8,6 +8,7 @@ import { writeFileSync } from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { workerBuild, workerInitialMiB } from '../../build/wasm-pair';
 import { installFrameProbe, type ProbeWindow } from './frame-probe';
+import { drawingDelta, installLadderDrawing, type DrawingWindow } from './ladder-drawing';
 import { beginDecodeSample, traceCodec, traceWorker, withFrameWindow, withShortQueue } from './decode-probe';
 import { summarizeDelivery, withDeliveryTiming } from './delivery-timing';
 import {
@@ -45,6 +46,13 @@ const trace = process.env.ICP_LADDER_TRACE === '1';
 // 跨线程观察需要额外读取逐帧数字，单独开启。每路最多保留 2048 个序号，超限不输出误导性统计。
 const timeline = process.env.ICP_LADDER_TIMELINE === '1';
 const timingLimit = timeline ? 2048 : 0;
+// 这一项只拆分页面同步绘制。禁止叠加到旧码流替换、正式 16 路验收或八小时长稳组。
+const measureDrawing = process.env.ICP_LADDER_CANVAS === '1';
+if (
+  !['0', '1'].includes(process.env.ICP_LADDER_CANVAS || '0') ||
+  (measureDrawing && (!integrated || !bridge || process.env.ICP_WALL_BATCH))
+)
+  throw new Error('ICP_LADDER_CANVAS 可选 0、1，仅限单独的组合版逐路分档');
 if (!['0', '1'].includes(process.env.ICP_LADDER_TIMELINE || '0') || (timeline && !trace))
   throw new Error('跨线程计时可选 0、1，启用时需要 ICP_LADDER_TRACE=1');
 const coolSeconds = Number(process.env.ICP_LADDER_COOL_SECONDS || 3);
@@ -114,7 +122,7 @@ function wallTargets() {
     });
 }
 
-type Host = ProbeWindow & MediaWindow & ScaleWindow;
+type Host = DrawingWindow & MediaWindow & ScaleWindow;
 
 /** feedTick 一轮向所有路各送一张压缩帧，计数跨档累计；解码输出按实际交给页面的 115 计。 */
 function samplePage() {
@@ -130,6 +138,7 @@ function samplePage() {
       costs: host.__tdiag,
     },
     costs: host.__tdiag,
+    drawing: host.icpLadderDrawing,
     resources: host.callStats,
     probe: host.icpMediaProbe,
     failed: document.getElementById('log')?.textContent?.includes('启动失败'),
@@ -205,6 +214,8 @@ async function prepare(page: Page, baseURL: string, height: number) {
     });
   }
   await page.goto('sdk/multi/mock-monitor.html');
+  // 必须在真实归属探针之后再观察绘制，避免把原尺寸中间表面另计为一张显示帧。
+  if (measureDrawing) await page.evaluate(installLadderDrawing);
   // 卡片始终为四列，最后一行 16 路也必须完全位于视口内。上方原有控制区保留用于启动和停止。
   if (bridge)
     await page.addStyleTag({
@@ -236,7 +247,8 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
     (scale === 'off' ? '' : '-' + scale) +
     (run ? '-run' + run : '') +
     (lastSeconds !== seconds ? '-last' + lastSeconds : '') +
-    (coolSeconds > 3 ? '-cool' + coolSeconds : '');
+    (coolSeconds > 3 ? '-cool' + coolSeconds : '') +
+    (measureDrawing ? '-canvas' : '');
   // 现场整组测试每次分配新目录。仅接受启动器生成的短名称，不能把环境变量作为任意文件路径。
   const batch = process.env.ICP_WALL_BATCH;
   if (batch && (!bridge || !/^wall16-[a-zA-Z0-9]{6}$/.test(batch))) throw new Error('十六路报告目录不符');
@@ -411,6 +423,11 @@ export async function runLadder(page: Page, baseURL: string, height: number, met
             throw new Error('实际解码尺寸不符');
         }
         row.rates = ladderRates(start, from, to);
+        if (measureDrawing) {
+          // 与各路 FPS 共用同一对快照。最终核图和停止后的待绘帧不会混入本次稳定段。
+          const drawn = to.probe.frameDrawn - from.probe.frameDrawn;
+          Object.assign(row, { drawing: drawingDelta(from.drawing, to.drawing, drawn, row.rates.elapsedMs) });
+        }
         if (bridge) {
           const targets = await page.evaluate(wallTargets);
           Object.assign(row, { targets });

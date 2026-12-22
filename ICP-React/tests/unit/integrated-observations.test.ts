@@ -55,6 +55,64 @@ function nativeReport(submitted = 140): NativeReport {
   };
 }
 
+/** 用正常画面样本模拟误改文件名或手动混入诊断字段。输出正确也不代表绘制过这张画面。 */
+test('只解码不显示不能进入逐路验收，旧版报告仍可以复查', () => {
+  const report = nativeReport();
+  const full = { ...report, outputOnly: false, drawCount: report.released, drawTotalMs: 640 };
+  const summarize = (changes: Partial<NativeReport>) => summarizeNative({ ...full, ...changes }, files, 720);
+  expect(summarize({})).toMatchObject({ fps: '14.00' });
+  expect(() => summarize({ outputOnly: true })).toThrow('仅解码输出');
+  expect(() => summarize({ drawCount: report.released - 1 })).toThrow('绘制次数');
+  expect(() => summarize({ drawTotalMs: 10001 })).toThrow('同步时长');
+  expect(() => summarize({ drawTotalMs: Number.NaN })).toThrow('同步时长');
+  expect(() => summarize({ drawCount: undefined, drawTotalMs: undefined })).toThrow('绘制次数');
+  expect(summarizeNative(report, files, 720)).toMatchObject({ fps: '14.00' });
+});
+
+/** 第 16 路最长回调间隔为 [315, 420] ms。第 1 路的画布操作也会占用同一主线程。 */
+test('只记录首秒最长绘制与最慢输出间隔的交集，允许跨路和跨秒，历史缺项留空', () => {
+  const report = nativeReport();
+  const draw = { lane: 1, atMs: 290, elapsedMs: 120, readMs: 90 };
+  const sample = {
+    ...report,
+    outputOnly: false,
+    drawCount: report.released,
+    drawTotalMs: 1200,
+    startupDraw: draw,
+    startupReadbacks: { count: 2, totalMs: 125, maxMs: 90 },
+    steadyReadbacks: { count: 10, totalMs: 100, maxMs: 25 },
+  };
+  const inspect = (changes: Partial<NativeReport>) => summarizeNative({ ...sample, ...changes }, files, 720).drawing;
+  expect(summarizeNative(report, files, 720).drawing).toEqual({ drawTotalMs: null });
+  expect(inspect({})).toMatchObject({
+    drawTotalMs: '1200.0',
+    startupReads: 2,
+    startupReadMs: '125.0',
+    drawLane: 1,
+    drawStartMs: '290.0',
+    longestDrawMs: '120.0',
+    insideReadMs: '90.0',
+    gapOverlapMs: '95.0',
+  });
+  expect(inspect({ startupDraw: { ...draw, atMs: 310 } })).toMatchObject({ gapOverlapMs: '105.0' });
+  expect(inspect({ startupDraw: { ...draw, atMs: 999 } })).toMatchObject({ gapOverlapMs: '0.0' });
+  const empty = { count: 0, totalMs: 0, maxMs: 0 };
+  expect(inspect({ startupDraw: null, startupReadbacks: empty })).not.toHaveProperty('longestDrawMs');
+  // 不能用来自不同样本的合计、缺失的窗口或超过调用时长的读回来解释启动停顿。
+  for (const change of [
+    { startupDraw: null },
+    { startupReadbacks: undefined },
+    { steadyReadbacks: undefined },
+    { startupReadbacks: { ...sample.startupReadbacks, count: 1 } },
+    { startupReadbacks: { ...sample.startupReadbacks, count: report.released } },
+    { drawTotalMs: 200 },
+    ...[{ lane: 0 }, { lane: 17 }, { atMs: 30 }, { atMs: 1000 }, { elapsedMs: NaN }, { readMs: 125 }].map((bad) => ({
+      startupDraw: { ...draw, ...bad },
+    })),
+  ])
+    expect(() => inspect(change)).toThrow('首秒');
+});
+
 test('独立解码保留最慢一路的间隔，清单漂移、帧泄漏或通道缺失都不能计为已测', () => {
   const report = nativeReport();
   expect(summarizeNative(report, files, 720)).toMatchObject({
@@ -220,6 +278,12 @@ test('逐路档位、输入、实际 131 与停止计数按批次核对，不跨
   const review = (changes: Partial<LadderReport>) =>
     summarizeLadder({ ...input, ...changes }, files, 'chromium', 1080, '7');
   expect(review({})).toMatchObject({ maximum: 4, slowestFps: '24.00', acknowledgements: 8, skipped: 4, stalls: 0 });
+  // 合成输入也会被主线程拖慢。缺项保留为空，低于目标的真实输入不能默认为 25。
+  expect(review({})).toMatchObject({ inputFps: null, allVisibleMs: null });
+  const summary = input.summary.map((stage) => ({ ...stage, inputFps: 24.2, allVisibleMs: stage.count * 125 }));
+  expect(review({ summary })).toMatchObject({ inputFps: '24.20', allVisibleMs: 500 });
+  expect(() => review({ summary: summary.map((stage) => ({ ...stage, inputFps: 0 })) })).toThrow('采样');
+  expect(() => review({ summary: summary.map((stage) => ({ ...stage, allVisibleMs: NaN })) })).toThrow('采样');
   expect(() => review({ run: '8' })).toThrow('批次');
   expect(() => review({ sdkAcknowledges: false })).toThrow('回执');
   expect(() => review({ maximum: 9 })).toThrow('9 路未完成');
