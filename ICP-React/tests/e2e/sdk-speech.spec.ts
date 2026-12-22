@@ -8,6 +8,7 @@ import { playerBaseline, playerPath, preparePlayerCandidate } from '../../build/
 import { sha256, targets } from '../../build/runtime';
 import { fixtureScript } from './media-fixture';
 import { audioLifecycle } from './sdk-audio-lifecycle';
+import { installSpeechMeter, type SpeechWindow } from './sdk-speech-quality';
 import type { PcmAudioScheduler } from '../../src/sdk/audio/adaptive-output';
 
 /** 独立宿主和计数对照使用相同的本机空白页。诊断组另行装配播放器，不能覆盖独立候选的测试响应。 */
@@ -59,6 +60,8 @@ async function speechTrial({ url, audio, stalled }: { url: string; audio: string
     });
     activePlayer = player;
     const context = player.pcmPlayer.audioCtx as AudioContext;
+    // 组合版读取现成的只读统计。其余宿主没有该探针，沿用旧的直送和独立诊断逻辑。
+    const quality = (window as SpeechWindow).__measureSpeech?.(player.pcmPlayer.output, context);
     let notifications = 0;
     let mismatches = 0;
     let sent = 0;
@@ -86,6 +89,7 @@ async function speechTrial({ url, audio, stalled }: { url: string; audio: string
         tailEndSeconds = when + buffer.duration;
         peakAheadMs = Math.max(peakAheadMs, (tailEndSeconds - context.currentTime) * 1000);
         start(when);
+        quality?.start(when, buffer.length);
       };
       return node;
     };
@@ -120,7 +124,9 @@ async function speechTrial({ url, audio, stalled }: { url: string; audio: string
       }
       const bytes = new Uint8Array(pcm.buffer);
       expected = bytes.slice();
-      player.handleAudioData(bytes, bytes.length, cid, 1);
+      const deliver = () => player.handleAudioData(bytes, bytes.length, cid, 1);
+      if (quality) quality.feed(pcm, deliver);
+      else deliver();
       if (bytes.some((byte, index) => byte !== expected[index])) mismatches++;
       sent++;
     }
@@ -138,6 +144,7 @@ async function speechTrial({ url, audio, stalled }: { url: string; audio: string
     return {
       // 仅 test:audio 的本机响应注册弱引用。退出前取数字快照，避免将销毁清空的样本误认为已排程。
       stats: host.__pcmProbes?.get(player.pcmPlayer)?.stats,
+      quality: quality?.finish(),
       pauseMs: stalled ? 1200 : 0,
       sent,
       notifications,
@@ -170,6 +177,8 @@ for (const stalled of [false, true]) {
         const files = JSON.parse(process.env.ICP_TEST_FILES!) as Record<string, string>;
         const original = files[playerPath] === playerBaseline;
         const clip = 'assets/audio/' + language + '/486.wav';
+        const integrated = process.env.ICP_TEST_INTEGRATED === '1';
+        if (integrated) await page.addInitScript(installSpeechMeter);
         await openSpeechHost(page, baseURL!);
         const result = await page.evaluate(speechTrial, {
           url: new URL(playerPath, baseURL!).href,
@@ -191,6 +200,22 @@ for (const stalled of [false, true]) {
         expect(result.notifications).toBe(result.sent);
         expect(result.mismatches).toBe(0);
         expect(result.scheduled).toBeGreaterThan(0);
+        if (integrated) {
+          // 样本守恒独立于浏览器定时波动。掉队和追赶必须分开记录，不能用排程减少量推断所有句子都保留。
+          const quality = result.quality!;
+          expect(quality).toMatchObject({ remainingFrames: 0, failedFrames: 0 });
+          expect(quality.peakPendingMs).toBeLessThanOrEqual(350.001);
+          expect(quality.trimmedFromNonQuietFrames).toBeLessThanOrEqual(quality.trimmedFrames);
+          expect(quality.quietFrames % 160).toBe(0);
+          expect(result.sent * 160 - result.scheduled).toBe(
+            quality.quietFrames +
+              quality.overlapFrames +
+              quality.trimmedFrames +
+              quality.remainingFrames +
+              quality.failedFrames,
+          );
+          if (stalled) expect(quality.gaps).toBeGreaterThan(0);
+        } else expect(result.quality).toBeUndefined();
         if (original) {
           // 锁定原件按整块排程，末包留在半块中。基线变化时先复核，不能拿另一组数据充当对照。
           expect(result.reducedMs).toBe(20);

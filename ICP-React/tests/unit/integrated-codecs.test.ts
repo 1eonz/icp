@@ -16,7 +16,7 @@ const baseline = original.split('const PCM_CAPTURE_PROCESSOR_SRC = `')[1]?.split
 if (!baseline) throw new Error('请复核录音基线处理器的来源');
 
 /** 只模拟工作线程唯一的端口。每次 send 按真实转移规则读取并立即分离发送者持有的缓冲区。 */
-function sampleAudio(source: string, sampleRate: number, enableCompressor: boolean) {
+function sampleAudio(source: string, sampleRate: number, enableCompressor: boolean, fixedBlock = false) {
   const output = [] as Buffer[];
   const port = {
     onmessage: undefined as unknown as (message: { data: object }) => void,
@@ -37,7 +37,10 @@ function sampleAudio(source: string, sampleRate: number, enableCompressor: boole
   });
   // 加入非整数采样比、变长渲染块、溢出削波和跨块按键音，核对块边界、顺序和每个采样值。
   for (let i = 0; i < 330; i++) {
-    const input = Float32Array.from({ length: i === 91 ? 512 : 128 }, (_, j) => 1.08 * Math.sin((i * 128 + j) / 17));
+    const input = Float32Array.from(
+      { length: !fixedBlock && i === 91 ? 512 : 128 },
+      (_, j) => 1.08 * Math.sin((i * 128 + j) / 17),
+    );
     if (i === 4) port.onmessage({ data: { type: 'dtmf', low: 697, high: 1209 } });
     if (!processor.process([[input]])) throw new Error('意外结束采样');
   }
@@ -53,6 +56,44 @@ for (const rate of [8000, 44100, 48000]) {
     expect(actual.every((bytes, index) => bytes.equals(expected[index]!))).toBe(true);
   });
 }
+
+/**
+ * 只演算采样点个数。主线程回退逐块向下取整，音频线程保留未消费的整数点数，两者不会有相同的长期误差。
+ * 先用前 330 次固定输入与真实处理器对齐，再投影一小时完整块，不为每个周期保存波形。正值表示输出时长更长，
+ * 负值表示更短。末尾仍在工作区的点从已消费时长扣除，避免把正常凑块的等待算成时钟误差。
+ */
+function captureSeconds(rate: number, workletPath: boolean) {
+  const length = workletPath ? 128 : 4096;
+  const blocks = Math.floor((rate * 3600) / length);
+  const ratio = rate / 8000;
+  const batch = Math.max(128, Math.floor(ratio * 320));
+  const first: number[] = [];
+  let pending = 0;
+  let received = 0;
+  for (let i = 0; i < blocks; i++) {
+    pending += length;
+    if (workletPath && ratio !== 1 && pending < batch) continue;
+    const frames = Math.floor(pending / ratio);
+    if (i < 330) first.push(frames);
+    received += frames;
+    pending = workletPath ? pending - Math.floor(frames * ratio) : 0;
+  }
+  const deltaSeconds = received / 8000 - (blocks * length - pending) / rate;
+  return { first, deltaSeconds };
+}
+
+test.each([
+  [8000, 0, 0],
+  [44100, -0.186764, 0.966794],
+  [48000, -3.515583, 0],
+])('固定输入 %i Hz 的两条采集路径分别核对一小时理论时长差', (rate, mainSeconds, workletSeconds) => {
+  const measured = sampleAudio(worklet, rate, false, true).map((bytes) => bytes.length / 2);
+  const projected = captureSeconds(rate, true);
+  expect(measured).toEqual(projected.first);
+  expect(projected.deltaSeconds).toBeCloseTo(workletSeconds, 5);
+  // 主线程实际 4096 点的逐包字节另在 integrated-pcm-samples 中与旧实现核对。
+  expect(captureSeconds(rate, false).deltaSeconds).toBeCloseTo(mainSeconds, 5);
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
