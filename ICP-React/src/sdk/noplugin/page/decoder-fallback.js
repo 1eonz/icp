@@ -58,7 +58,8 @@ const rebuildDecoderToWasm = (link, sender, reason, pageId, exhausted = false) =
       bound = true;
       capture.setVideoWorker(decoder);
     }
-    decoder.postMessage({
+    // 先让新线程领取同页编译结果，再退出旧线程的使用权。不会复用旧实例或摄像头回调表。
+    icpMediaLifecycle.postDecoderInit(decoder, {
       type: ACTION_MSG_TYPE.DATA_TYPE.INIT_WORKER_VIDEO_DECODER,
       mspPlayConfig: config,
       cid,

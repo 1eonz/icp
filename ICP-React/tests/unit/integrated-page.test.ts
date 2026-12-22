@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { expect, test, vi } from 'vitest';
 import { retireMediaLink, rollbackRegisteredVideo } from '@/sdk/bridge/retire-link';
 import { pcmBytes, readPcmSamples } from '@/sdk/noplugin/lifecycle/pcm-input';
+import { postDecoderInit } from '@/sdk/noplugin/lifecycle/page-module';
 
 /** 从实际参与构建的页面分片读取源码。隔离环境外不创建全局属性。 */
 function fragment(name: string) {
@@ -112,7 +113,7 @@ test.each(['success', 'init-failed', 'port-failed', 'changed'])('128 重建的�
       _mediaWssMap: links,
       cloudICP: { config: { systemType: 'window' }, util: { log: vi.fn() } },
       sessionStorage: { getItem: () => null },
-      icpMediaLifecycle: { stopMediaWorker: stop, discardUnpublishedVideo: dispose },
+      icpMediaLifecycle: { stopMediaWorker: stop, discardUnpublishedVideo: dispose, postDecoderInit },
       releaseDecodeAcceleration: release,
       applyDecodeTier: tier,
     },
@@ -193,7 +194,7 @@ test.each(['waiting', 'decoder', 'capture', 'mount', 'released', 'normal'])('开
     {
       _mediaWssMap: sessions,
       cloudICP: { config: { mode: 'explore_more' }, util: { log: vi.fn() } },
-      icpMediaLifecycle: { rollbackRegisteredVideo },
+      icpMediaLifecycle: { rollbackRegisteredVideo, postDecoderInit },
       acquireDecodeAcceleration: () => 'prefer-hardware',
       ACTION_MSG_TYPE: { DATA_TYPE: { INIT_WORKER_VIDEO_DECODER: 1 } },
       sessionStorage: { getItem: () => null },

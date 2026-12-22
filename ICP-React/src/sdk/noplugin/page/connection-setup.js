@@ -57,7 +57,8 @@ const mountOpenedMedia = (owner, param, config, player, onRollback) => {
       decoder.firstDemuxdata = true;
       decoder.firstYuvdata = true;
       if (!owner.skipDecoderStart && !unavailableDecoders.has(decoder)) {
-        decoder.postMessage({
+        // 初始化消息体与旧脚本完全相同。当前套件只在转移列表附加一个按需取得编译结果的私有端口。
+        icpMediaLifecycle.postDecoderInit(decoder, {
           type: ACTION_MSG_TYPE.DATA_TYPE.INIT_WORKER_VIDEO_DECODER,
           mspPlayConfig: config,
           cid: param.cid,

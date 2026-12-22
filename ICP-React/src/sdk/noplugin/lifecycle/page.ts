@@ -18,6 +18,7 @@ export {
   rollbackRegisteredVideo,
 } from '../../bridge/retire-link.ts';
 export { discardUnpublishedVideo, stopMediaWorker } from './worker-stop.ts';
+export { postDecoderInit } from './page-module.ts';
 
 interface Capture {
   setSendGate?: (isActive: () => boolean) => void;

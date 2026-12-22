@@ -2,6 +2,8 @@
  * 第一阶段成对终止专用线程。与历史候选共享私有端口协议，额外支持 131 和尚未完成握手的端口放行。
  * 本模块只在页面执行，不管理共享线程。首次激活后按对象身份收尾，旧端口不会指向下一通电话。
  */
+import { releaseDecoderModule } from './page-module.ts';
+
 type StopResult = 'acknowledged' | 'failed' | 'timeout' | 'unavailable' | 'unstarted';
 
 /**
@@ -19,6 +21,8 @@ export function stopMediaWorker(
   onTransferred?: (port: MessagePort) => void,
   pendingClose?: { type: number; deliver: (event: MessageEvent) => void },
 ) {
+  // 先撤销等候的编译订阅，再沿用原 101 确认。没有订阅的收包线程和未初始化的解码线程直接略过。
+  releaseDecoderModule(worker);
   let settled = false;
   let confirmation: StopResult | undefined;
   let timer: number | undefined;

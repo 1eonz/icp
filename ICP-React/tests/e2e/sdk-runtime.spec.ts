@@ -7,7 +7,7 @@ import { sha256, targets } from '../../build/runtime';
 import { installPort, type TestWindow } from './legacy-port';
 import { exercisePendingWall } from './sdk-pending';
 import { exerciseOpeningWall } from './sdk-opening-wall';
-import { verifyMonitorRecovery, verifyMonitorStartup } from './sdk-monitor';
+import { verifyMonitorRecovery, verifyMonitorStartup, verifyStartupFailure } from './sdk-monitor';
 import { exerciseBuildFailure, exerciseNativeBuildFailure } from './sdk-build-failure';
 import { mediaMessages } from '../../src/sdk/protocol/media-messages';
 
@@ -250,6 +250,14 @@ const pagePath = 'sdk/multi/js/huaweiSDK/ICPSDK_ALL.js';
 const hashes = JSON.parse(process.env.ICP_TEST_FILES ?? '{}') as Record<string, string>;
 const integrated = process.env.ICP_TEST_INTEGRATED === '1';
 if (integrated) {
+  for (const scenario of ['首次 503', '下载中挂断', '一路先退', '一路拒绝实例化'] as const) {
+    test('@media-sdk 监控加载隔离 ' + scenario, async ({ page, baseURL }) => {
+      test.setTimeout(45000);
+      const errors = await openHost(page, baseURL!);
+      await verifyStartupFailure(page, scenario);
+      expect(errors).toEqual([]);
+    });
+  }
   for (const scenario of ['断线恢复', '首次握手失败', '释放不重拨'] as const) {
     test('@media-sdk 监控按原 cid 关闭 ' + scenario, async ({ page, baseURL }) => {
       test.setTimeout(45000);

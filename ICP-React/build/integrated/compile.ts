@@ -154,6 +154,8 @@ export async function compileIntegrated() {
       'decode-tier-132',
       // 仅组合版页端与解码线程配对使用，便于按清单核对故障恢复能力。上级不收发此消息。
       'decoder-recovery-133',
+      'monitor-recovery-original-cid',
+      'decoder-module-per-page',
       'worker-rtp-64',
       'page-codec-64-retire',
       'pcm-transfer',

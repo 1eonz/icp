@@ -251,8 +251,9 @@ function monitorHost(options: { scenario: Scenario; source: string; clips: numbe
       }
     },
     /** 只从最初受理时保存的原号释放，不能从后续重建对象读取新的通话号。 */
-    release() {
-      for (const item of slots) video.release({ cid: item.cid, callback: ({ rsp }) => closed.push(rsp) });
+    release(index?: number) {
+      const selected = index == null ? slots : [slots[index]!];
+      for (const item of selected) video.release({ cid: item.cid, callback: ({ rsp }) => closed.push(rsp) });
     },
     /** 只返回合成标识和次数。每次确认恢复同时要求真实输出及原探测器已经核验当前呼叫。 */
     read() {
@@ -404,7 +405,8 @@ export async function verifyMonitorStartup(
         report.lastOpenMs,
         report.lastFrameMs,
       );
-      expect(requests.length).toBeGreaterThan(0);
+      // 多次请求即使全部出图也视作退化。尤其要防止发送端过早 close 导致部分浏览器无法克隆模块。
+      expect(requests).toEqual(['GET']);
     } finally {
       if (!page.isClosed()) await probe.evaluate((host) => host.dispose());
       await probe.dispose();
@@ -412,5 +414,74 @@ export async function verifyMonitorStartup(
   } finally {
     clearInterval(timer);
     memory.dispose();
+  }
+}
+
+/**
+ * 真正的工作线程等待同页编译期间模拟四种故障。拦截器只截取第一个本地响应，
+ * 不向站外发请求。验证原工厂可用、挂断优先以及另一条正常连接不被重开。
+ */
+export async function verifyStartupFailure(
+  page: Page,
+  scenario: '首次 503' | '下载中挂断' | '一路先退' | '一路拒绝实例化',
+) {
+  const paired = scenario === '一路先退' || scenario === '一路拒绝实例化';
+  const count = paired ? 2 : 1;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let seen = 0;
+  await page.route('**/worker/wasm/sdk.wasm', async (route) => {
+    if (++seen === 1) {
+      if (scenario === '首次 503') return route.fulfill({ status: 503, body: '' });
+      await held;
+    }
+    // 挂断最后一条连接会在此期间 abort。已取消的路由无需再提交响应。
+    await route.continue().catch(() => {});
+  });
+  const { probe, requests, read } = await openMonitorHost(page, '并发启动', count);
+  try {
+    await expect.poll(() => seen).toBeGreaterThan(0);
+    await expect.poll(async () => (await read()).starts.filter((row) => row.openMs).length).toBe(count);
+    if (scenario === '下载中挂断' || scenario === '一路先退') {
+      await probe.evaluate((host) => host.release(0));
+      // 先等待已取消的两只 Worker 实际退出，证明停止不依赖解码初始化完成。
+      await expect.poll(() => page.workers().length).toBe((count - 1) * 2);
+      expect((await read()).starts[0]?.frames).toBe(0);
+    }
+    if (scenario === '一路拒绝实例化') {
+      const decoder = page.workers().find((worker) => worker.url().endsWith('/video.play.worker.js'))!;
+      await decoder.evaluate(() => {
+        // 只拒绝一次从 Module 实例化。原工厂的独立 fetch 和按字节实例化必须仍可用。
+        const original = WebAssembly.instantiate;
+        WebAssembly.instantiate = new Proxy(original, {
+          apply(method, owner, args) {
+            if (!(args[0] instanceof WebAssembly.Module)) return Reflect.apply(method, owner, args);
+            WebAssembly.instantiate = original;
+            return Promise.reject(new Error('模拟本路实例化失败'));
+          },
+        });
+      });
+    }
+    release();
+    if (scenario !== '下载中挂断') {
+      const remaining = scenario === '一路先退' ? 1 : count;
+      await expect.poll(async () => (await read()).visible, { timeout: 15000 }).toBe(remaining);
+      await probe.evaluate((host, lastOnly) => host.release(lastOnly ? 1 : undefined), scenario === '一路先退');
+    }
+    await expect.poll(() => page.workers().length).toBe(0);
+    const result = await read();
+    expect(result.retired).toBe(count);
+    expect(result.starts).toHaveLength(count);
+    expect(result.starts.every((item) => !item.invalid)).toBe(true);
+    expect(result.closed).toEqual(Array<string>(count).fill('0'));
+    expect(result.signals).toHaveLength(2 * count);
+    expect(result.queries).toBe(0);
+    expect(requests).toHaveLength(scenario === '首次 503' || scenario === '一路拒绝实例化' ? 2 : 1);
+  } finally {
+    release();
+    await probe.evaluate((host) => host.dispose());
+    await probe.dispose();
   }
 }

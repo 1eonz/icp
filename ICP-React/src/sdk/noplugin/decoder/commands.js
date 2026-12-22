@@ -6,6 +6,8 @@ self.onmessage = async function MessageHander(event) {
         attachRtpInput(event.data.port);
         break;
       case ACTION_MSG_TYPE.DATA_TYPE.INIT_WORKER_VIDEO_DECODER:
+        // 旧页端、独立解码线程和内部恢复均可不带端口。此时使用原加载器或本线程已有的编译结果。
+        decoderModules.attach(event.ports?.[0]);
         await initializeDecoder(event.data);
         break;
       case ACTION_MSG_TYPE.DATA_TYPE.INIT_CAMERA_VIDEO_ENCODER:

@@ -36,6 +36,7 @@ async function shutdownDecoder(event) {
   const decoder = webVideoCodecsDecoder;
   const instance = wasmInstance;
   const children = g_ptWorkers.slice();
+  if (g_decoderRetiring) decoderModules.stop();
   g_initGeneration++;
   workerCodec.reset();
   clearTimeout(g_pthreadLoadErrorTimer);
@@ -77,6 +78,10 @@ async function shutdownDecoder(event) {
 const guardedDecoderCommand = icpDecoderLifecycle.guardDecoderShutdown(self.onmessage, ACTION_MSG_TYPE.DATA_TYPE);
 /** 在等待初始化收尾之前先锁住故障恢复，避免挂断期间的模块失败被误报成 133。 */
 self.onmessage = function handleDecoderCommand(event) {
-  if (event.data?.type === ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP && event.ports?.length) g_decoderRetiring = true;
+  if (event.data?.type === ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP && event.ports?.length) {
+    g_decoderRetiring = true;
+    // 不等 8 秒加载预算才退出。直接唤醒还在等共享结果的本路，另一线程可继续使用相同下载。
+    decoderModules.stop();
+  }
   return guardedDecoderCommand.call(this, event);
 };
