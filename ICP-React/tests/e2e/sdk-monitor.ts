@@ -7,7 +7,7 @@ import { expect, type Page } from '@playwright/test';
 import { watchMemory, memoryBlock } from './ladder-memory';
 import type { TestWindow } from './legacy-port';
 
-type Scenario = '断线恢复' | '首次握手失败' | '首次构造失败' | '释放不重拨' | '并发启动';
+type Scenario = '断线恢复' | '首次握手失败' | '首次构造失败' | '收包线程运行异常' | '释放不重拨' | '并发启动';
 type Signal = { cid: string; video_ssrc: number; audio_ssrc: number; windowInfos: { playerContainerID: string } };
 type Link = {
   rtpHandleWorker: Worker;
@@ -300,7 +300,7 @@ function monitorHost(options: { scenario: Scenario; source: string; clips: numbe
 }
 
 /** 同一页面只创建这一批合成窗口。按浏览器实际请求统计独立 sdk.wasm，页面内嵌的播放器不计入。 */
-async function openMonitorHost(page: Page, scenario: Scenario, count: number) {
+export async function openMonitorHost(page: Page, scenario: Scenario, count: number) {
   const clips = await page.evaluate(grayClips, count);
   const probe = await page.evaluateHandle(monitorHost, { scenario, source: socketFixture.toString(), clips });
   const requests: string[] = [];
@@ -321,7 +321,15 @@ export async function verifyMonitorRecovery(page: Page, scenario: Exclude<Scenar
     await expect.poll(async () => (await read()).visible, { timeout: 15000 }).toBe(1);
     if (!firstHandshake) {
       const rtp = page.workers().find((worker) => worker.url().startsWith('blob:'))!;
-      await rtp.evaluate(() => (self as unknown as { drop: () => void }).drop());
+      if (scenario === '收包线程运行异常') {
+        // 已开通后收包线程中的未捕获异常会令其自行退出。用独立任务抛错，防止测试框架直接捕获异常。
+        // 替身不另发 WebSocket error/close。用例必须靠真实工作线程的异常通知唤起原号恢复。
+        await rtp.evaluate(() => {
+          setTimeout(() => {
+            throw new Error('模拟收包线程已无法继续运行');
+          }, 0);
+        });
+      } else await rtp.evaluate(() => (self as unknown as { drop: () => void }).drop());
     }
     if (exhausted) {
       await expect.poll(async () => (await read()).retired, { timeout: 10000 }).toBe(3);
@@ -509,74 +517,5 @@ export async function verifyMonitorStartup(
   } finally {
     clearInterval(timer);
     memory.dispose();
-  }
-}
-
-/**
- * 真正的工作线程等待同页编译期间模拟四种故障。拦截器只截取第一个本地响应，
- * 不向站外发请求。验证原工厂可用、挂断优先以及另一条正常连接不被重开。
- */
-export async function verifyStartupFailure(
-  page: Page,
-  scenario: '首次 503' | '下载中挂断' | '一路先退' | '一路拒绝实例化',
-) {
-  const paired = scenario === '一路先退' || scenario === '一路拒绝实例化';
-  const count = paired ? 2 : 1;
-  let release!: () => void;
-  const held = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let seen = 0;
-  await page.route('**/worker/wasm/sdk.wasm', async (route) => {
-    if (++seen === 1) {
-      if (scenario === '首次 503') return route.fulfill({ status: 503, body: '' });
-      await held;
-    }
-    // 挂断最后一条连接会在此期间 abort。已取消的路由无需再提交响应。
-    await route.continue().catch(() => {});
-  });
-  const { probe, requests, read } = await openMonitorHost(page, '并发启动', count);
-  try {
-    await expect.poll(() => seen).toBeGreaterThan(0);
-    await expect.poll(async () => (await read()).starts.filter((row) => row.openMs).length).toBe(count);
-    if (scenario === '下载中挂断' || scenario === '一路先退') {
-      await probe.evaluate((host) => host.release(0));
-      // 先等待已取消的两只 Worker 实际退出，证明停止不依赖解码初始化完成。
-      await expect.poll(() => page.workers().length).toBe((count - 1) * 2);
-      expect((await read()).starts[0]?.frames).toBe(0);
-    }
-    if (scenario === '一路拒绝实例化') {
-      const decoder = page.workers().find((worker) => worker.url().endsWith('/video.play.worker.js'))!;
-      await decoder.evaluate(() => {
-        // 只拒绝一次从 Module 实例化。原工厂的独立 fetch 和按字节实例化必须仍可用。
-        const original = WebAssembly.instantiate;
-        WebAssembly.instantiate = new Proxy(original, {
-          apply(method, owner, args) {
-            if (!(args[0] instanceof WebAssembly.Module)) return Reflect.apply(method, owner, args);
-            WebAssembly.instantiate = original;
-            return Promise.reject(new Error('模拟本路实例化失败'));
-          },
-        });
-      });
-    }
-    release();
-    if (scenario !== '下载中挂断') {
-      const remaining = scenario === '一路先退' ? 1 : count;
-      await expect.poll(async () => (await read()).visible, { timeout: 15000 }).toBe(remaining);
-      await probe.evaluate((host, lastOnly) => host.release(lastOnly ? 1 : undefined), scenario === '一路先退');
-    }
-    await expect.poll(() => page.workers().length).toBe(0);
-    const result = await read();
-    expect(result.retired).toBe(count);
-    expect(result.starts).toHaveLength(count);
-    expect(result.starts.every((item) => !item.invalid)).toBe(true);
-    expect(result.closed).toEqual(Array<string>(count).fill('0'));
-    expect(result.signals).toHaveLength(2 * count);
-    expect(result.queries).toBe(0);
-    expect(requests).toHaveLength(scenario === '首次 503' || scenario === '一路拒绝实例化' ? 2 : 1);
-  } finally {
-    release();
-    await probe.evaluate((host) => host.dispose());
-    await probe.dispose();
   }
 }

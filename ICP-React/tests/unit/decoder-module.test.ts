@@ -5,6 +5,7 @@
 import { afterEach, expect, test, vi } from 'vitest';
 import { postDecoderInit, releaseDecoderModule } from '@/sdk/noplugin/lifecycle/page-module';
 import { decoderModuleLoader } from '@/sdk/noplugin/lifecycle/decoder-module';
+import { createWorkerCodec } from '@/sdk/noplugin/lifecycle/worker-codec';
 
 // 最小测试程序只有一页内存和一个导出 memory，不含业务代码。便于按实例验证同一模块没有共用状态。
 const binary = new Uint8Array([
@@ -35,11 +36,18 @@ function setup() {
   vi.stubGlobal('self', { location: new URL('js/worker/video.play.worker.js', base) });
   vi.stubGlobal('fetch', fetch);
   const original = vi.fn(async () => (await WebAssembly.instantiate(binary)).instance);
+  // 胶水一旦接收实例就可开辟内存及安装运行时，和外层 Promise 是否被接受需要分别验证。
+  const accepted = vi.fn<(instance: WebAssembly.Instance) => void>();
   /** 模拟一次真实的端口交接，页端消息字段仍由原调用者持有。 */
   function open() {
     const start = decoderModuleLoader<WebAssembly.Instance>((options) => {
       if (!options) return original();
-      return new Promise((resolve) => options.instantiateWasm({}, resolve));
+      return new Promise((resolve) => {
+        options.instantiateWasm({}, (instance) => {
+          accepted(instance);
+          resolve(instance);
+        });
+      });
     });
     const post = vi.fn((_message: object, ports?: MessagePort[]) => start.attach(ports?.[0]));
     const worker = { postMessage: post } as unknown as Worker;
@@ -54,7 +62,7 @@ function setup() {
     controls.push(stop);
     return { start, post, stop, worker };
   }
-  return { fetch, original, open };
+  return { fetch, original, accepted, open };
 }
 
 /** 16 个端口在发起实际解码前没有下载。所有连接离开后再次发起才可申请新一代编译。 */
@@ -149,6 +157,84 @@ test('跨域、Worker 地址不匹配、端口未送达都有独立退路，不�
   channel.port1.close();
   expect(original).toHaveBeenCalledTimes(3);
   expect(fetch).not.toHaveBeenCalled();
+});
+
+/** 原生实例化不支持中途撤销。过期的成功不能交给旧胶水，过期的失败也不能清掉新一代在用的代码。 */
+test.each(['超时后失败', '超时后成功', '取消后失败'])('同一路实例化%s，不再下载或安装过期堆', async (fault) => {
+  vi.useFakeTimers();
+  const { open, fetch, original, accepted } = setup();
+  const { start } = open();
+  const waiting = vi.fn(start.load);
+  const codec = createWorkerCodec(waiting, 8000);
+  const obsolete = (await WebAssembly.instantiate(binary)).instance;
+  let finish!: () => void;
+  let reportStart!: () => void;
+  const started = new Promise<void>((resolve) => {
+    reportStart = resolve;
+  });
+  const instantiate = vi.spyOn(WebAssembly, 'instantiate').mockImplementationOnce(
+    () =>
+      new Promise<WebAssembly.Instance>((resolve, reject) => {
+        finish = () => (fault === '超时后成功' ? resolve(obsolete) : reject(new Error('旧代实例化失败')));
+        reportStart();
+      }),
+  );
+
+  const first = codec.get();
+  await started;
+  // 同时覆盖超时后已有可用新实例、主动复位后下一次初始化尚未开始两个窗口。
+  const cancelled = fault === '取消后失败';
+  if (!cancelled) await vi.advanceTimersByTimeAsync(8000);
+  codec.reset();
+  expect(await first).toBe(cancelled ? undefined : 'WASM_LOAD_TIMEOUT');
+  if (!cancelled) expect(await codec.get()).toBeInstanceOf(WebAssembly.Instance);
+  finish();
+  // 等真正异步的工厂结束。只等 get() 的超时结果会在旧任务重新请求文件之前就错误地通过。
+  await waiting.mock.results[0]!.value;
+  expect(original).not.toHaveBeenCalled();
+  expect(accepted.mock.calls.some(([instance]) => instance === obsolete)).toBe(false);
+  codec.reset();
+  expect(await codec.get()).toBeInstanceOf(WebAssembly.Instance);
+  expect(accepted).toHaveBeenCalledTimes(cancelled ? 1 : 2);
+  expect(instantiate).toHaveBeenCalledTimes(cancelled ? 2 : 3);
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(original).not.toHaveBeenCalled();
+});
+
+/** 复位早于共享响应时，原端口只有一次应答机会。重复发问将覆盖旧监听器，遗留定时器和未完成任务。 */
+test('下载期间连续复位，只有最新一代使用同一个端口结果', async () => {
+  vi.useFakeTimers();
+  const { open, fetch, original, accepted } = setup();
+  const { start, post, stop } = open();
+  const waiting = vi.fn(start.load);
+  const codec = createWorkerCodec(waiting, 8000);
+  const send = vi.spyOn(post.mock.calls[0]![1]![0]!, 'postMessage');
+  let resume!: (value: Response) => void;
+  fetch.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resume = resolve;
+      }),
+  );
+  const first = codec.get();
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  codec.reset();
+  const second = codec.get();
+  codec.reset();
+  const latest = codec.get();
+  expect(await first).toBeUndefined();
+  expect(await second).toBeUndefined();
+  expect(send).toHaveBeenCalledExactlyOnceWith(file);
+  resume(response());
+  expect(await latest).toBeInstanceOf(WebAssembly.Instance);
+  expect(await waiting.mock.results[0]!.value).toBeUndefined();
+  expect(await waiting.mock.results[1]!.value).toBeUndefined();
+  expect(accepted).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenLastCalledWith(true);
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(original).not.toHaveBeenCalled();
+  stop();
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 /** 第一次请求迟迟不返回时页面独立终止，第二次同地址编译不依赖第一代的迟到结果。 */

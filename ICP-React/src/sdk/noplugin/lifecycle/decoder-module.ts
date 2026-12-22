@@ -20,14 +20,15 @@ const moduleWaitMs = 6000;
  */
 export function decoderModuleLoader<T>(factory: Factory<T>) {
   let port: MessagePort | undefined;
-  let module: Compiled | undefined;
+  // 同一路在等待回复时也可能发生自愈。复用进行中的请求，避免后一次加载覆盖第一次的端口监听与取消句柄。
+  let shared: Promise<Compiled | undefined> | undefined;
   let cancel: (() => void) | undefined;
   let stopped = false;
 
   /** 初始化端口与媒体端口完全独立。内部自愈会再走 1 号入口，不会再收到一个新端口。 */
   function attach(incoming?: MessagePort) {
     if (!incoming) return;
-    if (stopped || port || module) {
+    if (stopped || port || shared) {
       incoming.close();
       return;
     }
@@ -75,12 +76,16 @@ export function decoderModuleLoader<T>(factory: Factory<T>) {
    * 胶水只认自己的导入表和 receiveInstance 回调。异步实例化失败由当前线程转原工厂，
    * 不从钩子抛出异常，否则旧胶水会在拒绝 readyPromise 后额外再走一次隐式下载。
    */
-  function instantiate(compiled: Compiled) {
-    return new Promise<T>((resolve, reject) => {
+  function instantiate(compiled: Compiled, ownsLoad: () => boolean) {
+    return new Promise<T | undefined>((resolve, reject) => {
       factory({
         instantiateWasm(imports, receive) {
           WebAssembly.instantiate(compiled, imports)
-            .then((instance) => receive(instance, compiled))
+            .then((instance) => {
+              // 原生实例化无法强行取消。迟到成功时只结束等待，不让旧胶水再安装运行时或注册回调。
+              if (!ownsLoad()) return resolve(undefined);
+              receive(instance, compiled);
+            })
             .catch(reject);
           return {};
         },
@@ -88,22 +93,24 @@ export function decoderModuleLoader<T>(factory: Factory<T>) {
     });
   }
 
-  /** 端口不可用、结构化克隆失败、实例化失败均退回该线程原有加载方式，避免一处错误影响同时开通的其它路。 */
-  async function load() {
-    if (stopped) return;
-    if (!module && port) {
-      const received = await request(port);
-      if (stopped) return;
-      module = received;
-    }
-    if (module) {
+  /**
+   * 端口或模块不可用时，只有本次仍有效的初始化可以退回本路原加载器。
+   * 8 秒超时后自愈使用同一份只读模块。上一代的迟到异常不能清掉它或再触发一次下载。
+   */
+  async function load(isCurrent: () => boolean = () => true) {
+    const ownsLoad = () => !stopped && isCurrent();
+    if (!ownsLoad()) return;
+    if (!shared && port) shared = request(port);
+    const compiled = shared && (await shared);
+    if (!ownsLoad()) return;
+    if (compiled) {
       try {
-        return await instantiate(module);
+        return await instantiate(compiled, ownsLoad);
       } catch {
-        module = undefined;
-        if (stopped) return;
+        if (!ownsLoad()) return;
       }
     }
+    shared = undefined;
     return factory();
   }
 
@@ -112,7 +119,7 @@ export function decoderModuleLoader<T>(factory: Factory<T>) {
     stopped = true;
     cancel?.();
     detach();
-    module = undefined;
+    shared = undefined;
   }
 
   return { attach, load, stop };

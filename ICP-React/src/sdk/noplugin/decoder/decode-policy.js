@@ -1,12 +1,14 @@
 /** 加载 WASM 与 WebCodecs，监测解码出图和降级条件。重建保留旧超时、错误码和通知顺序。 */
 const decoderModules = icpDecoderLifecycle.decoderModuleLoader(wasm);
-const loadWasm = async () => {
+// 1 和 2 号消息共用一次加载资格。超时或被复位的旧任务不能替新一轮打印成功或失败。
+const loadWasm = async (isCurrent) => {
   try {
-    const instance = await decoderModules.load();
-    if (!instance) return;
+    const instance = await decoderModules.load(isCurrent);
+    if (!instance || !isCurrent()) return;
     console.log('[' + getCurrentDate() + '][W.Decoder] MSP Wasm', 'loading successfully!');
     return instance;
   } catch (error) {
+    if (!isCurrent()) return;
     console.error('[' + getCurrentDate() + '][W.Decoder] MSP Wasm', 'loading failed!');
   }
 };

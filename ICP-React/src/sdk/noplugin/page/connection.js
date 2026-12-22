@@ -7,13 +7,15 @@
 const startMediaTransport = (state, param, type, target, hanndleData) => {
   const { channel, rtpHandleWorker, videoDecodeWorker } = state.link;
   if (canRetryMonitorHandshake(state.link)) {
-    // 收包脚本下载或执行失败可能早于 WebSocket 构造，线程内部无法回传 close。
-    // 只处理本路开通前的错误，沿用本地关闭与查状态流程，不伪造服务器关闭码、ACK 或接通通知。
+    // 这里处理收包 Worker 本身的致命异常。脚本未加载时没有套接字，开通后未捕获异常又会让
+    // transport.js 自行退出，两种情况都可能收不到 close。普通 WebSocket error 仍由 8 和 7 先后处理。
+    // 必须核对线程对象。上级主动停止或同号换代后，迟到异常不得替新连接发起重建或释放。
     rtpHandleWorker.onerror = (error) => {
       const owner = state.link;
-      if (!owner || state.opened || owner.closedByRelease || owner.rtpHandleWorker !== rtpHandleWorker) return;
+      if (!owner || owner.closedByRelease || owner.rtpHandleWorker !== rtpHandleWorker) return;
       error.preventDefault?.();
-      owner.onclose({ cid: owner.cid, localFailure: 'rtp-worker-load' });
+      const localFailure = state.opened ? 'rtp-worker-exit' : 'rtp-worker-load';
+      owner.onclose({ cid: owner.cid, localFailure });
     };
   }
   if (channel) {

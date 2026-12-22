@@ -110,15 +110,20 @@ test('16 路中一路三次重建均失败只释放原 cid，另外 15 路继续
 });
 
 /** 开通后异常与开通前握手失败都已收到 3003。只要共享线程确认仍在通话，就使用原 SSRC 和 cid。 */
-test.each(['已开通', '握手失败', '收包脚本加载失败'])('同号媒体恢复后上级仍按初始编号关闭，断在%s', async (phase) => {
+const interruptedPhases = ['已开通', '握手失败', '收包脚本加载失败', '收包线程运行异常'];
+test.each(interruptedPhases)('同号媒体恢复后上级仍按初始编号关闭，断在%s', async (phase) => {
   const { request, start, workers, show, release, sdk, drained, links } = monitorWall();
   const cid = '0007';
   const param = request(cid);
   await start({ value: param });
   const rtp = workers[0]!;
-  if (phase === '已开通') await show(cid);
-  if (phase === '收包脚本加载失败') rtp.onerror!(new Event('error', { cancelable: true }));
-  else {
+  if (phase === '已开通' || phase === '收包线程运行异常') await show(cid);
+  if (phase === '收包脚本加载失败' || phase === '收包线程运行异常') {
+    // 脚本加载失败或运行异常后线程已无法服务。此时可能收不到套接字 close，不能一直占着旧播放器。
+    const fatal = new Event('error', { cancelable: true });
+    rtp.onerror!(fatal);
+    expect(fatal.defaultPrevented).toBe(true);
+  } else {
     await rtp.send({ type: 8, data: { cid } });
     await rtp.send({ type: 7, data: { cid, code: 1006 } });
   }
@@ -131,6 +136,30 @@ test.each(['已开通', '握手失败', '收包脚本加载失败'])('同号媒�
   const recovered = await show(cid);
   expect([...links.keys()]).toEqual([cid]);
   expect(recovered.connect.mediaRebuildProbe).toBeNull();
+  sdk.closeMspPlayerAndDom(cid);
+  await drained();
+  expect(release).not.toHaveBeenCalled();
+});
+
+/** 旧线程出错与挂断可能进入同一轮事件循环。同号新开的通话不得因旧回调到达而被关闭或重复恢复。 */
+test.each(['挂断前', '挂断后'])('收包线程异常发生在%s，同号重开后旧消息失效', async (phase) => {
+  const { request, open, links, workers, sdk, drained, release } = monitorWall();
+  const cid = '0019';
+  // 表项退出时会清空 player。提前保留桩才能直接数这个播放器的停止次数。
+  const { player: firstPlayer } = await open(request(cid));
+  const fail = workers[0]!.onerror!;
+  const close = workers[0]!.onmessage;
+  if (phase === '挂断前') fail(new Event('error', { cancelable: true }));
+  sdk.closeMspPlayerAndDom(cid);
+  const next = await open(request(cid));
+  // 持有原函数模拟浏览器已经排入的事件，不能用新线程的属性替代。
+  fail(new Event('error', { cancelable: true }));
+  await close({ data: { type: 7, data: { cid, code: 1006 } }, target: workers[0]! });
+  await vi.advanceTimersByTimeAsync(15000);
+  expect(firstPlayer.stop).toHaveBeenCalledOnce();
+  expect(links.get(cid)).toBe(next);
+  expect(next.player.stop).not.toHaveBeenCalled();
+  expect(workers).toHaveLength(4);
   sdk.closeMspPlayerAndDom(cid);
   await drained();
   expect(release).not.toHaveBeenCalled();

@@ -7,8 +7,12 @@ type LoadFailure = 'WASM_LOAD_TIMEOUT' | undefined;
 /**
  * 工厂返回单代加载器。调用方在原 8 秒限制内共享结果，失败时由原解码恢复流程决定是否重试。
  * reset 在停止或自愈前调用，及时撤掉超时任务并唤醒等待者，不会对已交付的模块重复执行清理。
+ * load 收到的 isCurrent 只在这一轮尚未结束时为真。超时或取消后，底层异步任务也必须停止交付和回退。
  */
-export function createWorkerCodec<T extends object>(load: () => Promise<T | undefined>, timeoutMs: number) {
+export function createWorkerCodec<T extends object>(
+  load: (isCurrent: () => boolean) => Promise<T | undefined>,
+  timeoutMs: number,
+) {
   let current: Promise<T | LoadFailure> | undefined;
   let cancel: (() => void) | undefined;
 
@@ -28,7 +32,8 @@ export function createWorkerCodec<T extends object>(load: () => Promise<T | unde
       }
       cancel = () => finish(undefined);
       try {
-        load().then(finish, () => finish(undefined));
+        // 只让外层 Promise 提前结束不足以阻止旧任务重新拉取 sdk.wasm。判断随本次 get 的闭包失效。
+        load(() => !done).then(finish, () => finish(undefined));
       } catch {
         finish(undefined);
       }
