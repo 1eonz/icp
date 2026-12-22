@@ -1,6 +1,7 @@
 /** 页端播放器。接收本地或专用线程解码数据，负责窗口布局、图像显示和音频输出。 */
 import log from '../utils/log.js';
 import { pageCodecs } from '../../lifecycle/page-codec.ts';
+import { PreviewAccess } from '../../lifecycle/preview-access.ts';
 import { createPlayerRender } from '../render/create.js';
 import { drawPlanarOnCanvas, ensureLocalYuvOutput } from '../render/software-output.js';
 import { releaseHostStyles, useHostStyle } from '../render/host-style.js';
@@ -69,6 +70,8 @@ if (typeof window !== 'undefined' && window.requestIdleCallback) {
 const readYuv = createYuvUpload(WebglScreen.prototype);
 
 export class MspPlayer {
+  // 只有本地独立播放的 WebCodecs 才需要缓存分时标参数。常用的 Worker 模式不额外创建该对象。
+  #previewAccess;
   static i18n = {
     'zh-CN': {
       pcmPlayerNotInit: '音频播放器未初始化，请初始化后调用',
@@ -564,8 +567,9 @@ export class MspPlayer {
   async #initWebCodecsDecoder() {
     const config = {
       onDecodeError: (error) => {
+        // 换代后不能拼上旧代尚未送出的参数集。
+        if (error?.restart || this.webVideoCodecsDecoder?.decoder?.state === 'closed') this.#previewAccess = undefined;
         console.error('解码错误:', error);
-        // 可以在这里更新UI显示错误信息
       },
       onStatusChange: (statusInfo) => {
         // 可以在这里更新UI显示当前状态
@@ -628,6 +632,7 @@ export class MspPlayer {
         }
         this.webVideoCodecsDecoder = null;
       }
+      this.#previewAccess = undefined;
       this.useWebcodecs = false;
       this.decodeMode = 0;
       // 浏览器已给旧画布分配 2D 上下文。先尝试换成可接收三平面数据的画布，临时失败仍继续下行。
@@ -794,7 +799,8 @@ export class MspPlayer {
   }
 
   /**
-   * type=0 只在回调内借 WASM 堆，type=1 读取解码线程的独占字节。pts 仍按原接口透传。
+   * type=0 只在回调内借 WASM 堆，type=1 读取解码线程的独占字节。保留旧参数名 pts，
+   * .090 的原生音频回调第三个值实际为 32 位 cid，不能用作 8 kHz 时间戳或判断播放归属。
    * 上级可能在透传回调里改写数据、再次送包或直接挂断，因此只有无透传且不存档时才可零中转播放。
    */
   handleAudioData(start, size, pts, type = 0) {
@@ -848,8 +854,20 @@ export class MspPlayer {
         keyFrame: isKeyFrame,
       });
     }
-    // 将数据传递给解码器进行解码
-    this.webVideoCodecsDecoder.decode(videoData, performance.now(), isKeyFrame);
+    // 透传和调试继续保留旧帧型。预览只将带有效切片的访问单元交给浏览器，不以 SPS/VPS 解除等待。
+    if (!videoData || !this.webVideoCodecsDecoder) return;
+    const access = (this.#previewAccess ??= new PreviewAccess());
+    const key = access.inspect(videoData, VideoStreamDecoder.formatKey(this.videoFormat) === 'h264');
+    if (key === undefined) return;
+    // 独立播放可能早于能力探测完成或正处于浏览器自动重建，不能把切片交给已关闭的实例。
+    if (
+      this.webVideoCodecsDecoder.decoder?.state !== 'configured' ||
+      (!key && !this.webVideoCodecsDecoder.keyFrameReceived)
+    ) {
+      access.skipPicture(videoData);
+      return;
+    }
+    this.webVideoCodecsDecoder.decode(access.forDecode(videoData), performance.now(), key);
   }
 
   handleFrame = (videoFrame, closeFlag = true) => {
@@ -971,9 +989,8 @@ export class MspPlayer {
     const instance = this.wasmInstance;
     const bytes = videoOriginData instanceof Uint8Array ? videoOriginData : new Uint8Array(videoOriginData);
     withCodecInput(instance, bytes, (pointer, length) => {
-      // 第一个包也可能同步触发挂断。必须先记录尾包归属，再进入 C++ 回调栈。
-      pageCodecs.recordPacket(instance, this);
-      instance._PushVideoRTPPacket(this.rtpCID, pointer, length);
+      // 在原生栈内按本次送包的播放器交付。异步延迟或使用最后注册者都会把其它通话的声音送错窗口。
+      pageCodecs.pushPacket(instance, this, pointer, length);
     });
     if (!this.stopStatus) this.onPlay();
   }
@@ -1006,8 +1023,15 @@ export class MspPlayer {
     if (this.stopStatus || (!this.wasmInstance && !this.audioDecodedInWorker)) return Error('请先加载wasm!');
     this.pauseStatus = !this.pauseStatus;
     this.onPause(this.pauseStatus);
-    if (this.pauseStatus) this.pcmPlayer?.pause();
-    else this.pcmPlayer?.continue();
+    // onPause 允许同步挂断或换设备。只操作回调返回时仍归本路的输出，保留旧入口的同步返回方式。
+    const output = this.pcmPlayer;
+    if (!output || this.stopStatus) return;
+    const operation = this.pauseStatus ? output.pause() : output.continue();
+    // 快速暂停、恢复后立即挂断时，浏览器可能先关闭 AudioContext 再拒绝之前的异步操作。
+    // 不把已经退出的设备错误抛到宿主页面，也不靠重试去唤醒新设备。仍活跃的设备失败仅记录本地类别。
+    operation?.catch?.((error) => {
+      if (!output.closed) console.warn('[MspPlayer] 音频暂停或恢复未完成', error?.name);
+    });
   }
 
   /**
@@ -1099,6 +1123,7 @@ export class MspPlayer {
     this.lang = null;
     this.audioConfig = null;
     this.playConfig = null;
+    this.#previewAccess = undefined;
     this.rtpCID = null;
     this.videoFormat = null;
     this.containerBox = null;

@@ -115,19 +115,19 @@ function pthreadResetHold() {
   g_ptWorkers.length = 0;
 }
 
-// 暂存一个 RTP 包，超过 PTHREAD_HOLD_MAX_BYTES 时丢最旧的
-function pthreadHoldPacket(data) {
-  g_ptHoldBuf.push(data);
+// 仅实际等待旧线程池时分配包装，不能在重放时把等待过的首片当成新到达。
+function pthreadHoldPacket(data, receivedAtMs) {
+  g_ptHoldBuf.push({ data, receivedAtMs });
   g_ptHoldBytes += data.byteLength;
   // 小包除字节上限外还按条数限量，避免长时间等候时积累大量数组和封装对象。
   while (g_ptHoldBytes > PTHREAD_HOLD_MAX_BYTES || g_ptHoldBuf.length > 4096) {
-    g_ptHoldBytes -= g_ptHoldBuf.shift().byteLength;
+    g_ptHoldBytes -= g_ptHoldBuf.shift().data.byteLength;
   }
 }
 
 // 暂存一个包，并在还没开始计时的情况下启动等待超时。收到 RTP 时和排队包真正送入 wasm 前都会调用
-function pthreadReholdPacket(data) {
-  pthreadHoldPacket(data);
+function pthreadReholdPacket(data, receivedAtMs) {
+  pthreadHoldPacket(data, receivedAtMs);
   if (null === g_ptHoldTimer) {
     g_ptHoldStartT = Date.now();
     g_ptHoldTimer = setTimeout(pthreadHoldTimeout, PTHREAD_LOAD_WAIT_MS);
@@ -163,14 +163,14 @@ function pthreadFlushHold() {
       g_ptHoldBuf = held.slice(i);
       g_ptHoldBytes = 0;
       for (let j = i; j < held.length; j++) {
-        g_ptHoldBytes += held[j].byteLength;
+        g_ptHoldBytes += held[j].data.byteLength;
       }
       g_ptHoldStartT = Date.now();
       g_ptHoldTimer = setTimeout(pthreadHoldTimeout, PTHREAD_LOAD_WAIT_MS);
       return;
     }
     if (!workerPort) return;
-    receiveDecoderPacket(held[i]);
+    receiveDecoderPacket(held[i].data, held[i].receivedAtMs);
   }
 }
 
@@ -245,6 +245,13 @@ function pthreadOnWorkerLoaded() {
 async function finishFailedDecoder() {
   if (g_decoderRetiring) return;
   g_decoderRetiring = true;
+  // 无语音、旧版端口或首次启动失败时仍可立即退出。只有当前连接收到过带时刻的声音才尝试交还在途包。
+  if (workerPort && hasTimedAudio) {
+    const reportFailure = await returnUndecodedAudio(workerPort);
+    if (!reportFailure) return;
+  } else {
+    sendDataToRtpWorker({ type: ACTION_MSG_TYPE.DATA_TYPE.DECODER_RECOVERY_EXHAUSTED });
+  }
   try {
     await shutdownDecoder({});
   } finally {

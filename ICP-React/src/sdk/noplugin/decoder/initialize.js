@@ -71,7 +71,7 @@ async function initializeDecoder(data) {
   quietCodec(instance);
   // 这段同步调用在处理下一条端口消息前完成，旧包先于新包。仍走相同的 RTP 和 pthread 检查。
   // 恢复用时超过 200 ms 时只补最近的包，禁止把几秒积压追加到正常点呼后。
-  recoveringAudio.flush(performance.now(), receiveDecoderPacket);
+  recoveringAudio.flush(performance.timeOrigin + performance.now(), receiveDecoderPacket);
 }
 
 /** 首次绑定可能早于摄像头给出宽高，此时等待正式消息。重复消息在 await 返回后还要复核一次。 */

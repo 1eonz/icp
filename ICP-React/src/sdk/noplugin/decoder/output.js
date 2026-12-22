@@ -112,16 +112,17 @@ function pushAudioRtpToWasm(output) {
   }
   const instance = wasmInstance;
   try {
-    icpDecoderLifecycle.withCodecInput(instance, output, (pointer, size) =>
-      instance._PushVideoRTPPacket(g_cid, pointer, size),
-    );
+    decoderInput.push(instance, g_cid, output);
   } catch (error) {
-    // 单包失败仍继续处理下一包，临时区在同步调用结束时释放，不会被下一代实例接管。
+    // 单包失败仍继续处理下一包。同步栈释放借用权，停止本路或换堆时再归还内存。
     console.warn('[W.Decoder] 音频 RTP 解码失败', error?.message);
   }
 }
 
-/** 从当前 WASM 堆拷出一份完整 PCM 后转移，旧透传回调继续收到原有 cid 和 format。 */
+/**
+ * 从当前 WASM 堆拷出一份完整 PCM 后转移。旧字段 pts 保留底层给出的 32 位呼叫号，非采样时标。
+ * 订阅回调中的 cid 直接取原请求，不能拿可能丢失前导零的数值代替它。
+ */
 const handleAudioData = (start, size, pts) => {
   const u8s = wasmInstance.HEAP8.subarray(start, start + size);
   const rawBuffer = new Uint8Array(u8s);

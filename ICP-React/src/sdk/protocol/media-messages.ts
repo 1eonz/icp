@@ -53,7 +53,7 @@ export const mediaMessages = {
     DEMUX_DATA_ACK: 131,
     // 仅第一阶段的页端与解码器配套启用。声明解码偏好或降档，不能推断设备实际使用的硬件。
     DECODE_TIER_CHANGED: 132,
-    // 仅专用解码线程向本页报告自愈耗尽。禁止把该内部状态转成服务器断线或上级挂断事件。
+    // 专用解码线程在本路端口暂停新音频转移并向本页报告耗尽。禁止转成服务器断线或上级挂断事件。
     DECODER_RECOVERY_EXHAUSTED: 133,
   },
   ACTION_TYPE: { STOP_WASM: 'STOP_WASM' },

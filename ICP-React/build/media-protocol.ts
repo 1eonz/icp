@@ -32,6 +32,8 @@ function extensions(entry: Entry, role: Role): MediaMessageName[] {
   if (role === 'page' || role === 'decoder') extras.push('REQUEST_WASM_FALLBACK', 'DEGRADE_LOG');
   if (entry !== 'nested' && role !== 'player') extras.push('YUV_DATA_ACK');
   if (entry === 'sdk' && role === 'decoder') extras.push('DEMUX_DATA_ACK');
+  // 只有源码组合的 RTP 私有端口识别 133，不能将其写入旧 UMP 或外部消息表。
+  if (entry === 'integrated' && role === 'transport') extras.push('DECODER_RECOVERY_EXHAUSTED');
   if (entry === 'integrated' && (role === 'page' || role === 'decoder'))
     extras.push('DEMUX_DATA_ACK', 'DECODE_TIER_CHANGED', 'DECODER_RECOVERY_EXHAUSTED');
   return extras;
@@ -141,6 +143,8 @@ export function checkMediaRoutes(
   route(page, decoder, 'DEMUX_DATA_ACK', entry === 'integrated', entry === 'sdk' || entry === 'integrated');
   route(decoder, page, 'DECODE_TIER_CHANGED', entry === 'integrated');
   route(decoder, page, 'DECODER_RECOVERY_EXHAUSTED', entry === 'integrated');
+  route(decoder, transport, 'DECODER_RECOVERY_EXHAUSTED', entry === 'integrated');
+  route(transport, decoder, 'DECODER_RECOVERY_EXHAUSTED', entry === 'integrated');
 }
 
 /** 只接受已登记且摘要一致的文件。版本用于辨认入口，不能替代逐文件字节校验。 */

@@ -16,8 +16,15 @@ interface DecoderPlayer {
   _callbackPtrs?: { video: number; audio: number; demux: number };
 }
 
+// 每次激活对应独立的可撤销引用。已释放的外层调用仍占着原槽位，不能回退到最新消费者。
+interface DecoderTarget {
+  player?: DecoderPlayer;
+}
+
 interface DecoderSlot {
-  current?: DecoderPlayer;
+  current?: DecoderTarget;
+  input?: DecoderTarget;
+  targets: WeakMap<DecoderPlayer, DecoderTarget>;
   video?: number;
   audio?: number;
   demux?: number;
@@ -32,12 +39,17 @@ export function createDecoderCallbacks() {
    * 注册中途失败时保留已登记的编号，下次从缺失项继续，避免反复创建无法安全归还的表项。
    */
   function register(wasm: PageDecoder, slot: DecoderSlot) {
+    // 旧外部模块可以直接调用原生函数，无送包上下文时仍使用最后一次成功注册的窗口。
+    // 不能从回调的第三个数字反推播放器，原生 cid 会把 '001' 和 1 转成同一个 32 位整数。
+    function receiver() {
+      return (slot.input ?? slot.current)?.player;
+    }
     const video = (slot.video ??= wasm.addFunction(
-      (a, b, c, d, e, f) => slot.current?.handleYUVData(a, b, c, d, e, f),
+      (a, b, c, d, e, f) => receiver()?.handleYUVData(a, b, c, d, e, f),
       'viiiiii',
     ));
-    const audio = (slot.audio ??= wasm.addFunction((a, b, c) => slot.current?.handleAudioData(a, b, c), 'viii'));
-    const demux = (slot.demux ??= wasm.addFunction((a, b, c, d) => slot.current?.handleDemuxData(a, b, c, d), 'viiii'));
+    const audio = (slot.audio ??= wasm.addFunction((a, b, c) => receiver()?.handleAudioData(a, b, c), 'viii'));
+    const demux = (slot.demux ??= wasm.addFunction((a, b, c, d) => receiver()?.handleDemuxData(a, b, c, d), 'viiii'));
     return { video, audio, demux };
   }
 
@@ -48,13 +60,32 @@ export function createDecoderCallbacks() {
   function activate(wasm: PageDecoder, player: DecoderPlayer) {
     let slot = modules.get(wasm);
     if (!slot) {
-      slot = {};
+      slot = { targets: new WeakMap() };
       modules.set(wasm, slot);
     }
     const pointers = register(wasm, slot);
     player._callbackPtrs = pointers;
     wasm._InitDecoder(player.decodeMode, pointers.video, pointers.audio, pointers.demux);
-    slot.current = player;
+    const target = slot.targets.get(player) ?? { player };
+    slot.targets.set(player, target);
+    slot.current = target;
+  }
+
+  /**
+   * 只在同步送包栈中临时选择输出窗口。透传回调可能嵌套调用另一播放器、挂断、同号重开或抛错。
+   * 每层按进入前的对象恢复，绝不依赖 cid 或调用完成顺序。未激活、已注销者不再触碰共享解码器。
+   */
+  function withInput(wasm: PageDecoder, player: DecoderPlayer, submit: () => void) {
+    const slot = modules.get(wasm);
+    const target = slot?.targets.get(player);
+    if (!slot || !target) return;
+    const outer = slot.input;
+    slot.input = target;
+    try {
+      submit();
+    } finally {
+      slot.input = outer;
+    }
   }
 
   /**
@@ -63,8 +94,12 @@ export function createDecoderCallbacks() {
    */
   function release(wasm: PageDecoder | null, player: DecoderPlayer) {
     const slot = wasm && modules.get(wasm);
-    if (slot?.current === player) slot.current = undefined;
+    const target = slot?.targets.get(player);
+    if (!slot || !target) return;
+    slot.targets.delete(player);
+    target.player = undefined;
+    if (slot.current === target) slot.current = undefined;
   }
 
-  return { activate, release };
+  return { activate, withInput, release };
 }

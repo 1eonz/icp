@@ -3,6 +3,8 @@
  * 页面只访问本次构建的相对路径，禁止真实媒体连接。
  */
 import { expect, test, type Page } from '@playwright/test';
+import { grayClips } from './sdk-monitor';
+import { verifySplitPreview } from './sdk-split-preview';
 
 /** 创建独立文档，隔离浏览器能力缓存、共享堆和上一次测试的画布。 */
 async function openModule(page: Page, baseURL?: string) {
@@ -365,6 +367,24 @@ async function encoderFallback({ path, rejected }: { path: string; rejected: boo
 }
 
 if (process.env.ICP_TEST_INTEGRATED === '1') {
+  test('@media-sdk 同号双路独立预览在分时标参数之后各自显示一张 H.264', async ({ page, baseURL }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    const path = await openModule(page, baseURL);
+    const clips = await page.evaluate(grayClips, 3);
+    const result = await page.evaluate(verifySplitPreview, { path, clips: [clips[0]!, clips[2]!] });
+    // 亮度输入分别为 40 和 80，容许浏览器对有限/全范围的解释不同，不能黑屏或被同号另一幅覆盖。
+    expect(result.before).toEqual([false, false]);
+    expect(result.counts).toEqual([1, 1]);
+    expect(result.gray[0]).toBeGreaterThanOrEqual(20);
+    expect(result.gray[0]).toBeLessThanOrEqual(48);
+    expect(result.gray[1]).toBeGreaterThanOrEqual(64);
+    expect(result.gray[1]).toBeLessThanOrEqual(88);
+    expect(result.remaining).toEqual([0, 0]);
+    expect(result.closed).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
   test('@media-sdk WebGL 暂不可用时二维画布显示并旋转，逐帧归还，恢复后切回原绘制器', async ({ page, baseURL }) => {
     const result = await page.evaluate(blockedCanvas, await openModule(page, baseURL));
     expect(result.waiting).toEqual({ uploads: 0, drawn: false });

@@ -28,15 +28,12 @@ console.info = function () {
 };
 
 let g_rtpCacheBuffer = [];
-// BUG20261125415925（仅H264，H265保持既有行为）：积压丢帧须以真实积压为前提。
-// 手机流GOP约39s，纯计数判定会在无积压时也丢帧致周期性卡顿约20s；
-// 判据=解码积压(时间戳滞回)或缓存水位，滞回状态跨GOP持续，回落恢复阈值才退出。
+// 兼容 BUG20261125415925 的长 GOP 输入。只在真实解码积压或队列超过水位时限制预测帧。
 const G_RTP_BACKLOG_DROP_WATERMARK = 200; // JS缓存水位兜底（解码积压堆在wasm内部，JS数组近乎恒空）
 const G_DECODE_BACKLOG_TS = 270000; // 解码积压进入阈值：3s(90kHz)，与cutdown一致
 const G_DECODE_BACKLOG_RESUME_TS = 72000; // 解码积压退出阈值：0.8s，与cutdown恢复一致（滞回防锯齿）
 let g_backlogDropping = false; // 积压丢帧滞回态：true=丢P帧中（随关键帧不复位）
-let g_keyFrameRtpFlag = false;
-let g_PFrameMaxShowCount = 500; // 默认关键帧之间可以解码播放500帧，一般摄像头关键帧50帧/2s
+const G_BACKLOG_PREDICTED_LIMIT = 26; // 进入积压时，至多保留前 25 张连续预测画面。
 let g_keyFrameFllowCount = 0;
 
 let g_iDecodeType = 1; // 解码模式：0--webcodecs解码  1--wasm解码
@@ -48,7 +45,6 @@ let g_cid = 0;
 let g_rtpNewFrameTimestamp; // 收到rtp包中，最新一帧数据对应的时间戳
 let g_beforeDecodeTimestamp = 0; // 最新一次准备解码的帧数据，对应的时间戳
 let g_afterDecodeTimestamp; // 解码获得的最新一帧数据，对应的时间戳
-let g_isKeyFrameExtracted = false;
 
 // 实时性保护（webcodecs 路径）：解码吞吐不足时解码器内部队列积压（JS 层不可见），延迟无限增长。
 // 按 decodeQueueSize 度量：超阈值丢P帧等关键帧跳到实时点，队列排空后恢复正常解码。
@@ -64,9 +60,8 @@ let g_waitKeyFrame = false; // 正在等待关键帧
 let g_waitKeyStartMs = 0; // 本次等待开始时刻
 let g_waitKeyDropCount = 0; // 本次等待期间丢弃的帧数
 
-// 实时性保护：以流启动时校准的"墙钟↔RTP时间戳"锚点度量媒体时间落后墙钟的延迟，
-// 超阈值丢旧帧跳到下一个关键帧；关键帧整帧透传到帧尾后重锚墙钟，lag 归零即天然防抖。
-const REALTIME_WALL_LAG_MS = 1500; // 墙钟延迟超过1.5s才触发丢帧跳关键帧
+// 同一页面下两个 Worker 的单调时钟之差才是本地实际等待。90 kHz 与接收时钟的偏差只供原调试通道。
+const REALTIME_WALL_LAG_MS = 1500; // 首片等待超过 1.5 秒才触发本地追赶。
 const RTP_PROCESS_SKIP_TIMEOUT_MS = 5000; // 跳帧等待关键帧超时，强制退出重新锚定
 let g_realtimeSkipToKey = false; // 正在丢旧帧等待关键帧
 let g_realtimeSkipCount = 0; // 累计丢弃RTP包数

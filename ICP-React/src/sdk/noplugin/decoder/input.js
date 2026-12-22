@@ -3,63 +3,48 @@
  * 视频按同一时间戳计算一次丢帧判据，不对每个分片重复计算或创建定时任务。
  */
 
-/** 只有存在真实积压才抽 H.264 的非关键帧。长 GOP 本身不代表解码吃紧，H.265 沿用原抽帧上限。 */
-function sampleVideoPacket(packet) {
-  const timestamp = rtpTimestamp(packet);
-  const key = isKeyFrameStartPacket(packet);
-  if (timestamp !== g_rtpNewFrameTimestamp || key) {
-    g_rtpNewFrameTimestamp = timestamp;
-    adaptiveFrameSampleCalculate(timestamp);
-    g_keyFrameRtpFlag = key;
-    g_keyFrameFllowCount = key ? 0 : g_keyFrameFllowCount + 1;
-    if (g_videoPtType == 102) {
-      const ticks = calcDecodeBacklogTs();
-      if (ticks > G_DECODE_BACKLOG_TS || g_rtpCacheBuffer.length >= G_RTP_BACKLOG_DROP_WATERMARK)
-        g_backlogDropping = true;
-      else if (ticks < G_DECODE_BACKLOG_RESUME_TS) g_backlogDropping = false;
-    }
-  }
-  if (g_keyFrameRtpFlag || g_keyFrameFllowCount < g_PFrameMaxShowCount) return true;
-  return g_videoPtType == 102 && !g_backlogDropping;
-}
-
 // 首次启动前由收包线程暂存，内部自愈时原端口仍在送包，只有本解码线程知道堆的重建进度。
 // 沿用启动时的 10 包、200 ms 双限，不为每个包单独创建定时器。不会跨端口或跨通话保留音频。
 const recoveringAudio = new icpDecoderLifecycle.StartingAudio();
+// 带原始接收时刻的 110 同时表明本路有语音并且两端支持故障交接。纯监控和旧端口无需额外等待。
+let hasTimedAudio = false;
 
 /**
  * 只保存同一条连接在内部恢复期间收到的完整 PCMU、PCMA 或 AMR 包。
  * 原端口转移的是独占缓冲，直接保存即可。测试或线程池传入切片时只复制当前可见数据。
  * 视频参考帧可能已经不完整，仍等重新同步，不把高码率视频塞入这段语音缓冲。
  */
-function holdRecoveryAudio(bytes) {
-  if (g_decoderRetiring || !g_workerErrorRecoverPending || !workerPort) return;
+function holdRecoveryAudio(bytes, receivedAtMs) {
+  if (!bytes || bytes.byteLength < 12 || bytes.byteLength > 1500) return;
   const packet = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   const type = packet[1] & 0x7f;
   if (type !== 0 && type !== 8 && type !== 114) return;
   const full = packet.byteOffset === 0 && packet.byteLength === packet.buffer.byteLength;
-  recoveringAudio.hold(full ? packet.buffer : packet.slice().buffer, performance.now());
+  // 首次到达 RTP 端时开始计算包龄。只有旧端口缺标记时，才用本解码线程的实际到达时刻。
+  const received = Number.isFinite(receivedAtMs) ? receivedAtMs : performance.timeOrigin + performance.now();
+  recoveringAudio.hold(full ? packet.buffer : packet.slice().buffer, received);
 }
 
 /** 数据是独占整包或线程池暂存的视图。固定头不足、过大、已经挂断的输入不交给原生解码器。 */
-function receiveDecoderPacket(bytes) {
+function receiveDecoderPacket(bytes, receivedAtMs) {
   if (!bytes || bytes.byteLength < 12 || bytes.byteLength > 1500 || g_decoderRetiring) return;
   if (!g_rtpDecoderIsInit || !wasmInstance) {
-    holdRecoveryAudio(bytes);
+    if (g_workerErrorRecoverPending && workerPort) holdRecoveryAudio(bytes, receivedAtMs);
     return;
   }
   if (pthreadPendingCount() > 0) {
-    pthreadReholdPacket(bytes);
+    pthreadReholdPacket(bytes, receivedAtMs);
     return;
   }
   const packet = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   const type = packet[1] & 0x7f;
   if (type === 0 || type === 8 || type === 114) {
+    if (!hasTimedAudio && Number.isFinite(receivedAtMs)) hasTimedAudio = true;
     pushAudioRtpToWasm(packet);
     return;
   }
   if (type != g_videoPtType || (type !== 102 && type !== 104)) return;
-  if (realtimeRtpInputGuard(packet) || !sampleVideoPacket(packet)) return;
+  if (realtimeRtpInputGuard(packet, receivedAtMs)) return;
   g_rtpCacheBuffer.push(packet);
   drainRtpCacheBuffer();
 }
@@ -67,6 +52,7 @@ function receiveDecoderPacket(bytes) {
 /** 127 只要求原生 WebCodecs 等下一张关键帧。WASM 自行处理参考帧缺失，不能停止它的音频解码。 */
 function attachRtpInput(port) {
   if (workerPort && workerPort !== port) {
+    hasTimedAudio = false;
     recoveringAudio.clear();
     workerPort.onmessage = null;
     workerPort.close();
@@ -76,7 +62,7 @@ function attachRtpInput(port) {
     if (port !== workerPort) return;
     switch (data.type) {
       case ACTION_MSG_TYPE.DATA_TYPE.RECV_RTP_DATA:
-        receiveDecoderPacket(data.data);
+        receiveDecoderPacket(data.data, data.receivedAtMs);
         break;
       case ACTION_MSG_TYPE.DATA_TYPE.DECODE_WAIT_KEY_FRAME:
         if (webVideoCodecsDecoder?.readyFlag && !g_waitKeyFrame) {

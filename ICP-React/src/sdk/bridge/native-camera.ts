@@ -9,9 +9,11 @@ interface NativeModule {
   _PushAvcStream: (...args: number[]) => void;
   _RetireCameraEncoder?: (pointer: number) => number;
   _PushVideoRTPPacket?: (...args: number[]) => void;
+  _PushPageRTPPacket?: (...args: number[]) => void;
+  _StopPageRTPParse?: (owner: number, cid: number) => void;
   _RetirePageDecoder?: () => number;
 }
-type MediaEntry = '_YUVToRTP' | '_EncodePcm' | '_PushAvcStream' | '_PushVideoRTPPacket';
+type MediaEntry = '_YUVToRTP' | '_EncodePcm' | '_PushAvcStream' | '_PushVideoRTPPacket' | '_PushPageRTPPacket';
 interface Call {
   failed: boolean;
   // 同一帧分片只能交给首次接收的上行槽位。回调内重开后，旧 AVC 帧的其它 NAL 不得投给新编号。
@@ -35,6 +37,8 @@ export function createNativeCamera() {
     // 先核对所有必需函数，避免只包装一部分时就把实例登记为准备完成。
     const keys: MediaEntry[] = ['_YUVToRTP', '_EncodePcm', '_PushAvcStream'];
     if (module._RetirePageDecoder) keys.push('_PushVideoRTPPacket');
+    // 多路送包也是同步 C++ 栈。上级回调抛出时必须先让本路的 AVFrame 和队列借用正常析构。
+    if (module._PushPageRTPPacket) keys.push('_PushPageRTPPacket');
     if (keys.some((key) => typeof module[key] !== 'function')) throw new Error('页端复编模块缺少媒体入口');
     const state: NativeState = { retire: module._RetireCameraEncoder.bind(module) };
     modules.set(module, state);

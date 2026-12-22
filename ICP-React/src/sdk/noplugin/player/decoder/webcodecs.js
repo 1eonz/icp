@@ -159,16 +159,17 @@ export default class VideoStreamDecoder {
         this.strDecodeType,
       );
 
-      // 创建解码器
-      this.decoder = new VideoDecoder({
+      // 包装对象在浏览器报错后原位重建。每个回调还要认领具体的原生实例，旧帧只在 finally 中归还。
+      const current = new VideoDecoder({
         output: (frame) => {
           try {
-            if (decoders.stopped(this)) return;
+            if (decoders.stopped(this) || current !== this.decoder) return;
             if (this.isFrameValid(frame)) {
               if (!this.decodingStats.firstFrameDecoded) {
                 this.decodingStats.firstFrameDecoded = true;
                 this.decodingStats.startTime = performance.now();
                 this.onFirstFrameDecoded();
+                if (decoders.stopped(this) || current !== this.decoder) return;
               }
 
               this.consecutiveErrors = 0; // 成功输出一帧，错误计数清零
@@ -189,13 +190,16 @@ export default class VideoStreamDecoder {
           }
         },
         error: (error) => {
+          if (decoders.stopped(this) || current !== this.decoder) return;
           // 错误后的重建同样可能超时。旧实例已关闭时不再回调，活跃实例则通知原播放器原位降级。
           this.handleDecoderError(error).catch((failure) => {
             if (!decoders.stopped(this) && !this.circuitBroken) this.onCircuitBreak(this.codecString, failure);
           });
         },
       });
-      await this.decoder.configure(decoderConfig);
+      this.decoder = current;
+      this.keyFrameReceived = false;
+      await current.configure(decoderConfig);
 
       return true;
     } catch (error) {
@@ -234,6 +238,8 @@ export default class VideoStreamDecoder {
       return;
     }
     this.consecutiveErrors++;
+    // 已关闭实例的参考画面随实例一起失效。必须在回调以及任何异步重建前撤销，避免新实例先吃到预测帧。
+    if (this.decoder?.state === 'closed') this.keyFrameReceived = false;
 
     const errorInfo = {
       timestamp: Date.now(),
@@ -322,6 +328,7 @@ export default class VideoStreamDecoder {
     };
     const finalConfig = { ...defaultConfig, ...config };
     this.decoder.configure(finalConfig);
+    this.keyFrameReceived = false;
     this.isConfigured = true;
   }
 
@@ -340,13 +347,8 @@ export default class VideoStreamDecoder {
       throw new Error('Decoder is not initialized or has been closed');
     }
 
-    // 如果是关键帧，标记已收到关键帧
-    if (isKeyFrame) {
-      this.keyFrameReceived = true;
-    }
-
-    // 只有收到关键帧后才开始解码
-    if (!this.keyFrameReceived) {
+    // 只有浏览器确实接受独立画面，后续预测帧才有可引用的图像。单纯构造输入或提交失败都不算成功。
+    if (!this.keyFrameReceived && !isKeyFrame) {
       this.onStatusChange({
         status: 'waiting_keyframe',
         message: '等待关键帧...',
@@ -363,6 +365,7 @@ export default class VideoStreamDecoder {
 
     try {
       this.decoder.decode(encodedChunk);
+      if (isKeyFrame) this.keyFrameReceived = true;
 
       // 更新解码状态
       this.onStatusChange({
@@ -374,6 +377,8 @@ export default class VideoStreamDecoder {
         },
       });
     } catch (e) {
+      // 被拒绝的图像可能是后续画面的参考，必须从下一个独立画面恢复。
+      this.keyFrameReceived = false;
       console.error('Decode error:', e);
       this.onDecodeError(e);
     }
@@ -402,6 +407,8 @@ export default class VideoStreamDecoder {
    */
   async flush() {
     if (this.decoder) {
+      // WebCodecs 规定 flush 之后下一次 decode 必须为关键帧。在发起排空时就生效。
+      this.keyFrameReceived = false;
       await this.decoder.flush();
     }
   }

@@ -1,66 +1,76 @@
-/** 按 RTP 时间戳、积压和关键帧边界决定是否跳过过时视频，音频不参与视频补帧。 */
+/**
+ * 解码 Worker 收到视频后只在帧边界决定是否追赶。90 kHz 媒体时钟用于比较输入与输出进度，
+ * 等待时长取自同源两个 Worker 的单调时钟。网络设备的时钟偏差、低帧率和长 GOP 均不能单独触发丢帧。
+ */
+// 每路专用线程的音视频共享同一个同步输入区。挂断和自愈由 shutdownDecoder 归还。
+const decoderInput = icpDecoderLifecycle.createRtpInput();
+const RTP_PREDICTED = 0;
+const RTP_CONFIG = 1;
+const RTP_RANDOM_ACCESS = 2;
 
-// 判断RTP包是否为关键帧起始包（H264: SPS/PPS/IDR单NAL 或 FU-A首片IDR；H265: VPS/SPS/PPS/IDR单NAL 或 FU首片）
-function isKeyFrameStartPacket(pkt) {
-  try {
-    if (!pkt || pkt.length < 14) return false;
-    if (102 == g_videoPtType) {
-      const nal = 0x1f & pkt[12];
-      if (5 == nal || 7 == nal || 8 == nal) return true; // 单NAL: IDR / SPS / PPS
-      if (28 == nal && 0x80 & pkt[13] && 5 == (0x1f & pkt[13])) return true; // FU-A首片且NAL类型为IDR
-    } else if (104 == g_videoPtType) {
-      const t = (0x7e & pkt[12]) >> 1;
-      if (19 == t || 32 == t || 33 == t || 34 == t) return true; // 单NAL: IDR/VPS/SPS/PPS
-      // FU首片：H265 NAL头占2字节，FU头在 pkt[14]（S位 + 低6位类型）
-      if (49 == t && pkt.length > 15 && 0x80 & pkt[14]) {
-        const ft = 0x3f & pkt[14];
-        if (19 == ft || 32 == ft || 33 == ft || 34 == ft) return true;
-      }
-    }
-  } catch {
-    /* 诊断失败不得阻塞解码，未识别的包继续由原解码器处理。 */
+/** 区分参数集和真正能恢复参考链的画面。部分 H.265 设备发 IDR_W_RADL、IDR_N_LP 或 CRA。 */
+function videoUnitRole(nal, h264) {
+  if (h264) {
+    if (nal === 5) return RTP_RANDOM_ACCESS;
+    if (nal === 7 || nal === 8) return RTP_CONFIG;
+  } else {
+    // 16～18 为 BLA，19～20 为 IDR，21 为 CRA。保留 32～34 的参数集，但不提前恢复预测帧。
+    if (nal >= 16 && nal <= 21) return RTP_RANDOM_ACCESS;
+    if (nal >= 32 && nal <= 34) return RTP_CONFIG;
   }
-  return false;
+  return RTP_PREDICTED;
 }
 
-// 提取RTP包时间戳（90kHz）
-function rtpTimestamp(pkt) {
-  return icpDecoderLifecycle.videoTimestamp(pkt);
-}
-
-// 判断是否为本路视频RTP包（实时性保护各入口共用；音频包直接放行，不做丢帧判定）
-function isVideoRtpPacket(pkt) {
-  return !!(pkt && pkt.length >= 8 && g_videoPtType == (0x7f & pkt[1]));
-}
-
-// 计算包媒体时间落后墙钟的毫秒数（<0 表示超前）；首个包校准锚点，媒体超前超3s（漂移/回绕）时重新锚定
-function realtimeRtpWallLagMs(pkt) {
-  try {
-    if (!isVideoRtpPacket(pkt)) return 0; // 仅视频包（音频时钟不同，跳过）
-    const ts = rtpTimestamp(pkt);
-    const nowMs = performance.now();
-    if (0 === g_wallAnchorMs) {
-      g_wallAnchorMs = nowMs;
-      g_wallAnchorRtpTs = ts;
-      return 0;
+/**
+ * 仅读取本次固定头之后的 NAL 类型。沿用媒体模块的固定头布局，分片只有起点能开始新的独立图像。
+ * H.264 STAP-A 按每段网络序长度定位，不搜索压缩正文。无效或不完整的声明不能据此解除等待。
+ */
+function videoPacketRole(packet) {
+  if (packet.length < 14) return RTP_PREDICTED;
+  const h264 = g_videoPtType == 102;
+  const type = h264 ? packet[12] & 31 : (packet[12] >> 1) & 63;
+  if (h264 && type === 24) {
+    let position = 13;
+    let role = RTP_PREDICTED;
+    while (position + 2 < packet.length) {
+      const size = (packet[position] << 8) | packet[position + 1];
+      position += 2;
+      if (!size || position + size > packet.length) return RTP_PREDICTED;
+      role = Math.max(role, videoUnitRole(packet[position] & 31, true));
+      position += size;
     }
-    let lagMs = nowMs - g_wallAnchorMs - ((ts - g_wallAnchorRtpTs) | 0) / 90;
-    if (lagMs < -3000 || lagMs > 3600000) {
-      // 媒体超前墙钟(漂移/回绕)或异常：重新锚定
-      g_wallAnchorMs = nowMs;
-      g_wallAnchorRtpTs = ts;
-      return 0;
-    }
-    return lagMs;
-  } catch {
-    /* 诊断失败不得阻塞解码，未识别的包继续由原解码器处理。 */
+    return position === packet.length ? role : RTP_PREDICTED;
   }
-  return 0;
+  if ((h264 && type === 28) || (!h264 && type === 49)) {
+    const offset = h264 ? 13 : 14;
+    if (packet.length <= offset + 1) return RTP_PREDICTED;
+    const fragment = packet[offset];
+    const role = videoUnitRole(fragment & (h264 ? 31 : 63), h264);
+    if (role === RTP_CONFIG) return role;
+    return fragment & 128 && !(fragment & 64) ? role : RTP_PREDICTED;
+  }
+  return videoUnitRole(type, h264);
 }
 
-/** 关键帧可能只有一个包。帧首同时有 marker 时立即校时，不能等到下一张预测帧才解除保护。 */
-function passKeyFramePacket(packet, complete) {
-  const nowMs = performance.now();
+/** 保持旧版无符号 RTP 时标读取，首包值允许为零。 */
+function rtpTimestamp(packet) {
+  return icpDecoderLifecycle.videoTimestamp(packet);
+}
+
+/** 只用于旧调试消息的 inLag 和 drLag。它描述两种时钟的相对变化，不能解释为本机排队时间。 */
+function realtimeRtpWallLagMs(packet, nowMs = performance.now()) {
+  const ts = rtpTimestamp(packet);
+  const lagMs = nowMs - g_wallAnchorMs - ((ts - g_wallAnchorRtpTs) | 0) / 90;
+  if (!g_wallAnchorMs || lagMs < -3000 || lagMs > 3600000) {
+    g_wallAnchorMs = nowMs;
+    g_wallAnchorRtpTs = ts;
+    return 0;
+  }
+  return lagMs;
+}
+
+/** 关键帧可以只有一包。收到末片即完成校时，不把等待关键帧的时间算进刚送入的画面。 */
+function passKeyFramePacket(packet, complete, nowMs) {
   g_realtimePassKeyFrame = !complete;
   g_realtimeSkipStartMs = nowMs;
   if (complete) {
@@ -69,130 +79,97 @@ function passKeyFramePacket(packet, complete) {
   }
 }
 
-// 实时性保护丢包决策（入口/drain 共用）：返回 true 表示丢弃该包。
-// 超阈值进入跳帧态丢包；关键帧起始包起整帧透传到帧尾（marker），防止关键帧被延迟判定锯断导致解码断流。
-function realtimeRtpDropDecision(pkt, lagMs) {
-  const isKey = isKeyFrameStartPacket(pkt);
-  const isFrameEnd = 0 !== (0x80 & pkt[1]); // RTP marker位：帧最后一个包
-  if (g_realtimeSkipToKey) {
-    if (isKey) {
-      g_realtimeSkipToKey = false;
-      passKeyFramePacket(pkt, isFrameEnd);
-      console.info(
-        '[' +
-          getCurrentDate() +
-          '][W.Decoder][RealtimeGuard][RTP] 关键帧到达, 整帧透传开始' +
-          ', 本次已丢弃 ' +
-          g_realtimeSkipCount +
-          ' 包, cid:' +
-          g_cid,
-      );
-      return false;
-    }
-    if (performance.now() - g_realtimeSkipStartMs > RTP_PROCESS_SKIP_TIMEOUT_MS) {
-      g_realtimeSkipToKey = false;
-      g_wallAnchorMs = 0; // 超时强退并重新锚定墙钟
-      console.warn(
-        '[' +
-          getCurrentDate() +
-          '][W.Decoder][RealtimeGuard][RTP] 跳帧超时强退(未识别到关键帧)' +
-          ', 丢弃 ' +
-          g_realtimeSkipCount +
-          ' 包, cid:' +
-          g_cid,
-      );
-      return false;
-    }
-    g_realtimeSkipCount++;
-    return true; // 丢弃旧帧的包
-  }
+/**
+ * waitMs 来自首片进入 RTP 线程至解码端收包的实际等待。单帧各片共用一次决策，避免送了一半才截断。
+ * 已丢过预测帧时即使等待回落也要等独立画面。五秒超时沿用既有的强制退出，不要求上级重新呼叫。
+ */
+function realtimeRtpDropDecision(
+  packet,
+  waitMs,
+  role = videoPacketRole(packet),
+  nowMs = performance.now(),
+  overloaded = false,
+) {
+  const complete = !!(packet[1] & 128);
   if (g_realtimePassKeyFrame) {
-    // 帧尾 marker 丢失时超时强退并重锚，避免透传态永久停留导致实时性保护失效
-    const isTimeout = performance.now() - g_realtimeSkipStartMs > RTP_PROCESS_SKIP_TIMEOUT_MS;
-    if (isFrameEnd || isTimeout) {
-      // 收到末包或等待超时都要校时，避免下一帧仍沿用跳帧前的时间差。
-      passKeyFramePacket(pkt, true);
-      if (isTimeout) {
-        console.warn('[' + getCurrentDate() + '][W.Decoder][RealtimeGuard][RTP] 关键帧透传超时强退, cid:' + g_cid);
-      }
-    }
-    return false; // 关键帧整帧透传（含marker帧尾包本身）
+    if (complete || nowMs - g_realtimeSkipStartMs > RTP_PROCESS_SKIP_TIMEOUT_MS)
+      passKeyFramePacket(packet, true, nowMs);
+    return false;
   }
-  if (lagMs > REALTIME_WALL_LAG_MS) {
-    if (isKey) {
-      passKeyFramePacket(pkt, isFrameEnd);
-      return false;
-    }
+  if (!g_realtimeSkipToKey && !overloaded && waitMs <= REALTIME_WALL_LAG_MS) return false;
+  if (role === RTP_RANDOM_ACCESS) {
+    g_realtimeSkipToKey = false;
+    passKeyFramePacket(packet, complete, nowMs);
+    return false;
+  }
+  if (g_realtimeSkipToKey && nowMs - g_realtimeSkipStartMs > RTP_PROCESS_SKIP_TIMEOUT_MS) {
+    g_realtimeSkipToKey = false;
+    g_wallAnchorMs = 0;
+    return false;
+  }
+  // 参数集可能与 IDR/CRA 分包甚至分时标发送。保留其内容，不把它当作已完成的关键画面。
+  if (role === RTP_CONFIG) return false;
+  if (!g_realtimeSkipToKey) {
     g_realtimeSkipToKey = true;
-    g_realtimeSkipStartMs = performance.now();
-    g_realtimeSkipCount++;
-    console.warn(
-      '[' +
-        getCurrentDate() +
-        '][W.Decoder][RealtimeGuard][RTP] 墙钟延迟≈' +
-        lagMs.toFixed(0) +
-        'ms > ' +
-        REALTIME_WALL_LAG_MS +
-        'ms, 丢旧帧跳到关键帧, cid:' +
-        g_cid,
-    );
-    return true;
+    g_realtimeSkipStartMs = nowMs;
   }
-  return false;
+  g_realtimeSkipCount++;
+  return true;
 }
 
-// RTP入口实时性保护：在 onmessage 收包处调用，返回 true 表示丢弃该包（不入队）。
-function realtimeRtpInputGuard(pkt) {
+/** 诊断只随调试开关启用。沿用原消息、字段、两秒节奏，端口退出不妨碍媒体收尾。 */
+function reportVideoBacklog(packet, nowMs) {
+  const lagMs = realtimeRtpWallLagMs(packet, nowMs);
+  if (nowMs - g_diagLastPostMs <= 2000) return;
+  g_diagLastPostMs = nowMs;
   try {
-    if (!isVideoRtpPacket(pkt)) return false;
-    const lagMs = realtimeRtpWallLagMs(pkt);
-    // 诊断上报仅调试模式开启，避免主线程无消费方时的常驻消息
-    const nowDiag = performance.now();
-    if (bDebugFlag && nowDiag - g_diagLastPostMs > 2000) {
-      g_diagLastPostMs = nowDiag;
-      try {
-        self.postMessage({
-          type: ACTION_MSG_TYPE.DATA_TYPE.REALTIME_DIAG,
-          cid: g_cid,
-          buf: g_rtpCacheBuffer.length,
-          inLag: Math.round(lagMs),
-          drLag: Math.round(g_diagLastDrainLagMs),
-          q:
-            null !== webVideoCodecsDecoder && webVideoCodecsDecoder.getDecodeQueueSize
-              ? webVideoCodecsDecoder.getDecodeQueueSize()
-              : -1,
-          skip: g_realtimeSkipCount,
-          drop: g_realtimeDropCount,
-          dropping: g_realtimeDropping,
-          skipToKey: g_realtimeSkipToKey,
-        });
-      } catch {
-        /* 诊断失败不得阻塞解码，未识别的包继续由原解码器处理。 */
-      }
+    self.postMessage({
+      type: ACTION_MSG_TYPE.DATA_TYPE.REALTIME_DIAG,
+      cid: g_cid,
+      buf: g_rtpCacheBuffer.length,
+      inLag: Math.round(lagMs),
+      drLag: Math.round(g_diagLastDrainLagMs),
+      q: webVideoCodecsDecoder?.getDecodeQueueSize?.() ?? -1,
+      skip: g_realtimeSkipCount,
+      drop: g_realtimeDropCount,
+      dropping: g_realtimeDropping,
+      skipToKey: g_realtimeSkipToKey,
+    });
+  } catch {
+    // 调试接收方可能先于解码线程停止。
+  }
+}
+
+/**
+ * 将两只线程各自的 timeOrigin 与 performance.now() 相加，两个单调时刻之差才是实际等待毫秒数。
+ * 旧端口不带此值时，仅依赖已有的真实解码积压与队列水位，不能用发送端时间猜测。
+ */
+function realtimeRtpInputGuard(packet, receivedAtMs) {
+  const timestamp = rtpTimestamp(packet);
+  const first = timestamp !== g_rtpNewFrameTimestamp;
+  if (!first && !g_realtimeSkipToKey && !g_realtimePassKeyFrame) return false;
+  const nowMs = performance.now();
+  const role = videoPacketRole(packet);
+  let waitMs = 0;
+  let overloaded = false;
+  if (first) {
+    // 新时间戳说明前一张已结束，某些设备不置 marker，不能让跨帧的透传状态阻塞健康检查。
+    if (g_realtimePassKeyFrame) passKeyFramePacket(packet, true, nowMs);
+    g_rtpNewFrameTimestamp = timestamp;
+    if (bDebugFlag) reportVideoBacklog(packet, nowMs);
+    if (Number.isFinite(receivedAtMs)) {
+      const elapsed = performance.timeOrigin + nowMs - receivedAtMs;
+      if (Number.isFinite(elapsed) && elapsed > 0) waitMs = elapsed;
     }
-    return realtimeRtpDropDecision(pkt, lagMs);
-  } catch {
-    /* 诊断失败不得阻塞解码，未识别的包继续由原解码器处理。 */
+    overloaded = adaptiveFrameSampleCalculate(timestamp, role);
   }
-  return false;
+  return realtimeRtpDropDecision(packet, waitMs, role, nowMs, overloaded);
 }
 
-// RTP drain 实时性保护：兜底定时器饥饿导致 g_rtpCacheBuffer 内包变陈旧的场景。
-function realtimeRtpDrainGuard(pkt) {
-  try {
-    if (!isVideoRtpPacket(pkt)) return false;
-    const lagMs = realtimeRtpWallLagMs(pkt);
-    g_diagLastDrainLagMs = lagMs;
-    return realtimeRtpDropDecision(pkt, lagMs);
-  } catch {
-    /* 诊断失败不得阻塞解码，未识别的包继续由原解码器处理。 */
-  }
-  return false;
-}
-
-// RTP缓存排水：同步排空队列，逐个送 wasm 组帧（H264/H265 共用）；超长包丢弃（wasm 内部缓冲固定 1500 且无边界检查）
-// 注意：必须在收包处同步调用，不能依赖 setTimeout——后台标签页/Worker 的定时器会被浏览器节流，
-// 会导致队列只进不出、内存无界增长直至 OOM。
+/**
+ * 收包回调内同步交出 WASM 输入。后台标签页的定时器可能长期被节流，不另建循环。
+ * 输入已经在唯一入口按整帧作过判断，出队时不能用同一个时钟偏差再次截断这张图。
+ */
 function drainRtpCacheBuffer() {
   if (null == wasmInstance) return;
   let drained = 0;
@@ -213,11 +190,11 @@ function drainRtpCacheBuffer() {
       );
       continue;
     }
-    if (realtimeRtpDrainGuard(rtpData)) continue;
-    // 恢复流程会把全局 wasmInstance 置空，这里用局部引用，保证触发恢复后 finally 仍能正确释放
+    if (bDebugFlag) g_diagLastDrainLagMs = realtimeRtpWallLagMs(rtpData);
+    // 传入当前实例，恢复中即使全局被清空，旧输入区仍按借用它的堆释放。
     const inst = wasmInstance;
     try {
-      icpDecoderLifecycle.withCodecInput(inst, rtpData, (ptr, bytes) => inst._PushVideoRTPPacket(g_cid, ptr, bytes));
+      decoderInput.push(inst, g_cid, rtpData);
       g_rtpPushErrCount = 0;
     } catch (e) {
       // 单包失败继续处理后续包；连续失败说明 wasm 实例已不可用，接入统一恢复通道

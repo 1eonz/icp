@@ -57,10 +57,20 @@ function calcDecodeBacklogTs() {
   return icpDecoderLifecycle.videoBacklogTicks(g_beforeDecodeTimestamp, g_afterDecodeTimestamp);
 }
 
-/** 3 秒进入、0.8 秒恢复。中间区间保留上次判定，避免解码器在临界积压时反复抽帧。 */
-function adaptiveFrameSampleCalculate(timestamp) {
-  if (g_iDecodeType === 1) g_beforeDecodeTimestamp = timestamp;
+/**
+ * H.264 和 H.265 共用 3 秒进入、0.8 秒恢复的迟滞区间。只比较已经送入的上一帧与最近输出，
+ * 不能拿刚从网络收到的新时标先做减法，否则暂停或切换发送端基准的第一帧会造成虚假积压。
+ * 26 张的抽帧限制只在确有积压时生效，没有压力不限定关键帧之间的画面数。
+ */
+function adaptiveFrameSampleCalculate(timestamp, role) {
   const ticks = calcDecodeBacklogTs();
-  if (ticks > G_DECODE_BACKLOG_TS) g_PFrameMaxShowCount = 26;
-  else if (ticks < G_DECODE_BACKLOG_RESUME_TS) g_PFrameMaxShowCount = 500;
+  if (g_iDecodeType === 1) g_beforeDecodeTimestamp = timestamp;
+  if (ticks > G_DECODE_BACKLOG_TS || g_rtpCacheBuffer.length >= G_RTP_BACKLOG_DROP_WATERMARK) g_backlogDropping = true;
+  else if (ticks < G_DECODE_BACKLOG_RESUME_TS) g_backlogDropping = false;
+  if (role !== RTP_PREDICTED) {
+    g_keyFrameFllowCount = 0;
+    return false;
+  }
+  g_keyFrameFllowCount = Math.min(G_BACKLOG_PREDICTED_LIMIT, g_keyFrameFllowCount + 1);
+  return g_backlogDropping && g_keyFrameFllowCount >= G_BACKLOG_PREDICTED_LIMIT;
 }

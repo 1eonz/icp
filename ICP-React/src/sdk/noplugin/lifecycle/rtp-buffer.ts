@@ -7,7 +7,7 @@ type AudioPacket = { bytes: ArrayBuffer; receivedMs: number };
 const maxAudioPackets = 10; // 常用 20 ms 一包，额外用真实到达时间约束低包率输入。
 const maxAudioAgeMs = 200;
 
-/** 冷启动时保留最近的短语音，避免把几秒钟积压当成正常音频连续播出。每次更换端口都要清空旧包。 */
+/** 冷启动和同路恢复共用短语音预算。只在同一连接明确交接时保留，普通换端口必须清空旧包。 */
 export class StartingAudio {
   private packets: AudioPacket[] = [];
 
@@ -18,13 +18,35 @@ export class StartingAudio {
     this.packets.push({ bytes, receivedMs });
   }
 
-  /** 第一次收到解码就绪 11 就补投，不依赖下一份网络数据。先清空再转移，避免发送异常后重复消费。 */
-  flush(nowMs: number, send: (bytes: ArrayBuffer) => void) {
+  /** 取走仍在 200 ms 内的包。跨线程交接用同源绝对单调时刻，不能以换端时间延长旧包有效期。 */
+  takeFresh(nowMs: number) {
     const packets = this.packets;
     this.packets = [];
-    for (const packet of packets) {
-      if (nowMs - packet.receivedMs <= maxAudioAgeMs) send(packet.bytes);
+    return packets.filter(({ receivedMs }) => nowMs - receivedMs <= maxAudioAgeMs);
+  }
+
+  /** 第一次收到解码就绪 11 就补投，不依赖下一份网络数据。先清空再转移，避免发送异常后重复消费。 */
+  flush(nowMs: number, send: (bytes: ArrayBuffer, receivedMs: number) => void) {
+    for (const packet of this.takeFresh(nowMs)) send(packet.bytes, packet.receivedMs);
+  }
+
+  /**
+   * 只接受退役解码端一次性交回的早期语音，先放旧包，再放暂停后本端新到的包。两批总数仍不能超过十包。
+   * 限长并复核类型，防止错误的控制消息带入视频、异常尺寸或远期时刻。最终发送前再次按实际年龄筛选。
+   */
+  prependReturned(earlier: AudioPacket[], nowMs: number) {
+    if (!Array.isArray(earlier) || earlier.length > maxAudioPackets) return;
+    const newer = this.packets;
+    this.packets = [];
+    for (const packet of earlier) {
+      if (!packet || !(packet.bytes instanceof ArrayBuffer) || !Number.isFinite(packet.receivedMs)) continue;
+      const { bytes, receivedMs } = packet;
+      if (receivedMs > nowMs || nowMs - receivedMs > maxAudioAgeMs) continue;
+      const type = new Uint8Array(bytes)[1];
+      if (type === undefined || ![0, 8, 114].includes(type & 0x7f)) continue;
+      this.hold(bytes, receivedMs);
     }
+    for (const packet of newer) this.hold(packet.bytes, packet.receivedMs);
   }
 
   /** 端口重建、停止和错误退出共用。 */
@@ -42,7 +64,8 @@ interface Frame {
 }
 
 interface VideoOutput {
-  send: (bytes: ArrayBuffer, timestamp: number) => void;
+  // 只在每帧首片附带接收时刻。第二个参数仍为 RTP 时间戳，第三个参数仅供同源专用线程测量等待。
+  send: (bytes: ArrayBuffer, timestamp: number, receivedAtMs?: number) => void;
   waitKeyFrame: () => void;
 }
 
@@ -160,7 +183,12 @@ export class VideoPackets {
           this.waitingForKey = false;
         }
         const frame = this.take();
-        for (const packet of frame.packets) this.output.send(packet.buffer, frame.timestamp);
+        // 不同 Worker 的 performance.now() 原点不同。加回各自 timeOrigin，才能量到排队和跨线程调度。
+        // 后续分片复用首片的决策，不能增加逐包消息或把时间写入 RTP 头。
+        const receivedAtMs = performance.timeOrigin + frame.receivedMs;
+        for (let i = 0; i < frame.packets.length; i++) {
+          this.output.send(frame.packets[i]!.buffer, frame.timestamp, i === 0 ? receivedAtMs : undefined);
+        }
       }
     } catch {
       // 发送中断不能重放已转移的分片；原线程的关闭或恢复命令仍负责最终收尾。

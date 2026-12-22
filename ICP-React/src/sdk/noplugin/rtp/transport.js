@@ -40,7 +40,7 @@ self.onmessage = async function MessageHander(event) {
     case ACTION_MSG_TYPE.DATA_TYPE.INIT_MESSAGE_CHANNEL: {
       // 创建rtp首包与解码之间的channel message通道， 方便后续数据传输
       console.log('[' + getCurrentDate() + '][rtp.handle.worker] init message channel.');
-      attachDecoder(event.data.port);
+      attachDecoder(event.data.port, event.data.resumeAudio === true);
       break;
     }
     case ACTION_MSG_TYPE.DATA_TYPE.CREATE_WEBSOCKET_TO_BDC: {
@@ -112,6 +112,7 @@ self.onmessage = async function MessageHander(event) {
     case ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP: {
       console.log('[' + getCurrentDate() + '][rtp.handle.worker] stop.', event.data);
       startingAudio.clear();
+      g_decoderHandoff = null;
       if (g_rtpQueue) {
         g_rtpQueue.destroy();
       }

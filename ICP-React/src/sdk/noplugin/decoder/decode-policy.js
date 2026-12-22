@@ -36,7 +36,8 @@ const initWebCodecsDecoder = async () => {
   const config = {
     onDecodeError: (error) => {
       if (error?.restart) {
-        g_isKeyFrameExtracted = false;
+        // 异常前未配对的参数集只属于旧解码器，不能作为新一代的首个访问点。
+        previewAccess.reset();
         // 解码器随后由 SDK 重建，新解码器要等到下一个关键帧才出帧。看门狗的出帧基线同步复位，
         // 否则会按重建前最后一次出帧的时间判定"解码停滞"，在等待关键帧期间就把这一路降级到软解。
         // 同时记下报错时刻，让重建后的宽限期从报错时就开始（GPU 进程无响应时，重建本身也会被延迟）
@@ -171,6 +172,8 @@ const triggerDegrade = async (reason) => {
       // 重建期间暂停喂帧，避免 decoder 已关闭而短暂异常
       if (null != webVideoCodecsDecoder) {
         webVideoCodecsDecoder.readyFlag = false;
+        // 旧硬解尚未用掉的参数不能交给另一只解码器，新一代从自己的码流开始建立参数。
+        previewAccess.reset();
       }
       const ok = null != webVideoCodecsDecoder && (await webVideoCodecsDecoder.degradeToSoftware());
       // 探测期间可能发生挂断或同线程恢复，旧结果不能触发新会话降档、恢复或通知。

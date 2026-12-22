@@ -4,7 +4,8 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { test, expect } from '@playwright/test';
-import { cameraPair, integratedPageCodec } from '../../build/camera-pair';
+import { cameraPair } from '../../build/camera-pair';
+import { sessionCodecs, sessionMetrics } from '../../build/session-codec';
 import { verifiedWorker } from '../../build/wasm-pair';
 import { sha256 } from '../../build/runtime';
 import { playerPath } from '../../build/player-candidate';
@@ -46,9 +47,19 @@ if (process.env.ICP_TEST_CAMERA === '1') {
     const integrated = process.env.ICP_TEST_INTEGRATED === '1';
     const metrics = !integrated || process.env.ICP_NATIVE_METRICS === '1';
     const groups = metrics ? (['original', 'before', measured, runtime] as const) : (['original', runtime] as const);
+    /** 计量件只用于显式对照。当前组合不能借用上一批计量结果，临时目录也必须通过八组核对。 */
+    function selectPair(name: (typeof groups)[number]) {
+      if (name === 'original') return original();
+      if (integrated && name === runtime) return sessionCodecs().page;
+      if (integrated && name === measured) {
+        const folder = process.env.ICP_SESSION_PAIRS;
+        if (!folder) throw new Error('原生计量需指定本次复编目录 ICP_SESSION_PAIRS');
+        return sessionMetrics(folder);
+      }
+      return cameraPair(name);
+    }
     for (const name of groups) {
-      const { glue, binary } =
-        name === 'original' ? original() : integrated && name === runtime ? integratedPageCodec() : cameraPair(name);
+      const { glue, binary } = selectPair(name);
       versions[name] = { script: sha256(glue), binary: sha256(binary) };
       const url = new URL('isolate/' + name + '/sdk.js', baseURL!).href;
       await page.route(url, (route) => route.fulfill({ body: glue, contentType: 'text/javascript' }));

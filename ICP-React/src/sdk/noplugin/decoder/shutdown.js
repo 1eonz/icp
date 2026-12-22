@@ -6,6 +6,7 @@
 /** 同一线程恢复后从首帧重新校时。序号只递增，避免恢复前旧 130/131 解锁恢复后的新帧。 */
 function clearDecoderFlow() {
   g_rtpCacheBuffer.length = 0;
+  previewAccess.reset();
   g_realtimeDropping = false;
   g_missingReference = false;
   g_realtimeDropCount = 0;
@@ -18,9 +19,11 @@ function clearDecoderFlow() {
   g_wallAnchorMs = g_wallAnchorRtpTs = 0;
   g_beforeDecodeTimestamp = 0;
   g_afterDecodeTimestamp = g_rtpNewFrameTimestamp = undefined;
-  g_keyFrameRtpFlag = g_backlogDropping = g_isKeyFrameExtracted = false;
+  g_backlogDropping = false;
   g_keyFrameFllowCount = 0;
-  g_PFrameMaxShowCount = 500;
+  // 每代首次收到的 110 重新建立诊断原点，不沿用故障前的排队统计。
+  g_diagLastDrainLagMs = -1;
+  g_diagLastPostMs = 0;
   g_yuvInFlight = g_demuxInFlight = false;
   g_yuvInFlightSince = g_demuxInFlightSince = 0;
   g_yuvStatTime = g_demuxStatTime = 0;
@@ -61,6 +64,12 @@ async function shutdownDecoder(event) {
   } catch {
     completed = false;
   } finally {
+    // 旧堆异常时释放也可能失败，仍需继续停止线程、复位并回复本次停止确认。
+    try {
+      decoderInput.release();
+    } catch {
+      completed = false;
+    }
     // 必须等原生解析器退出后再终止其依赖线程。超时仍由页面的独立计时器终止整只 Worker。
     pthreadResetHold();
     pthreadTerminateAll(children);
@@ -83,8 +92,11 @@ const guardedDecoderCommand = icpDecoderLifecycle.guardDecoderShutdown(self.onme
 self.onmessage = function handleDecoderCommand(event) {
   if (event.data?.type === ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP && event.ports?.length) {
     g_decoderRetiring = true;
+    // 挂断优先，不能让在途确认随后触发 133 重建，同一次停止仍走原来的私有确认端口。
+    cancelAudioHandoff?.();
     // 不等 8 秒加载预算才退出。直接唤醒还在等共享结果的本路，另一线程可继续使用相同下载。
     decoderModules.stop();
   }
+  if (g_decoderRetiring && event.data?.type !== ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP) return Promise.resolve();
   return guardedDecoderCommand.call(this, event);
 };

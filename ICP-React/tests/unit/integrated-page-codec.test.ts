@@ -187,3 +187,82 @@ test('内联编译不用网络，失败时即使胶水仍在等待也会拒绝�
     fetch.mockRestore();
   }
 });
+
+/**
+ * 使用同一整数 cid 的两个窗口。函数表地址、底层第三个参数和共享堆都相同，
+ * 仍须由私有会话号隔离原生状态，由当前送包栈隔离回调。回调挂断和抛错时原生栈必须正常结束。
+ */
+test('私有会话按播放器分配，原编号不变，停止与同步重开互不影响', () => {
+  const codecs = createPageCodecs();
+  const a = heap();
+  const submit = vi.fn((_owner: number, _mode: number, cid: number, pointer: number, size: number) => {
+    a.registered.get(2)!(pointer, size, cid);
+    a.order.push('本路送包已返回');
+  });
+  const release = vi.fn();
+  const wasm = { ...a.wasm, _PushPageRTPPacket: submit, _StopPageRTPParse: release };
+  codecs.prepare(wasm, Promise.resolve(wasm));
+  expect(wasm).not.toHaveProperty('_PushPageRTPPacket');
+  expect(wasm).not.toHaveProperty('_StopPageRTPParse');
+  const first = open('007');
+  const second = open(7);
+  const next = open('007');
+  codecs.activate(wasm, first);
+  codecs.activate(wasm, second);
+  const error = new Error('业务回调错误');
+  first.handleAudioData.mockImplementationOnce(() => {
+    first.stopStatus = true;
+    codecs.release(wasm, first);
+    codecs.activate(wasm, next);
+    codecs.pushPacket(wasm, next, 11, 320);
+    throw error;
+  });
+  expect(() => codecs.pushPacket(wasm, first, 10, 320)).toThrow(error);
+  expect(a.order).toEqual(['本路送包已返回', '本路送包已返回']);
+  codecs.pushPacket(wasm, second, 12, 320);
+  codecs.pushPacket(wasm, next, 13, 320);
+  codecs.pushPacket(wasm, first, 14, 320);
+  expect(submit.mock.calls).toEqual([
+    [1, 1, 7, 10, 320],
+    [2, 1, 7, 11, 320],
+    [3, 1, 7, 12, 320],
+    [2, 1, 7, 13, 320],
+  ]);
+  expect(first.handleAudioData.mock.calls).toEqual([[10, 320, 7]]);
+  expect(second.handleAudioData.mock.calls).toEqual([[12, 320, 7]]);
+  expect(next.handleAudioData.mock.calls).toEqual([
+    [11, 320, 7],
+    [13, 320, 7],
+  ]);
+  expect(codecs.takeQueue(wasm, next, false)).toBe(false);
+  codecs.release(wasm, first);
+  codecs.release(wasm, next);
+  codecs.release(wasm, second);
+  expect(release.mock.calls).toEqual([
+    [1, 7],
+    [2, 7],
+    [3, 7],
+  ]);
+  expect(a.stop).not.toHaveBeenCalled();
+  expect(a.retire).toHaveBeenCalledOnce();
+});
+
+/** 外部预热实例仍以原三参、原对象直接调用。不能给它增补或替换私有原生方法。 */
+test('宿主预热模块同样按送包路由，未注册的播放器不能借用当前消费者', () => {
+  const codecs = createPageCodecs();
+  const a = heap();
+  const original = a.wasm._PushVideoRTPPacket;
+  const first = open(1);
+  const second = open(2);
+  codecs.activate(a.wasm, first);
+  codecs.activate(a.wasm, second);
+  codecs.pushPacket(a.wasm, first, 11, 320);
+  codecs.pushPacket(a.wasm, second, 12, 320);
+  codecs.release(a.wasm, first);
+  codecs.pushPacket(a.wasm, first, 13, 320);
+  codecs.release(a.wasm, second);
+  expect(first.handleAudioData).toHaveBeenCalledOnce();
+  expect(second.handleAudioData).toHaveBeenCalledOnce();
+  expect(a.wasm._PushVideoRTPPacket).toBe(original);
+  expect(a.initialize).toHaveBeenCalledTimes(2);
+});

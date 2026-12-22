@@ -6,6 +6,7 @@ import { writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { targets, sha256 } from '../../build/runtime';
 import { playerPath } from '../../build/player-candidate';
+import { sessionWorkerSignatures } from '../../build/session-codec';
 import { workerBuild, workerSignatures } from '../../build/wasm-pair';
 import { bridgeFiles } from '../../build/media-candidate';
 import { mediaMessages } from '../../src/sdk/protocol/media-messages';
@@ -45,7 +46,8 @@ if (process.env.ICP_TEST_SPEECH === '1') {
 test('@media-candidate 只允许多窗口清单响应变化，保留旧入口与独立 UMP', async ({ request }) => {
   test.setTimeout(90_000);
   const selected = workerBuild(process.env.ICP_TEST_WASM || 'original');
-  const pair = workerSignatures(selected);
+  // 第一阶段与历史 rtp 都采用 64 MiB 和同一组包规则，按清单分别验证真实胶水及二进制。
+  const pair = process.env.ICP_TEST_INTEGRATED === '1' ? sessionWorkerSignatures() : workerSignatures(selected);
   // 独立 SDK 会提供完整 37 项，组合只提供改件。两类服务器都应返回本次选定的真实字节。
   const expected = JSON.parse(process.env.ICP_TEST_FILES!) as Record<string, string>;
   const changed = new Set([playerPath]);

@@ -8,14 +8,13 @@ import { Script } from 'node:vm';
 import { build, type Plugin } from 'vite';
 import { checkMediaRoutes, checkVersion, inspectMediaMessages } from '../media-protocol.ts';
 import { project, sha256, targets, verifyResource, within } from '../runtime.ts';
-import { integratedPageCodec } from '../camera-pair.ts';
-import { integratedWorker } from '../wasm-pair.ts';
+import { sessionCodecs } from '../session-codec.ts';
 import { legacySources, readSource } from './sources.ts';
 
 const root = within(project, 'src/sdk/noplugin');
 const base = 'sdk/multi/js/';
 
-type PagePair = ReturnType<typeof integratedPageCodec>;
+type PagePair = ReturnType<typeof sessionCodecs>['page'];
 
 /**
  * 两个虚拟模块只读取已验过的字节，避免 Vite 对胶水里的相对 sdk.wasm 再走一次文件查找。
@@ -111,7 +110,8 @@ export async function compileIntegrated() {
     legacy.pageBinaryHash !== 'fbbbb9ed0e3b33058cec7ecb376dcab6b50fe3dbdf6f9ee20bb2020497630ae7'
   )
     throw new Error('旧页端编解码模块已变化，须重新比对原生接口和回环输出');
-  const codec = integratedPageCodec();
+  // 两个角色来自同一批复编核验。页端私有会话不能进入独占解码线程，计量件也不能进入组合包。
+  const { page: codec, worker } = sessionCodecs();
   const player = await compileModule('player/main.js', codec);
   checkInlineWasm(player, sha256(codec.binary));
   for (const [label, text] of Object.entries({ page, worker: legacy.worker, transport })) {
@@ -135,7 +135,8 @@ export async function compileIntegrated() {
     [base + 'worker/rtp.handle.worker.js', Buffer.from(transport)],
     [base + 'worker/video.play.worker.js', Buffer.from(decoder)],
     [base + 'worker/webcodecs.js', readSource(root, 'decoder/webcodecs.js')],
-    ...integratedWorker(),
+    [base + 'worker/wasm/sdk.js', worker.glue],
+    [base + 'worker/wasm/sdk.wasm', worker.binary],
   ]);
   const files = [...data].map(([path, value]) => ({
     path,
@@ -157,6 +158,14 @@ export async function compileIntegrated() {
       'monitor-recovery-original-cid',
       'decoder-module-per-page',
       'decoder-recovery-audio',
+      'decoder-replacement-audio',
+      'worker-rtp-input-reuse',
+      'video-queue-clock',
+      'preview-random-access',
+      'page-decoder-input-owner',
+      'page-decoder-session',
+      'page-rtp-bounded',
+      'lazy-codec-context',
       'worker-rtp-64',
       'page-codec-64-retire',
       'pcm-transfer',

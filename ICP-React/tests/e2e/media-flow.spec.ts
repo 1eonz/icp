@@ -31,6 +31,7 @@ import { mediaMessages } from '../../src/sdk/protocol/media-messages';
 import { sha256 } from '../../build/runtime';
 import { prepareRetirement, retirementOptions, retireCalls } from './retire-calls';
 import { type DegradeProbe, type FallbackPage, installFallbackFrames } from './fallback-frames';
+import { sessionWorkerSignatures } from '../../build/session-codec';
 import { workerBuild, workerInitialMiB, workerSignatures } from '../../build/wasm-pair';
 import { installOpeningRelease } from '../../src/runtime/media/opening-release';
 import { fixtureScript, withFeedClock, withFrameOwner, withOpeningChecks, withSdkStop } from './media-fixture';
@@ -2452,7 +2453,10 @@ test(stabilityTitle, async ({ page, browser, browserName, baseURL }) => {
   const processSession = browserName === 'chromium' ? await browser.newBrowserCDPSession() : null;
   const rows: Awaited<ReturnType<typeof snapshot>>[] = [];
   // files 为只读基线，实际替换的两个响应另列整份摘要。只在显式实验时采样线性内存。
-  const workerFiles = wasm ? Object.fromEntries(workerSignatures(wasm)) : undefined;
+  // 组合沿用 RTP 分档标签，实际响应来自本轮按需解码供件。不能把历史对照的摘要写进新报告。
+  const workerFiles = wasm
+    ? Object.fromEntries(integrated ? sessionWorkerSignatures() : workerSignatures(wasm))
+    : undefined;
   const config = {
     ...environment(page),
     mode,

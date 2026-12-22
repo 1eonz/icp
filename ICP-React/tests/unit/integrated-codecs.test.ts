@@ -5,6 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { afterEach, expect, test, vi } from 'vitest';
+import { PreviewAccess } from '@/sdk/noplugin/lifecycle/preview-access';
 import { library, manifestPath, readSource, versionRoot, type Snapshot } from '../../build/integrated/sources';
 
 /** 构建时此文件由 Vite 原文内联。单元测试直接执行相同的处理器注册代码。 */
@@ -149,7 +150,8 @@ test.each([true, false])('浏览器关闭后的重建结果为 %s，等待期间
 
 test('调试与视频透传各只转移当前帧，原堆可继续读写，旧字段和有符号类型不变', () => {
   const input = new Int8Array(65536);
-  input.set([0, 0, 0, 1, 103, -3, 12, 108], 330);
+  // 参数集与独立图像同一访问单元。只有参数集的情况另测不送预览。
+  input.set([0, 0, 0, 1, 103, -3, 12, 108, 0, 0, 1, 101, 42], 330);
   const messages: { type: number; data?: Int8Array; videodata?: Int8Array; cid?: number; format?: string }[] = [];
   const decode = vi.fn();
   const scope = {
@@ -158,13 +160,13 @@ test('调试与视频透传各只转移当前帧，原堆可继续读写，旧�
     Uint8Array,
     Int8Array,
     ArrayBuffer,
+    icpDecoderLifecycle: { PreviewAccess },
     PROMISE_KEY_FRAME_TYPE_H264: 7,
     PROMISE_KEY_FRAME_TYPE_H265: 64,
     g_firstDemuxMs: 0,
     g_lastDemuxMs: 0,
     g_beforeDecodeTimestamp: 0,
     g_videoPtType: 102,
-    g_isKeyFrameExtracted: false,
     g_firstKeyFrameFedMs: 0,
     g_waitKeyFrame: false,
     g_realtimeDropping: false,
@@ -182,15 +184,15 @@ test('调试与视频透传各只转移当前帧，原堆可继续读写，旧�
     },
   };
   const code = readFileSync('src/sdk/noplugin/decoder/demux.js', 'utf8');
-  runInNewContext(code + '\nhandleDemuxData(330,8,7,66000);', scope);
+  runInNewContext(code + '\nhandleDemuxData(330,13,7,66000);', scope);
   expect(decode).toHaveBeenCalledOnce();
   expect(messages).toHaveLength(2);
   expect(messages[1]).toMatchObject({ cid: 9, format: 'H264' });
   input.fill(0);
   for (const frame of [messages[0]!.videodata!, messages[1]!.data!]) {
     expect(frame).toBeInstanceOf(Int8Array);
-    expect(frame.buffer.byteLength).toBe(8);
-    expect([...frame]).toEqual([0, 0, 0, 1, 103, -3, 12, 108]);
+    expect(frame.buffer.byteLength).toBe(13);
+    expect([...frame]).toEqual([0, 0, 0, 1, 103, -3, 12, 108, 0, 0, 1, 101, 42]);
   }
   expect(input.buffer.byteLength).toBe(65536);
 });

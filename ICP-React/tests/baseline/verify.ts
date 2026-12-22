@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { checkMedia } from './media.ts';
 import { checkCallbacks, checkDecode } from './messages.ts';
 import { prepareSdkRuntime } from '../../build/sdk-runtime.ts';
-import { integratedPageCodec } from '../../build/camera-pair.ts';
+import { sessionCodecs } from '../../build/session-codec.ts';
 
 const root = new URL('../../../eSDK_JS/', import.meta.url);
 const plugin = 'JS_SDK/NoPlugin/';
@@ -28,7 +28,7 @@ const player = integrated ? integrated.get(prefix + 'msp-plugin.js')!.toString()
 if (integrated) {
   // 组合按原始字节编译，不能让浏览器以整条 Base64 为脚本 URL 再次拉取。
   const inline = player.match(/["'](AGFzbQ[A-Za-z0-9+/=]+)["']/)?.[1];
-  assert.ok(inline && Buffer.from(inline, 'base64').equals(integratedPageCodec().binary));
+  assert.ok(inline && Buffer.from(inline, 'base64').equals(sessionCodecs().page.binary));
   assert.ok(!player.includes('data:application/wasm;base64,AGFzbQ'));
 } else {
   const inline = player.match(/data:application\/wasm;base64,([A-Za-z0-9+/=]+)/)?.[1];

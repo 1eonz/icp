@@ -97,3 +97,50 @@ test('透传中同步换代和抛错不改变后续路由，另一模块独立�
   other.table[1]!(7, 8, 9);
   expect(peer.handleAudioData.mock.calls).toEqual([[7, 8, 9]]);
 });
+
+/** 即使第三个参数的数值相同，原生栈和 JavaScript 栈的嵌套关系也必须一致，不能依赖编号反查。 */
+test('同堆交错送包、嵌套异常与回调中换代都只投递给当前送包实例', () => {
+  const callbacks = createDecoderCallbacks();
+  const wasm = decoder();
+  const a = player(1);
+  const b = player(0);
+  const next = player(1);
+  callbacks.activate(wasm, a);
+  callbacks.activate(wasm, b);
+  const audio = wasm.table[1]!;
+  const err = new Error('内层业务拒收');
+  callbacks.withInput(wasm, a, () => {
+    audio(1, 320, 7);
+    expect(() =>
+      callbacks.withInput(wasm, b, () => {
+        audio(2, 320, 7);
+        throw err;
+      }),
+    ).toThrow(err);
+    audio(3, 320, 7);
+    wasm.table[0]!(1, 2, 3, 4, 5, 6);
+    wasm.table[2]!(7, 8, 9, 10);
+    callbacks.release(wasm, a);
+    callbacks.activate(wasm, next);
+    callbacks.withInput(wasm, next, () => audio(4, 320, 7));
+    // 外层已经挂断。不能因它没有有效接收者就回退给新激活的同号实例。
+    audio(5, 320, 7);
+  });
+  const skipped = vi.fn();
+  callbacks.withInput(wasm, a, skipped);
+  expect(skipped).not.toHaveBeenCalled();
+  audio(6, 320, 7);
+  expect(a.handleYUVData).toHaveBeenCalledExactlyOnceWith(1, 2, 3, 4, 5, 6);
+  expect(a.handleDemuxData).toHaveBeenCalledExactlyOnceWith(7, 8, 9, 10);
+  expect(a.handleAudioData.mock.calls).toEqual([
+    [1, 320, 7],
+    [3, 320, 7],
+  ]);
+  expect(b.handleAudioData.mock.calls).toEqual([[2, 320, 7]]);
+  expect(next.handleAudioData.mock.calls).toEqual([
+    [4, 320, 7],
+    [6, 320, 7],
+  ]);
+  expect(wasm.addFunction).toHaveBeenCalledTimes(3);
+  expect(wasm._InitDecoder).toHaveBeenCalledTimes(3);
+});

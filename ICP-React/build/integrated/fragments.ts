@@ -40,6 +40,7 @@ export const modules = {
     'demux',
     'statistics',
     'input',
+    'handoff',
     'recovery',
     'initialize',
     'commands',

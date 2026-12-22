@@ -8,7 +8,12 @@ import { modules } from '../../build/integrated/fragments';
 import * as transport from '@/sdk/noplugin/lifecycle/transport';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { StartingAudio, videoTimestamp, VideoPackets } from '@/sdk/noplugin/lifecycle/rtp-buffer';
-import { createWorkerCodec, videoBacklogTicks, withCodecInput } from '@/sdk/noplugin/lifecycle/worker-codec';
+import {
+  createWorkerCodec,
+  createRtpInput,
+  videoBacklogTicks,
+  withCodecInput,
+} from '@/sdk/noplugin/lifecycle/worker-codec';
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -52,7 +57,7 @@ test('收包使用无符号网络序，跨过符号位和整圈回绕时按短�
 test.each([true, false])('RTP 追赶时关键帧结束即恢复健康检查，之前已进入跳帧状态 %s', (skipping) => {
   for (const pt of [102, 104]) {
     const scope = {
-      icpDecoderLifecycle: { videoTimestamp },
+      icpDecoderLifecycle: { videoTimestamp, createRtpInput },
       g_videoPtType: pt,
       g_cid: 7,
       g_realtimeSkipToKey: skipping,
@@ -192,6 +197,208 @@ test('冷启动音频取最近十包和 200 毫秒的交集，端口重建不重
   audio.flush(520, accept);
   audio.flush(520, accept);
   expect(played).toHaveLength(11);
+});
+
+/**
+ * 模拟同一 WebSocket 持续送音，第四次故障与页端下发新端口之间存在空隙。
+ * 原端口收到 133 后应暂停下发，新的 11 只能补一次，普通重绑和挂断必须丢弃旧代声音。
+ */
+test.each(['接续', '普通换端口', '挂断', '通知迟到', '替换前未就绪'])(
+  '第四次故障到新解码线程就绪只补本连接的近期音频，%s',
+  async (scenario) => {
+    const source = modules.rtp
+      .map((name) => readFileSync('src/sdk/noplugin/rtp/' + name + '.js', 'utf8'))
+      .join('\n;\n');
+    const self = { onmessage: undefined as unknown as (event: object) => Promise<void> };
+    const receive = runInNewContext(source + '\nreceiveMediaPacket', {
+      self,
+      performance,
+      Uint8Array,
+      ArrayBuffer,
+      console: { log: vi.fn(), error: vi.fn() },
+      icpTransportLifecycle: transport,
+    });
+    /** 真实 MessagePort 的转移只能执行一次。下发后对端只保留标签，发送方不得再读旧包。 */
+    function channel() {
+      const sent: number[] = [];
+      const port = {
+        onmessage: null as null | ((event: { data: { type: number } }) => void),
+        start: vi.fn(),
+        close: vi.fn(),
+        sent,
+        postMessage({ type, data }: { type: number; data: ArrayBuffer }, transfer: ArrayBuffer[]) {
+          expect(type).toBe(110);
+          expect(transfer).toEqual([data]);
+          sent.push(new Uint8Array(structuredClone(data, { transfer }))[12]!);
+        },
+      };
+      return port;
+    }
+    const first = channel();
+    const next = channel();
+    await self.onmessage({ data: { type: 3, port: first } });
+    const old = first.onmessage!;
+    if (scenario !== '替换前未就绪') old({ data: { type: 11 } });
+    /** 三种音频负载分别带或不带 marker。标签递增，用来检出缓冲越界、乱序和重复播音。 */
+    function send(id: number) {
+      const data = new Uint8Array(14);
+      data[0] = 128;
+      data[1] = [0, 8, 114, 128, 136, 242][id % 6]!;
+      data[12] = id;
+      receive({ data: data.buffer });
+      return data.byteLength;
+    }
+    const late = scenario === '通知迟到';
+    const cold = scenario === '替换前未就绪';
+    expect(send(0)).toBe(cold ? 14 : 0);
+    if (!late) {
+      old({ data: { type: 133 } });
+      old({ data: { type: 11 } });
+      for (let i = 1; i <= 3; i++) expect(send(i)).toBe(14);
+      vi.advanceTimersByTime(110);
+      old({ data: { type: 133 } });
+      for (let i = 4; i <= 12; i++) expect(send(i)).toBe(14);
+      vi.advanceTimersByTime(91);
+    }
+    if (scenario === '挂断') {
+      await self.onmessage({ data: { type: 101 } });
+      old({ data: { type: 11 } });
+      expect(first.sent).toEqual([0]);
+      expect(first.close).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+      return;
+    }
+    await self.onmessage({ data: { type: 3, port: next, resumeAudio: scenario !== '普通换端口' } });
+    expect(first.sent).toEqual(cold ? [] : [0]);
+    expect(first.close).toHaveBeenCalledOnce();
+    old({ data: { type: 133 } });
+    old({ data: { type: 11 } });
+    expect(next.sent).toEqual([]);
+    next.onmessage!({ data: { type: 11 } });
+    next.onmessage!({ data: { type: 11 } });
+    old({ data: { type: 133 } });
+    expect(send(13)).toBe(0);
+    const retained = scenario === '接续' || cold;
+    expect(next.sent).toEqual(retained ? [4, 5, 6, 7, 8, 9, 10, 11, 12, 13] : [13]);
+    await self.onmessage({ data: { type: 101 } });
+    expect(next.close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
+
+/**
+ * 用独立的模拟端口交回尚未到达旧解码器的两包。收包线程必须先暂停，再确认，
+ * 合并时使用原接收时刻，不能让已过期的包通过换线程重新获得 200 ms 有效期。
+ */
+test.each(['接续', '普通降档', '确认抛错'])('原收包线程只接收一次交回语音，%s', async (scenario) => {
+  const source = modules.rtp.map((name) => readFileSync('src/sdk/noplugin/rtp/' + name + '.js', 'utf8')).join('\n;\n');
+  const self = { onmessage: undefined as unknown as (event: object) => Promise<void> };
+  const receive = runInNewContext(source + '\nreceiveMediaPacket', {
+    self,
+    performance,
+    Uint8Array,
+    ArrayBuffer,
+    console: { log: vi.fn(), error: vi.fn() },
+    icpTransportLifecycle: transport,
+  });
+  const sent: number[] = [];
+  const phases: string[] = [];
+  /** 模拟真实端口，同步转移当前包。在旧确认失败时不能让异常逃逸到 WebSocket 的错误退出入口。 */
+  function channel() {
+    return {
+      onmessage: null as null | ((event: { data: object }) => void),
+      start: vi.fn(),
+      close: vi.fn(),
+      postMessage(
+        message: { type: number; phase?: string; data: ArrayBuffer; receivedAtMs?: number },
+        transfer: ArrayBuffer[],
+      ) {
+        if (message.type === 133) {
+          phases.push(message.phase!);
+          if (scenario === '确认抛错') throw new Error('已撤销');
+          return;
+        }
+        expect(message.type).toBe(110);
+        expect(message.receivedAtMs).toBeLessThanOrEqual(performance.timeOrigin + performance.now());
+        sent.push(new Uint8Array(structuredClone(message.data, { transfer }))[12]!);
+      },
+    };
+  }
+  /** 固定 13 字节，末字节仅标记顺序。 */
+  function sound(id: number, type = 8) {
+    const bytes = new Uint8Array(13);
+    bytes.set([128, type]);
+    bytes[12] = id;
+    return bytes.buffer;
+  }
+  const old = channel();
+  const next = channel();
+  await self.onmessage({ data: { type: 3, port: old } });
+  const notify = old.onmessage!;
+  notify({ data: { type: 11 } });
+  receive({ data: sound(1) });
+  vi.advanceTimersByTime(250);
+  const now = performance.timeOrigin + performance.now();
+  notify({ data: { type: 133, phase: 'pause' } });
+  notify({ data: { type: 133, phase: 'pause' } });
+  receive({ data: sound(5) });
+  expect(sent).toEqual([1]);
+  const packets = [
+    { bytes: sound(2), receivedMs: now - 195 },
+    { bytes: sound(3, 128), receivedMs: now - 35 },
+    { bytes: sound(4, 114), receivedMs: now - 15 },
+    { bytes: sound(9, 102), receivedMs: now },
+    { bytes: sound(10), receivedMs: now + 10 },
+    { bytes: new ArrayBuffer(1501), receivedMs: now },
+  ];
+  for (let i = 0; i < 2; i++) notify({ data: { type: 133, phase: 'return', packets } });
+  expect(phases).toEqual(['paused', 'stored']);
+  vi.advanceTimersByTime(10);
+  receive({ data: sound(6) });
+  await self.onmessage({ data: { type: 3, port: next, resumeAudio: scenario !== '普通降档' } });
+  receive({ data: sound(7) });
+  notify({ data: { type: 133, phase: 'return', packets } });
+  next.onmessage!({ data: { type: 11 } });
+  receive({ data: sound(8) });
+  expect(sent).toEqual(scenario === '普通降档' ? [1, 7, 8] : [1, 3, 4, 5, 6, 7, 8]);
+  await self.onmessage({ data: { type: 101 } });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+/** 交回和暂停后新收两批合计仍按十包限制，超过协议预算的交回列表不应挤掉新输入。 */
+test('交回包和本端新到包共享一个启动队列上限', () => {
+  const queue = new StartingAudio();
+  const earlier = Array.from({ length: 10 }, (_, index) => {
+    const bytes = packet(index);
+    bytes[1] = 8;
+    return { bytes: bytes.buffer, receivedMs: index * 10 };
+  });
+  for (let i = 10; i < 15; i++) queue.hold(packet(i).buffer, i * 10);
+  queue.prependReturned(earlier, 150);
+  queue.prependReturned([...earlier, ...earlier], 150);
+  const fresh = queue.takeFresh(150);
+  expect(fresh.map((item) => videoTimestamp(new Uint8Array(item.bytes)))).toEqual([5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  expect(queue.takeFresh(150)).toEqual([]);
+});
+
+/** 每帧只携带一次跨 Worker 的绝对单调时刻，第一片即便先等过初始化也保留原到达时刻。 */
+test('视频队列首片携带接收时刻，同一帧的后续分片沿用原消息', () => {
+  const arrivals: (number | undefined)[] = [];
+  const queue = new VideoPackets({
+    send(_bytes, _timestamp, receivedAtMs) {
+      arrivals.push(receivedAtMs);
+    },
+    waitKeyFrame: vi.fn(),
+  });
+  const first = performance.timeOrigin + performance.now();
+  queue.write(packet(100));
+  vi.advanceTimersByTime(80);
+  queue.write(packet(100, true));
+  queue.write(packet(200, true));
+  queue.resume();
+  vi.runAllTimers();
+  expect(arrivals).toEqual([first, undefined, first + 80]);
+  queue.destroy();
 });
 
 test('摄像头和解码并发冷启动共享模块，成功、取消和超时都撤掉计时器', async () => {

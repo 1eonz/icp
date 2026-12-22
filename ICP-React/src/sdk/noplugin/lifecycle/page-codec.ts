@@ -27,6 +27,48 @@ interface Channel {
 }
 
 /**
+ * 原生扩展仅在自产供件启用。编号 0 留给旧接口的直接调用。播放器在第一次送包时才申请本路编号，
+ * 关闭时先删除再调用原生方法，确保上级重入不会注销后来者。编号只在这份堆内有效，不会写入 RTP。
+ */
+function createPacketSessions(wasm: PageModule) {
+  const submit = wasm._PushPageRTPPacket?.bind(wasm);
+  const stop = wasm._StopPageRTPParse?.bind(wasm);
+  if (!submit || !stop) throw new Error('页端会话入口不完整');
+  delete wasm._PushPageRTPPacket;
+  delete wasm._StopPageRTPParse;
+  const owners = new Map<Player, number>();
+  let latest = 0;
+
+  /** 32 位编号循环使用。极长运行跨越一整圈时，跳过仍在用的编号。 */
+  function allocate(player: Player) {
+    let next = (latest + 1) >>> 0;
+    if (!next) next = 1;
+    // 正常分配只递增。回绕后到所有旧路关闭前，始终排除在用编号。
+    while (active.has(next)) next = (next + 1) >>> 0 || 1;
+    latest = next;
+    owners.set(player, next);
+    active.add(next);
+    return next;
+  }
+  const active = new Set<number>();
+  return {
+    /** 每次同步调用仍带入原始 cid 转成的整数。旧透传参数由页面保存，不能用这个值反推播放器。 */
+    push(player: Player, pointer: number, size: number) {
+      const key = owners.get(player) ?? allocate(player);
+      submit(key, player.decodeMode, Number(player.rtpCID) | 0, pointer, size);
+    },
+    /** 所属播放器从未送过包时没有原生状态。重复停止不得再清一次同号队列。 */
+    release(player: Player) {
+      const key = owners.get(player);
+      if (key === undefined) return;
+      owners.delete(player);
+      active.delete(key);
+      stop(key, Number(player.rtpCID) | 0);
+    },
+  };
+}
+
+/**
  * 每份播放器脚本只创建一次。外部提供的预热模块不会经过 prepare，不包装其媒体方法或要求它提供私有释放函数。
  * 通过弱键区分不同的 WASM 堆，停止后仅保留三只可复用的解码函数编号，不在全局保存媒体或回调的强引用。
  */
@@ -36,6 +78,7 @@ export function createPageCodecs() {
   const channels = new WeakMap<DecoderModule, Channel>();
   const captures = new WeakMap<DecoderModule, CaptureTable>();
   const queues = new WeakMap<DecoderModule, Map<number, Player>>();
+  const sessions = new WeakMap<DecoderModule, ReturnType<typeof createPacketSessions>>();
 
   /**
    * 只接入经过构建核验的页端模块。私有释放函数在实例写入旧全局前摘下，ready 保留原工厂的完成语义。
@@ -44,6 +87,7 @@ export function createPageCodecs() {
   function prepare(wasm: PageModule, ready: Promise<unknown>) {
     if (captures.has(wasm)) return;
     if (!wasm._RetirePageDecoder || !wasm._PushVideoRTPPacket) throw new Error('页端模块缺少解码释放能力');
+    if (!!wasm._PushPageRTPPacket !== !!wasm._StopPageRTPParse) throw new Error('页端会话入口不完整');
     native.prepare(wasm);
     wasm.ready ??= ready;
     captures.set(wasm, {
@@ -60,7 +104,8 @@ export function createPageCodecs() {
         }
       },
     });
-    queues.set(wasm, new Map());
+    if (wasm._PushPageRTPPacket) sessions.set(wasm, createPacketSessions(wasm));
+    else queues.set(wasm, new Map());
   }
 
   /** 给摄像头、画布回退和静默保活使用。借入的旧模块继续按原方式直接登记。 */
@@ -100,8 +145,33 @@ export function createPageCodecs() {
     owners.set(key, player);
   }
 
+  /**
+   * 每次播放只借用当前播放器的回调归属。指针在本次同步调用返回后立刻失效。
+   * 此处兼容宿主预热模块，不给其全局对象改方法，也不逐包重新初始化 FFmpeg。
+   */
+  function pushPacket(
+    wasm: DecoderModule & {
+      _StopRTPParse: (cid: number) => void;
+      _PushVideoRTPPacket: (cid: string | number, pointer: number, size: number) => void;
+    },
+    player: Player,
+    pointer: number,
+    size: number,
+  ) {
+    const channel = channels.get(wasm);
+    if (!channel || player.stopStatus) return;
+    callbacks.withInput(channel.table, player, () => {
+      const session = sessions.get(wasm);
+      if (session) return session.push(player, pointer, size);
+      recordPacket(wasm, player);
+      wasm._PushVideoRTPPacket(player.rtpCID, pointer, size);
+    });
+  }
+
   /** 返回是否需要同步释放本路页端组帧队列。旧外部模块沿用旧的软解停止条件。 */
   function takeQueue(wasm: DecoderModule, player: Player, webcodecs: boolean) {
+    // 新供件在 release 中按播放器销毁原生对象。不能重复调用旧的按 cid 清理入口。
+    if (sessions.has(wasm)) return false;
     const owners = queues.get(wasm);
     if (!owners) return !webcodecs;
     const key = Number(player.rtpCID) | 0;
@@ -117,7 +187,18 @@ export function createPageCodecs() {
   function release(wasm: DecoderModule | null, player: Player) {
     if (!wasm) return;
     const channel = channels.get(wasm);
-    if (!channel || !channel.players.delete(player) || channel.current !== player) return;
+    if (!channel || !channel.players.delete(player)) return;
+    try {
+      // 无论这一通是否最后激活，都归还它自己的解码器和尾包。先撤销旧引用，再考虑恢复上一个窗口。
+      sessions.get(wasm)?.release(player);
+    } finally {
+      callbacks.release(channel.table, player);
+      if (channel.current === player) restorePrevious(wasm, channel);
+    }
+  }
+
+  /** 直接调用旧原生入口时仍以最后成功注册的播放器接收。恢复只更换默认配置，不清空其它路的历史。 */
+  function restorePrevious(wasm: DecoderModule, channel: Channel) {
     channel.current = undefined;
     let next: Player | undefined;
     for (const candidate of channel.players) {
@@ -126,12 +207,11 @@ export function createPageCodecs() {
     try {
       if (next) activate(wasm, next);
     } finally {
-      callbacks.release(channel.table, player);
       if (!channel.current) native.release(wasm);
     }
   }
 
-  return { prepare, captureTable, activate, recordPacket, takeQueue, release };
+  return { prepare, captureTable, activate, recordPacket, pushPacket, takeQueue, release };
 }
 
 /** 播放器与采集器在同一个 ESM 模块图内共享，避免初始化和停止分属不同的弱引用表。 */

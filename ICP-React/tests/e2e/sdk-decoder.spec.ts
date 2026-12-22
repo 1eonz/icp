@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import { playerBaseline, playerPath } from '../../build/player-candidate';
 import { installCameraProbe, type CameraProbeWindow } from './camera-probe';
+import { verifyVoiceOwners } from './sdk-voice-owners';
 
 type Decoder = {
   HEAP8: Int8Array;
@@ -375,3 +376,48 @@ test('@media-sdk 纯语音重开、解码回调复用和透传中同步挂断', 
   const registrations = original ? rounds * 3 + 2 : 1;
   expect(result.signatures).toEqual({ viiiiii: registrations, viii: registrations, viiii: registrations });
 });
+
+// 直接比较原样本。两路各 12 包，第二路暂停前六包，重建后再单发 12 包。禁止通过静音掩盖串路。
+if (process.env.ICP_TEST_INTEGRATED === '1') {
+  for (const pt of [0, 8, 114] as const) {
+    test('@media-sdk 多路语音独立送包、暂停与同号重开 PT ' + pt, async ({ page, baseURL }) => {
+      const origin = new URL(baseURL!).origin;
+      const errors: string[] = [];
+      page.on('pageerror', (error) =>
+        errors.push([error.name, error.message, error.stack?.split('\n')[1]].join(' ').slice(0, 230)),
+      );
+      await page
+        .context()
+        .route('**/*', (route) =>
+          new URL(route.request().url()).origin === origin ? route.continue() : route.abort(),
+        );
+      await page.context().routeWebSocket('**/*', (ws) => ws.close());
+      await page.route('**/sdk/multi/owners.html', (route) =>
+        route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }),
+      );
+      await page.goto('sdk/multi/owners.html');
+      // 第二轮整数编号相同，复用同一页端堆继续核对解码历史和回调归属。
+      for (const second of ['0222', '0111']) {
+        const observed = await page.evaluate(verifyVoiceOwners, {
+          url: new URL(playerPath, baseURL!).href,
+          pt,
+          second,
+        });
+        console.log('语音隔离', pt, second, JSON.stringify(observed));
+        expect(observed).toEqual({
+          wrongOwner: 0,
+          wrongPcm: 0,
+          firstMismatch: -1,
+          invalid: 0,
+          feeds: 30,
+          delivered: 36,
+          firstFour: [0, 1, 0, 1],
+          closed: 5,
+        });
+      }
+      // 关闭设备后尚未完成的 suspend/resume 可能在下一轮事件才被拒绝，完整收集浏览器未处理异常。
+      await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 60)));
+      expect(errors).toEqual([]);
+    });
+  }
+}

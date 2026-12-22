@@ -60,6 +60,64 @@ test('独立页端解码器超时后不再配置，旧的具体配置名和业�
   expect(Decoder.formatKey('h264')).not.toBe(Decoder.formatKey('h265'));
 });
 
+/**
+ * 模拟浏览器已关闭旧实例又延迟交付图像和错误的边界。旧帧必须归还，旧错误不能替新一代计数，
+ * 重建、显式排空后也必须重新收到独立画面，不能沿用上一段视频的参考状态。
+ */
+test('独立页端重建前撤销关键帧资格，旧回调不进入下一代', async () => {
+  vi.spyOn(console, 'info').mockImplementation(() => {});
+  const hooks: VideoDecoderInit[] = [];
+  const decoded = vi.fn();
+  const output = vi.fn();
+  const failed = vi.fn();
+  class Native {
+    static isConfigSupported = async () => ({ supported: true });
+    state = 'unconfigured';
+    constructor(callbacks: VideoDecoderInit) {
+      hooks.push(callbacks);
+    }
+    configure() {
+      this.state = 'configured';
+    }
+    decode = decoded;
+    flush = vi.fn(async () => {});
+    close() {
+      this.state = 'closed';
+    }
+  }
+  class Chunk {}
+  vi.stubGlobal('window', { VideoDecoder: Native, EncodedVideoChunk: Chunk });
+  vi.stubGlobal('VideoDecoder', Native);
+  vi.stubGlobal('EncodedVideoChunk', Chunk);
+  const page = new Decoder({ onDecodeError: failed });
+  await page.init('H264', 'windows', output);
+  const picture = new Uint8Array([0, 0, 1, 101, 42]);
+  const delta = new Uint8Array([0, 0, 1, 65, 42]);
+  page.decode(picture, 1, true);
+  page.decoder.close();
+  const recovery = page.handleDecoderError(new Error('模拟浏览器拒绝本路'));
+  expect(page.keyFrameReceived).toBe(false);
+  await recovery;
+  expect(hooks).toHaveLength(2);
+  const stale = { codedWidth: 16, codedHeight: 16, close: vi.fn() } as unknown as VideoFrame;
+  hooks[0]!.output(stale);
+  hooks[0]!.error(new DOMException('过期错误'));
+  expect(stale.close).toHaveBeenCalledOnce();
+  expect(output).not.toHaveBeenCalled();
+  expect(failed).toHaveBeenCalledOnce();
+  page.decode(delta, 2, false);
+  expect(decoded).toHaveBeenCalledOnce();
+  page.decode(picture, 3, true);
+  await page.flush();
+  page.decode(delta, 4, false);
+  expect(decoded).toHaveBeenCalledTimes(2);
+  page.decode(picture, 5, true);
+  page.configure();
+  page.decode(delta, 6, false);
+  expect(decoded).toHaveBeenCalledTimes(3);
+  await page.close();
+});
+
 /** 读取最后一次模拟上行的网络头，仅用于验证序号、时钟和原 SSRC。 */
 function packet(data: Uint8Array | ArrayBuffer) {
   const view = new DataView(data instanceof Uint8Array ? data.buffer : data);

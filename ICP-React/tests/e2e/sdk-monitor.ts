@@ -105,7 +105,7 @@ function socketFixture(source: string, units: number[][][], fail: boolean, rejec
  * 每路由浏览器编码一张不同亮度的 160×96 I420。拆分 Annex B 的三/四字节起始码，各单元单包发送，
  * 避免测试生成器与正式解码逻辑共用封装代码。此输入只能测启动及隔离，不能衡量播放容量或画质。
  */
-async function grayClips(count: number) {
+export async function grayClips(count: number) {
   const width = 160;
   const height = 96;
   const clips: number[][][] = [];

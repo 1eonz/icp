@@ -69,6 +69,60 @@ export function withCodecInput(heap: Heap, bytes: Uint8Array, consume: (pointer:
 }
 
 /**
+ * 只用于专用解码线程的一路 RTP。WASM 将有效载荷同步复制到本路组帧器或音频 AVPacket，
+ * 调用返回后不再借用输入。页端多路共享堆、摄像头上行和其它大块输入继续使用 withCodecInput。
+ */
+interface DecoderHeap extends Heap {
+  _PushVideoRTPPacket(cid: number, pointer: number, size: number): void;
+}
+interface Scratch {
+  heap: DecoderHeap;
+  pointer: number;
+  busy: boolean;
+}
+
+const maxRtpBytes = 1500;
+
+/** 仅首次收到有效包才申请。实例只在这一路的工作线程可见，不把裸地址跨堆带到下一代。 */
+export function createRtpInput() {
+  let current: Scratch | undefined;
+
+  /** 停流、自愈和换堆时先撤销所有权。若正在执行同步回调，延迟到该栈退出再归还原堆。 */
+  function release() {
+    const slot = current;
+    current = undefined;
+    if (slot && !slot.busy) slot.heap._free(slot.pointer);
+  }
+
+  /** 只写当前包的可见字节。堆扩容会分离旧视图，每次重新取 HEAP8，不能缓存跨调用的 TypedArray。 */
+  function push(heap: DecoderHeap, cid: number, bytes: Uint8Array) {
+    const size = bytes.byteLength;
+    if (size < 12 || size > maxRtpBytes) return;
+    if (current && current.heap !== heap) release();
+    if (current?.busy) {
+      // 原生回调中嵌套送包不能覆盖外层尚未读完的内容。罕见重入只借本次临时区。
+      return withCodecInput(heap, bytes, (pointer, length) => heap._PushVideoRTPPacket(cid, pointer, length));
+    }
+    if (!current) {
+      const pointer = heap._malloc(maxRtpBytes);
+      if (!pointer) throw new Error('WASM 解码输入缓冲申请失败');
+      current = { heap, pointer, busy: false };
+    }
+    const slot = current;
+    slot.busy = true;
+    try {
+      heap.HEAP8.set(bytes, slot.pointer);
+      heap._PushVideoRTPPacket(cid, slot.pointer, size);
+    } finally {
+      slot.busy = false;
+      if (current !== slot) heap._free(slot.pointer);
+    }
+  }
+
+  return { push, release };
+}
+
+/**
  * 视频时钟为 90 kHz 的 32 位无符号整数。两点相隔不足半圈时，按有符号差值解释回绕。
  * B 帧重排或迟到输出不能被解释为接近 13 小时的积压。首张尚未输出时没有可比基准。
  */

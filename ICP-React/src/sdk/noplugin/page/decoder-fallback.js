@@ -70,9 +70,10 @@ const rebuildDecoderToWasm = (link, sender, reason, pageId, exhausted = false) =
     // 自定义采集器可在绑定时同步挂断或重开。此时不再把已废弃的通道交给 RTP 线程。
     if (link.closedByRelease || sender !== link.videoDecodeWorker || entry !== _mediaWssMap.get(cid))
       throw new Error('媒体连接已换代');
-    link.rtpHandleWorker.postMessage({ type: ACTION_MSG_TYPE.DATA_TYPE.INIT_MESSAGE_CHANNEL, port: channel.port1 }, [
-      channel.port1,
-    ]);
+    // 只有故障退出后在本连接原位重建才接续近期语音。正常换档保持旧 3 号消息和清空语义。
+    const transfer = { type: ACTION_MSG_TYPE.DATA_TYPE.INIT_MESSAGE_CHANNEL, port: channel.port1 };
+    if (exhausted) transfer.resumeAudio = true;
+    link.rtpHandleWorker.postMessage(transfer, [channel.port1]);
   } catch (error) {
     if (bound && !link.closedByRelease && _mediaWssMap.get(cid) === entry && capture === entry.capture) {
       try {

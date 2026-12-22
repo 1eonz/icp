@@ -96,16 +96,95 @@ function decoderThread() {
 }
 
 test('自愈耗尽只发送一次内部故障与旧退出通知，保留初次加三次上限', async () => {
-  const { wasm, send, config, close, messages, read } = decoderThread();
+  const { wasm, send, config, close, messages, read, port } = decoderThread();
   wasm.mockRejectedValue(new Error('模拟加载失败'));
   await send(config());
   await vi.advanceTimersByTimeAsync(0);
   read("startWorkerRecovery('late')");
   await vi.advanceTimersByTimeAsync(0);
   expect(wasm).toHaveBeenCalledTimes(4);
+  // 私有端口只暂停本连接的转移，先交接再关闭。页面仍只收到原来两条退出消息。
+  expect(port.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 133 });
+  expect(port.postMessage).toHaveBeenCalledBefore(port.close);
   expect(messages.map((m) => m.type)).toEqual([133, 'workerShutdownComplete']);
   expect(close).toHaveBeenCalledOnce();
 });
+
+/**
+ * 恢复耗尽时，RTP 线程可在收到暂停命令前已经转移了后续语音。由同一端口的有序消息模拟交叉到达，
+ * 每次 structuredClone 都真实转移所有权。新端只允许收到未开始解码的完整包，绝不复制已消费的声音。
+ */
+test.each(['正常', '主动挂断', '旧端口无响应', '归还后无确认', '没有在途语音', '发送失败'])(
+  '换解码线程时按端口顺序交还未解码的语音，%s',
+  async (scenario) => {
+    const { send, config, read, close, port, messages } = decoderThread();
+    await send(config());
+    const control: { type: number; phase?: string; packets?: { bytes: ArrayBuffer; receivedMs: number }[] }[] = [];
+    port.postMessage.mockImplementation((message, transfer = []) => {
+      if (scenario === '发送失败') throw new Error('端口已关闭');
+      control.push(structuredClone(message, { transfer }));
+    });
+    const deliver = (data: object) => read('workerPort.onmessage')({ data });
+    const now = performance.timeOrigin + performance.now();
+    /** 每个声音包都带有收包端自己的单调时刻，转移等待不能延长 200 ms 有效期。 */
+    function packet(id: number, type: number, ageMs = 1) {
+      const bytes = new Uint8Array(13);
+      bytes.set([128, type]);
+      bytes[12] = id;
+      deliver({ type: 110, receivedAtMs: now - ageMs, data: bytes.buffer });
+      return bytes;
+    }
+    read('let decoded=[];pushAudioRtpToWasm=(bytes)=>decoded.push(bytes[12]);');
+    packet(10, 8);
+    read("g_workerErrorRecoverCount=3;g_lastRecoverAtMs=Date.now();startWorkerRecovery('last')");
+    if (scenario === '发送失败') {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(close).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(control).toEqual([{ type: 133, phase: 'pause' }]);
+    expect(messages).toEqual([]);
+    const incoming = scenario !== '没有在途语音';
+    const originals = incoming ? [packet(12, 0), packet(13, 136), packet(14, 114)] : [];
+    packet(15, 8, 210);
+    packet(16, 102);
+    // 只有已消费的 10 号进入旧解码器。另一个方向的无关通知既不补发，也不能提前结束交接。
+    deliver({ type: 133, phase: 'stored' });
+    expect(read('decoded')).toEqual([10]);
+    if (scenario === '主动挂断') {
+      const ack = { postMessage: vi.fn(), close: vi.fn() };
+      await send({ type: 101 }, [ack]);
+      await vi.advanceTimersByTimeAsync(60);
+      expect(ack.postMessage).toHaveBeenCalledExactlyOnceWith(true);
+      expect(messages).toEqual([]);
+      expect(close).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+      return;
+    }
+    if (scenario !== '旧端口无响应') {
+      deliver({ type: 133, phase: 'paused' });
+      if (incoming) {
+        expect(control[1]).toMatchObject({ type: 133, phase: 'return' });
+        expect(control[1]!.packets!.map((p) => new Uint8Array(p.bytes)[12])).toEqual([12, 13, 14]);
+        expect(originals.every((bytes) => !bytes.byteLength)).toBe(true);
+        // 先等 RTP 端确认已经收回，页面才能换掉原端口。
+        expect(messages).toEqual([]);
+        deliver({ type: 133, phase: 'paused' });
+        if (scenario === '正常') deliver({ type: 133, phase: 'stored' });
+      }
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    if (scenario === '旧端口无响应' || scenario === '归还后无确认') {
+      expect(close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(40);
+    }
+    expect(control).toHaveLength(incoming && scenario !== '旧端口无响应' ? 2 : 1);
+    expect(messages.map((item) => item.type)).toEqual([133, 'workerShutdownComplete']);
+    expect(port.close).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);
 
 /** 距上次恢复满 60 秒才开始新一轮计数。连续故障与跨过恢复周期的故障不可合并。 */
 test('解码恢复间隔满一分钟重新计数，后续连续失败仍限制三次', async () => {
@@ -206,19 +285,68 @@ test('编码入口异常只输出阶段、编号和异常类别，不能携带�
   expect(text).not.toContain('private-audio');
 });
 
+/** 旧 WASM 会将 SPS 或 VPS 的独立回调也标成 5 或 19。只有真正的图像切片才能恢复本地预览。 */
+test.each([102, 104] as const)('PT %i 独立参数集保持原透传，不能解除等关键帧或触发首帧超时', async (pt) => {
+  const { send, config, read, subscribe, messages } = decoderThread();
+  await send(config());
+  await send(subscribe);
+  messages.length = 0;
+  read(`
+    g_videoPtType=${pt};g_waitKeyFrame=true;g_waitKeyStartMs=performance.now();g_missingReference=true;
+    const calls=[];webVideoCodecsDecoder={readyFlag:true,getDecodeQueueSize:()=>0,
+    decode:(bytes,time,key)=>calls.push({bytes:[...bytes],time,key})};
+  `);
+  /** 只替换本地堆视图，先发各自独立的参数集，再发预测帧和真正的独立画面。 */
+  const packet = (nal: number, kind: number, stamp: number) => {
+    const part = pt === 102 ? [0, 0, 1, nal, 42] : [0, 0, 0, 1, nal << 1, 1, 42];
+    read(
+      'wasmInstance.HEAP8=new Int8Array([' +
+        part +
+        ']);handleDemuxData(0,' +
+        part.length +
+        ',' +
+        kind +
+        ',' +
+        stamp +
+        ')',
+    );
+    return part;
+  };
+  const keyType = pt === 102 ? 5 : 19;
+  const parameters = pt === 102 ? [7, 8] : [32, 33, 34];
+  const saved = parameters.flatMap((nal) => packet(nal, keyType, 1800 + nal));
+  expect(read('calls.length')).toBe(0);
+  expect(read('g_waitKeyFrame && g_missingReference && !g_firstKeyFrameFedMs')).toBe(true);
+  expect(messages.filter((m) => m.type === 124)).toHaveLength(parameters.length);
+  packet(1, 1, 3600);
+  expect(read('calls.length')).toBe(0);
+  const picture = packet(pt === 102 ? 5 : 20, pt === 102 ? 5 : 20, 7200);
+  expect(read('calls')).toEqual([{ bytes: [...saved, ...picture], time: 7200, key: true }]);
+  expect(read('g_waitKeyFrame || g_missingReference')).toBe(false);
+  const exposed = messages.filter((m) => m.type === 124) as { data?: Int8Array }[];
+  expect(exposed).toHaveLength(parameters.length + 1);
+  expect(Array.from(exposed.at(-1)!.data!)).toEqual(picture);
+  packet(1, 1, 10800);
+  expect(read('calls[1].key')).toBe(false);
+  expect(read('calls[1].bytes.length')).toBe(picture.length);
+});
+
 test('队列下降后仅在参考链完整时继续，长关键帧间隔不会被误判成解码停滞', async () => {
   const { send, read, config } = decoderThread();
   await send(config());
   read(
-    'g_decodeTier=0;g_firstFrameOut=true;g_lastOutputMs=-50000;g_isKeyFrameExtracted=true;let depth=51;let count=0;webVideoCodecsDecoder={readyFlag:true,getDecodeQueueSize:()=>depth,decode:()=>count++}',
+    'g_decodeTier=0;g_firstFrameOut=true;g_lastOutputMs=-50000;previewAccess.inspect(new Uint8Array(wasmInstance.HEAP8),true);let depth=51;let count=0;webVideoCodecsDecoder={readyFlag:true,getDecodeQueueSize:()=>depth,decode:()=>count++}',
   );
-  read('handleDemuxData(0,6,1,1);depth=1;handleDemuxData(0,6,1,2)');
+  // 原生模块的标记不一定代表图像类型。用真实 H.264 头表示 P 和 IDR，不能一律塞 SPS。
+  read('wasmInstance.HEAP8[3]=0x41;handleDemuxData(0,6,1,1);depth=1;handleDemuxData(0,6,1,2)');
   expect(read('g_realtimeDropping')).toBe(false);
   expect(read('count')).toBe(0);
-  read('handleDemuxData(0,6,5,3);handleDemuxData(0,6,1,4)');
+  read('wasmInstance.HEAP8[3]=0x65;handleDemuxData(0,6,5,3);wasmInstance.HEAP8[3]=0x41;handleDemuxData(0,6,1,4)');
   expect(read('count')).toBe(2);
   // 高水位收到关键帧，下一帧已回落。中间没有丢包时不应多等一个 GOP。
-  read('depth=51;handleDemuxData(0,6,5,5);depth=1;handleDemuxData(0,6,1,6)');
+  read(
+    'depth=51;wasmInstance.HEAP8[3]=0x65;handleDemuxData(0,6,5,5);depth=1;wasmInstance.HEAP8[3]=0x41;handleDemuxData(0,6,1,6)',
+  );
   expect(read('count')).toBe(4);
 });
 
@@ -432,7 +560,8 @@ test.each(['数量上限', '超过时限', '换端口', '挂断'])(
   async (outcome) => {
     const { send, config, wasm, read } = decoderThread();
     await send(config());
-    const bytes = new Int8Array(256);
+    const bytes = new Int8Array(1600);
+    const allocate = vi.fn(() => 1);
     const submitted: number[] = [];
     const free = vi.fn();
     const initial = wasm.mock.results[0]!;
@@ -440,7 +569,7 @@ test.each(['数量上限', '超过时限', '换端口', '挂断'])(
     const heap = {
       ...(await initial.value),
       HEAP8: bytes,
-      _malloc: () => 1,
+      _malloc: allocate,
       _free: free,
       _PushVideoRTPPacket: (cid: number, at: number, size: number) => {
         expect([cid, at, size]).toEqual([42, 1, 13]);
@@ -490,7 +619,10 @@ test.each(['数量上限', '超过时限', '换端口', '挂断'])(
     await closing;
     await vi.advanceTimersByTimeAsync(0);
     expect(submitted).toEqual(expected);
-    expect(free).toHaveBeenCalledTimes(expected.length);
+    // 同步音频只借一次专用输入区，未补包的替代端口不申请内存。只有本代停止才会退还。
+    expect(allocate).toHaveBeenCalledTimes(expected.length ? 1 : 0);
+    expect(free).not.toHaveBeenCalled();
     if (outcome !== '挂断') await send({ type: 101 }, [{ postMessage: vi.fn(), close: vi.fn() }]);
+    expect(free).toHaveBeenCalledTimes(expected.length ? 1 : 0);
   },
 );

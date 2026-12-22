@@ -1,6 +1,8 @@
 /** 经典 RTP 专用线程。仅本路 WebSocket 和解码端口共享这些变量，主线程的共享信令不在此处运行。 */
 let g_cid = 0;
 let g_DecoderWorkerIsReady = false;
+// 仅当前解码端口可以发起交接。暂停后只准收回一次在途语音，等待期间的 11 不能唤醒已退出的一代。
+let g_decoderHandoff = null;
 let g_WebsocketOnlyAudoData = false;
 
 var g_rtpQueue = null;
@@ -48,6 +50,7 @@ const ACTION_MSG_TYPE = {
     ONLY_AUDIO_RTP_PACKET: 125,
     DECODE_WAIT_KEY_FRAME: 127, // 通知解码 worker 丢弃过旧帧，需等到关键帧再送解码
     YUV_DATA_ACK: 130, // 主线程 -> 解码 worker：一帧 YUV 已消费（在途帧限流）
+    DECODER_RECOVERY_EXHAUSTED: 133, // 解码端口耗尽，短暂保存本连接还未转移的语音
   },
   ACTION_TYPE: {
     STOP_WASM: 'STOP_WASM',
