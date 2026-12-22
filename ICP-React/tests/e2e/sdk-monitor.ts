@@ -431,16 +431,15 @@ async function isolateMonitorDrop(
 }
 
 /**
- * 测试小分辨率下并发冷启动及可选单路断线。与逐路升档共用 Windows 内存保护。独立页面和路由禁用 HTTP 缓存，
- * 报告中的请求数不等同于线上传输次数，不能与 16 路带宽、吞吐或端到端延迟混用。
+ * 为标准并发和多路加载异常共用同一套内存预检。独立于页面事件循环看守运行期余量，
+ * 触发后只关闭本次隔离页。返回快照前再核对停止原因，不能将已中止的组保存为成功样本。
  */
-export async function verifyMonitorStartup(
+export async function withStartupMemory(
   page: Page,
   count: number,
-  browserName: string,
-  files: Record<string, string>,
-  fault?: '断线恢复' | '释放不重拨',
+  exercise: (snapshot: () => { minimumCommitMiB: number; minimumPhysicalMiB: number }) => Promise<void>,
 ) {
+  if (count !== 4 && count !== 9) throw new Error('并发启动专项仅接受 4、9 路');
   const memory = watchMemory();
   let timer: ReturnType<typeof setInterval> | undefined;
   try {
@@ -455,9 +454,32 @@ export async function verifyMonitorStartup(
       const sample = memory.read();
       minimumCommitMiB = Math.min(minimumCommitMiB, sample.commitMiB ?? 0);
       minimumPhysicalMiB = Math.min(minimumPhysicalMiB, sample.availableMiB);
-      stopped = memoryBlock(sample);
+      stopped ||= memoryBlock(sample);
       if (stopped) void page.close().catch(() => {});
     }, 500);
+    await exercise(() => {
+      expect(stopped).toBe('');
+      return { minimumCommitMiB, minimumPhysicalMiB };
+    });
+    expect(stopped).toBe('');
+  } finally {
+    clearInterval(timer);
+    memory.dispose();
+  }
+}
+
+/**
+ * 测试小分辨率下并发冷启动及可选单路断线。与逐路升档共用 Windows 内存保护。独立页面和路由禁用 HTTP 缓存，
+ * 报告中的请求数不等同于线上传输次数，不能与 16 路带宽、吞吐或端到端延迟混用。
+ */
+export async function verifyMonitorStartup(
+  page: Page,
+  count: number,
+  browserName: string,
+  files: Record<string, string>,
+  fault?: '断线恢复' | '释放不重拨',
+) {
+  await withStartupMemory(page, count, async (snapshot) => {
     const fixture = await openMonitorHost(page, fault ?? '并发启动', count);
     const { probe, requests, read } = fixture;
     try {
@@ -482,14 +504,12 @@ export async function verifyMonitorStartup(
       // 每个原号正好一次 305，按次序无关的方式比较，防止一个号重复而另一个号漏挂。
       const released = result.signals.filter(([op]) => op === 305).map(([, cid]) => cid);
       expect(released.sort()).toEqual(running.starts.map((item) => item.cid).sort());
-      expect(stopped).toBe('');
       const report = {
         files,
         at: new Date().toISOString(),
         browser: page.context().browser()!.version(),
         count,
-        minimumCommitMiB,
-        minimumPhysicalMiB,
+        ...snapshot(),
         requests: requests.length,
         // 冷启动计时到首次出图为止，另外将重建明细保留在 starts。两种故障分组不覆盖默认报告。
         fault,
@@ -514,8 +534,5 @@ export async function verifyMonitorStartup(
       if (!page.isClosed()) await probe.evaluate((host) => host.dispose());
       await probe.dispose();
     }
-  } finally {
-    clearInterval(timer);
-    memory.dispose();
-  }
+  });
 }

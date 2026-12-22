@@ -8,7 +8,7 @@ import { installPort, type TestWindow } from './legacy-port';
 import { exercisePendingWall } from './sdk-pending';
 import { exerciseOpeningWall } from './sdk-opening-wall';
 import { verifyMonitorRecovery, verifyMonitorStartup } from './sdk-monitor';
-import { verifyStartupFailure } from './sdk-monitor-loading';
+import { verifyConcurrentLoading, verifyStartupFailure } from './sdk-monitor-loading';
 import { exerciseBuildFailure, exerciseNativeBuildFailure } from './sdk-build-failure';
 import { mediaMessages } from '../../src/sdk/protocol/media-messages';
 
@@ -279,6 +279,15 @@ if (integrated) {
   // 并发启动仅在专项中运行。普通回归不主动占用多份 WASM 堆，16 路整链沿用 wall16 的独立预检。
   const startup = process.env.ICP_MONITOR_STARTUP;
   if (startup === '4' || startup === '9') {
+    // 加载组受同样的逐档内存预检保护，和出图后断线的场景分开命名，便于独立复测并定位哪一步超时。
+    for (const scenario of ['一路先退', '一路拒绝实例化', '共享下载超时', '一路超时后迟到失败'] as const) {
+      test('@media-sdk 监控并发加载专项 ' + scenario, async ({ page, baseURL, browserName }) => {
+        test.setTimeout(120000);
+        const errors = await openHost(page, baseURL!);
+        await verifyConcurrentLoading(page, Number(startup), browserName, hashes, scenario);
+        expect(errors).toEqual([]);
+      });
+    }
     for (const fault of [undefined, '断线恢复', '释放不重拨'] as const) {
       test('@media-sdk 监控并发启动专项 ' + (fault ?? '冷启动'), async ({ page, baseURL, browserName }) => {
         test.setTimeout(120000);
