@@ -29,21 +29,46 @@ function canScaleRgbFrame(frame) {
   return !transfer || transfer === 'bt709' || transfer === 'iec61966-2-1';
 }
 
+/**
+ * 拖动期间必须给本路留下最后一帧的原尺寸位图，200 ms 后重设尺寸的逻辑不能再使用已经归还的 VideoFrame。
+ * 对不透明且无需额外像素重采样的平面帧，这张位图正好完成了中间画布的颜色转换。当前缩放和尾部重绘都可
+ * 借用它。只认本路内部保存的对象，带透明度、旋转元数据或非方形像素的输入仍按原有顺序合成。
+ */
+function keepResizeBitmap(player, frame, width, height) {
+  if (player._pendingResizeWidth == null) {
+    if (frame === player._keptFrame && frame.reusable) return frame.__drawSource;
+    return;
+  }
+  const canvas = player._keptCanvas || (player._keptCanvas = document.createElement('canvas'));
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  // 先使上一帧失效，避免本次画布不可用或 drawImage 抛错后又把旧内容当成最新帧重绘。
+  player._keptFrame = null;
+  const context = canvas.getContext('2d');
+  if (!context || context.isContextLost?.()) return;
+  const { format, visibleRect } = frame;
+  const opaque = format === 'I420' || format === 'NV12' || format === 'I422' || format === 'I444';
+  const reusable =
+    opaque && !frame.rotation && !frame.flip && visibleRect?.width === width && visibleRect.height === height;
+  // 可复用时沿用原尺寸中间表面的高质量设置，后续带透明通道的输入仍按普通留存画布的默认设置处理。
+  if (reusable) {
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+  }
+  try {
+    context.drawImage(frame, 0, 0, width, height);
+  } finally {
+    if (reusable) context.imageSmoothingQuality = 'low';
+  }
+  if (context.isContextLost?.()) return;
+  player._keptFrame = { __drawSource: canvas, displayWidth: width, displayHeight: height, reusable };
+  if (reusable) return canvas;
+}
+
 /** 先由调用方核对挂载状态。绘制失败仍须恢复上下文变换矩阵，由外层统一归还原生帧。 */
 export function drawVideoFrame(player, videoFrame) {
-  // 2D 尺寸调整期间只保留最新一帧的位图副本，画布按新尺寸重建后立即重绘。
-  // 不直接保留 VideoFrame：SDK 调用方在本函数返回后会关闭它，重绘时已不可用
-  if (player._pendingResizeWidth != null) {
-    const keptWidth = Math.round(videoFrame.displayWidth);
-    const keptHeight = Math.round(videoFrame.displayHeight);
-    const keptCanvas = player._keptCanvas || (player._keptCanvas = document.createElement('canvas'));
-    if (keptCanvas.width !== keptWidth || keptCanvas.height !== keptHeight) {
-      keptCanvas.width = keptWidth;
-      keptCanvas.height = keptHeight;
-    }
-    keptCanvas.getContext('2d').drawImage(videoFrame, 0, 0, keptWidth, keptHeight);
-    player._keptFrame = { __drawSource: keptCanvas, displayWidth: keptWidth, displayHeight: keptHeight };
-  }
   const dpr = player.dpr || window.devicePixelRatio || 1;
   const canvasWidth = player.renderCanvasWidth || player.canvas.clientWidth || player.canvas.width / dpr;
   const canvasHeight = player.renderCanvasHeight || player.canvas.clientHeight || player.canvas.height / dpr;
@@ -80,9 +105,10 @@ export function drawVideoFrame(player, videoFrame) {
     const drawX = centerX - drawWidth / 2;
     const drawY = centerY - drawHeight / 2;
     const shrinking = videoWidth > drawWidth * 2 || videoHeight > drawHeight * 2;
-    const needsSurface = shrinking && !canScaleRgbFrame(videoFrame);
-    // 先确认上批工作，再写入本次清屏、原尺寸中间画布和最终画面。直接缩放不需要这一步。
-    if (needsSurface) canvasLoad.beforeDraw(player, drawingContext);
+    const convertFirst = shrinking && !canScaleRgbFrame(videoFrame);
+    // 本路留存位图同样要受已有的像素预算约束。先确认上批，再写入本次原尺寸画面。
+    if (convertFirst) canvasLoad.beforeDraw(player, drawingContext);
+    const kept = keepResizeBitmap(player, videoFrame, videoWidth, videoHeight);
 
     // 每帧清除非显示区（当前帧显示范围以外的残影）。
     // 显示区域会随后续 drawImage 完整覆盖，无需整屏清除。
@@ -127,14 +153,15 @@ export function drawVideoFrame(player, videoFrame) {
     player.canvas.style.willChange = 'transform';
 
     // 保持旧版大于两倍缩小时的质量设置。RGB 已经完成颜色转换，符合条件时只在最终尺寸上缩放一次。
-    if (needsSurface) {
+    if (convertFirst && !kept) {
       // 页端可在两帧之间换回 GL。只登记本模块的归还函数，不能由另一份打包入口单独创建表面池。
       player.__releaseCanvasSurface = releaseSurface;
       surfaces.draw(player, drawingContext, drawSource, videoWidth, videoHeight, drawX, drawY, drawWidth, drawHeight);
     } else {
       // 切换格式时归还上次借用的原尺寸表面，不能让新画面继续占用旧分辨率的像素。
       if (player.__releaseCanvasSurface) releaseSurface(player);
-      drawingContext.drawImage(drawSource, drawX, drawY, drawWidth, drawHeight);
+      // 未超过两倍的路径保持直接缩放，不能仅因为正在调整尺寸就改变颜色转换顺序。
+      drawingContext.drawImage(convertFirst ? kept : drawSource, drawX, drawY, drawWidth, drawHeight);
     }
     if (shrinking) canvasLoad.afterDraw(player, drawingContext, videoWidth, videoHeight);
   } finally {

@@ -53,12 +53,42 @@ async function exerciseWall({
     canvas.addEventListener('contextlost', () => lost[kind]++);
     canvas.addEventListener('contextrestored', () => lost.restored++);
   };
+  // 只在离线测试供帧期间观察三个同步调用。不会为测量再读像素或修改绘制路径。
+  // drawImage 的耗时包含浏览器可能插入的等待，不能据此断言 GPU 实际执行时长。
   const drawImage = CanvasRenderingContext2D.prototype.drawImage;
+  const readImage = CanvasRenderingContext2D.prototype.getImageData;
+  const parts = { source: [] as number[], target: [] as number[], readback: [] as number[] };
+  let feeding = false;
+  /** 在供帧结束后再排序。Chrome 和 Firefox 的高精度时钟分辨率不同，短调用可能被记录为零。 */
+  function summarize(times: number[]) {
+    const count = times.length;
+    if (!count) return { count, totalMs: 0, p95Ms: 0, maxMs: 0 };
+    times.sort((a, b) => a - b);
+    const totalMs = times.reduce((sum, time) => sum + time, 0);
+    return { count, totalMs, p95Ms: times[Math.ceil(count * 0.95) - 1]!, maxMs: times[count - 1]! };
+  }
+  CanvasRenderingContext2D.prototype.getImageData = new Proxy(readImage, {
+    apply(original, target, args) {
+      if (!feeding || !visible.has(target.canvas)) return Reflect.apply(original, target, args);
+      const begin = performance.now();
+      try {
+        return Reflect.apply(original, target, args);
+      } finally {
+        parts.readback.push(performance.now() - begin);
+      }
+    },
+  });
   /** 记录最终画布实际读取过的中间画布数量。测试保留引用至停止后，单独检查是否显式归零。 */
   CanvasRenderingContext2D.prototype.drawImage = new Proxy(drawImage, {
     apply(original, target, args) {
+      const begin = feeding ? performance.now() : 0;
       const done = Reflect.apply(original, target, args);
-      if (visible.has(target.canvas)) {
+      const destination = visible.has(target.canvas);
+      if (feeding) {
+        const times = destination ? parts.target : parts.source;
+        times.push(performance.now() - begin);
+      }
+      if (destination) {
         if (args[0] instanceof HTMLCanvasElement && !stage.has(args[0])) {
           stage.add(args[0]);
           observe(args[0], 'stage');
@@ -103,6 +133,7 @@ async function exerciseWall({
     previous = start;
     animation = requestAnimationFrame(tick);
     // 按单调钟每 40 ms 请求一轮。忙时不补发积压，记录实际吞吐，不能把目标速率写成实测值。
+    feeding = true;
     while (performance.now() - start < 10000) {
       const now = performance.now();
       for (const [i, player] of players.entries()) {
@@ -116,6 +147,7 @@ async function exerciseWall({
       batches.push({ startMs: now - start, workMs: end - now, requestedMs: due - end });
       await new Promise((done) => setTimeout(done, due - end));
     }
+    feeding = false;
     const elapsedMs = performance.now() - start;
     cancelAnimationFrame(animation);
     const lastTickMs = start + elapsedMs - previous;
@@ -154,6 +186,11 @@ async function exerciseWall({
       count,
       elapsedMs,
       perLaneFps: (count * 1000) / elapsedMs,
+      syncCalls: {
+        source: summarize(parts.source),
+        target: summarize(parts.target),
+        readback: summarize(parts.readback),
+      },
       batches,
       lanes: draws.size,
       slowest: Math.min(...draws.values()),
@@ -169,6 +206,7 @@ async function exerciseWall({
   } finally {
     cancelAnimationFrame(animation);
     CanvasRenderingContext2D.prototype.drawImage = drawImage;
+    CanvasRenderingContext2D.prototype.getImageData = readImage;
     for (const player of players) player.stop();
     for (const input of inputs) input.close();
     document.body.replaceChildren();
@@ -278,6 +316,13 @@ export async function measureDisplay({
   }
   // 正好两倍缩放走单次绘制。不能把 360p 的零中间画布当作 1080p 共享池的成果。
   const needsStage = resolution.height > 360;
+  // 每路灰度各异，每张输入都应独立绘制。共享中间画布只复用存储，不能跳过任何一路的转换。
+  expect(result.syncCalls.target.count).toBe(16 * result.count);
+  expect(result.syncCalls.source.count).toBe(needsStage ? 16 * result.count : 0);
+  for (const part of Object.values(result.syncCalls)) {
+    expect(part.p95Ms).toBeGreaterThanOrEqual(0);
+    expect(part.maxMs).toBeGreaterThanOrEqual(part.p95Ms);
+  }
   expect(result.surfaces).toBe(needsStage ? (original || noSurface ? 16 : 1) : 0);
   expect(result.pixels).toBe(result.surfaces * resolution.width * resolution.height);
   // 即使回退为每路一张临时画布，也应在停止时归还全部 16 份像素。
