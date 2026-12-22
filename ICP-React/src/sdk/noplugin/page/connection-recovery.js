@@ -66,12 +66,26 @@ function rememberInterruptedMonitor(link) {
 function ownsMonitorContainer(task) {
   if (!task) return true;
   const { containerId, container, source } = task;
-  if (document.getElementById(containerId) !== container) return false;
+  const current = document.getElementById(containerId);
+  if (container && current !== container) return false;
   const inUse = (link) =>
     link && link.cid !== source.cid && link.startParam?.windowInfos?.playerContainerID === containerId;
   for (const entry of _mediaWssMap.values()) if (inUse(entry.connect)) return false;
   for (const link of icpConnectingMedia.values()) if (inUse(link)) return false;
+  // 第一次握手可能早于 DOM 渲染。只认首次无人占用的节点，之后即便 id 相同也不能换用其它节点。
+  if (!container && current) task.container = current;
   return true;
+}
+
+/**
+ * 一次重建可能分别等待网络、容器和解码探测。在每个异步边界之后，重新核对本路是否仍能使用原窗口。
+ * 原连接的关闭入口会释放本代专用线程、完成首画观察，再决定是否结束原通话，不能直接关闭新占用者。
+ */
+function checkRecoveryContainer(link) {
+  const task = icpMediaRecoveries.get(link.cid);
+  if (task?.current !== link || ownsMonitorContainer(task)) return true;
+  link.onclose({ cid: link.cid, localFailure: 'monitor-container-replaced' });
+  return false;
 }
 
 /** 只结束已知连接对象。用 cid 调上级挂断可能释放刚被替换的新业务。 */

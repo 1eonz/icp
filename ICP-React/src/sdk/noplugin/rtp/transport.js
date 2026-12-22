@@ -1,5 +1,36 @@
 /** 本地媒体 WebSocket 和数据端口。握手成功后优先发音频，停止时先断流，再确认已撤下解码通道。 */
-// Worker 线程代码
+/**
+ * WebSocket 被浏览器在构造时同步拒绝时没有实例，也就没有后续 close。沿用页端的本地回收入口，
+ * 只报告原类型 cid 与本地阶段，不上传地址、异常原文或虚构的服务器关闭码。未握手不能发首包。
+ * 这只 Worker 保持可收 101，页端仍按原来的通道确认顺序关闭它。
+ */
+function createMediaSocket(param) {
+  if (!param) return null;
+  let socket;
+  if (param.wssUrl) {
+    try {
+      if (typeof MozWebSocket !== 'undefined') return new MozWebSocket(param.wssUrl);
+      socket = new WebSocket(param.wssUrl);
+      socket.binaryType = 'arraybuffer';
+      return socket;
+    } catch {
+      // 部分宿主会覆写 binaryType 的设置逻辑。若构造已成功，不能让这个半开对象留在后台。
+      try {
+        socket?.close();
+      } catch {
+        // 套接字已不可用时仍须通知页端回收另一只 Worker 和专用端口。
+      }
+    }
+  }
+  self.postMessage({
+    type: ACTION_MSG_TYPE.DATA_TYPE.WEBSOCKET_TO_BDC_GET_CLOSE,
+    cid: param.cid,
+    data: { cid: param.cid, localFailure: 'socket-create' },
+  });
+  return null;
+}
+
+/** 接收本路的端口、建链、上行发送和停止指令。实际握手与首包仍由 WebSocket 原事件驱动。 */
 self.onmessage = async function MessageHander(event) {
   if (!event) {
     console.log('[' + getCurrentDate() + '][rtp.handle.worker] get message is invalid.');
@@ -16,17 +47,9 @@ self.onmessage = async function MessageHander(event) {
       // 创建与bdc之间的websocket，用于接收发送音视频数据（rtp包）
       console.log('[' + getCurrentDate() + '][rtp.handle.worker] start create rtp websocket to bdc.');
       if (!g_websocketParam) g_websocketParam = event.data.websocketParam;
-      if (!g_websocketParam || !g_websocketParam.wssUrl) {
-        console.error('[' + getCurrentDate() + '][rtp.handle.worker] websocket wssurl is invalid.');
-        return;
-      }
+      _mediaSDKServerWs = createMediaSocket(g_websocketParam);
+      if (!_mediaSDKServerWs) return;
       g_cid = g_websocketParam.cid;
-      if (typeof MozWebSocket != 'undefined') {
-        _mediaSDKServerWs = new MozWebSocket(g_websocketParam.wssUrl);
-      } else {
-        _mediaSDKServerWs = new WebSocket(g_websocketParam.wssUrl);
-        _mediaSDKServerWs.binaryType = 'arraybuffer';
-      }
       _mediaSDKServerWs.msgBuffer = [];
       _mediaSDKServerWs.getFirstMarker = false;
       _mediaSDKServerWs.recvRtpMarkerCount = 0;

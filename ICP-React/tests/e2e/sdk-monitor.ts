@@ -7,7 +7,7 @@ import { expect, type Page } from '@playwright/test';
 import { watchMemory, memoryBlock } from './ladder-memory';
 import type { TestWindow } from './legacy-port';
 
-type Scenario = '断线恢复' | '首次握手失败' | '释放不重拨' | '并发启动';
+type Scenario = '断线恢复' | '首次握手失败' | '首次构造失败' | '释放不重拨' | '并发启动';
 type Signal = { cid: string; video_ssrc: number; audio_ssrc: number; windowInfos: { playerContainerID: string } };
 type Link = {
   rtpHandleWorker: Worker;
@@ -30,7 +30,7 @@ type MonitorHost = TestWindow & {
  * 该函数独立序列化到经典收包线程。真实脚本仍从原 URI 经 importScripts 进入。
  * 收到两份合法首包之后才以 40 ms 一帧发送 H.264。每帧重发完整的合成关键帧，便于单独核实重建。
  */
-function socketFixture(source: string, units: number[][][], fail: boolean) {
+function socketFixture(source: string, units: number[][][], fail: boolean, rejectCreate: boolean) {
   const channel = self as unknown as {
     MozWebSocket?: unknown;
     WebSocket: unknown;
@@ -48,6 +48,8 @@ function socketFixture(source: string, units: number[][][], fail: boolean) {
     stamp = 90000;
     timer?: ReturnType<typeof setInterval>;
     constructor() {
+      // 无效地址等错误发生在浏览器接受构造请求之前，因而不会再有原生 error 或 close 事件。
+      if (rejectCreate) throw new DOMException('合成地址不可用', 'SyntaxError');
       // 仅由此测试线程主动触发正常的网络错误与关闭事件，不能直接调用 SDK 的恢复方法。
       channel.drop = () => {
         this.onerror({});
@@ -186,7 +188,8 @@ function monitorHost(options: { scenario: Scenario; source: string; clips: numbe
       if (String(args[0]) !== 'js/worker/rtp.handle.worker.js') return Reflect.construct(target, args);
       const script = new URL(String(args[0]), document.baseURI).href;
       const fail = (scenario === '首次握手失败' && !urls.length) || (failed && urls.length > 0);
-      const body = '(' + source + ')(' + JSON.stringify(script) + ',' + JSON.stringify(clips) + ',' + fail + ');';
+      const rejectCreate = scenario === '首次构造失败' && !urls.length;
+      const body = '(' + source + ')(...' + JSON.stringify([script, clips, fail, rejectCreate]) + ');';
       const url = URL.createObjectURL(new Blob([body], { type: 'text/javascript' }));
       urls.push(url);
       return new target(url);
@@ -295,11 +298,11 @@ async function openMonitorHost(page: Page, scenario: Scenario, count: number) {
   return { probe, requests, read };
 }
 
-/** 成功、握手失败、耗尽三种情况都核对上级原 301、305 和本地查询次数。平台及网络为离线替身。 */
+/** 构造、握手、已开通后断线和恢复耗尽均核对上级原 301、305 和本地查询次数。平台及网络为离线替身。 */
 export async function verifyMonitorRecovery(page: Page, scenario: Exclude<Scenario, '并发启动'>) {
   const { probe, read, requests } = await openMonitorHost(page, scenario, 1);
   try {
-    const firstHandshake = scenario === '首次握手失败';
+    const firstHandshake = scenario === '首次握手失败' || scenario === '首次构造失败';
     const exhausted = scenario === '释放不重拨';
     await expect.poll(async () => (await read()).visible, { timeout: 15000 }).toBe(1);
     if (!firstHandshake) {

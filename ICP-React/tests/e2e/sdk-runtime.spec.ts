@@ -258,7 +258,7 @@ if (integrated) {
       expect(errors).toEqual([]);
     });
   }
-  for (const scenario of ['断线恢复', '首次握手失败', '释放不重拨'] as const) {
+  for (const scenario of ['断线恢复', '首次握手失败', '首次构造失败', '释放不重拨'] as const) {
     test('@media-sdk 监控按原 cid 关闭 ' + scenario, async ({ page, baseURL }) => {
       test.setTimeout(45000);
       const errors = await openHost(page, baseURL!);

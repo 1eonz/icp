@@ -307,3 +307,53 @@ test('重试中同一节点被另一通话占用，旧路只结束原编号', as
   sdk.closeMspPlayerAndDom(82);
   await drained();
 });
+
+/**
+ * 重试已收到 open，仍可能在等 DOM 或探测解码器。异步返回前把同一节点交给另一通话，
+ * 旧路必须停止在播放器构造之前，不能靠随后清空容器来修复，否则会一并抹掉新的画面。
+ */
+test.each(['等待容器', '探测解码器'])('重建期间%s时窗口被另一通话接管，取消旧路且不再创建播放器', async (phase) => {
+  const { request, open, interrupt, workers, links, players, context, sdk, release, drained } = monitorWall();
+  context.cloudICP.config.monitorReconnectMaxRetries = 1;
+  const param = request(81);
+  await open(param);
+  await interrupt(81);
+  let resume!: () => void;
+  const gate = new Promise<boolean>((resolve) => {
+    resume = () => resolve(true);
+  });
+  const edge = phase === '等待容器' ? 'waitForDom' : 'checkVideoDecodeSupport';
+  const pending = vi.spyOn(sdk, edge).mockReturnValueOnce(gate);
+  const opening = workers[2]!.send({ type: 5, cid: 81 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(pending).toHaveBeenCalledOnce();
+  const replacement = await open({ ...request(82), windowInfos: param.windowInfos });
+  resume();
+  await opening;
+  pending.mockRestore();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(links.get(82)).toBe(replacement);
+  expect(replacement.player.stop).not.toHaveBeenCalled();
+  expect(players).toHaveLength(2);
+  expect(links.has(81)).toBe(false);
+  expect(release).toHaveBeenCalledExactlyOnceWith({ cid: 81, callback: expect.any(Function) });
+  sdk.closeMspPlayerAndDom(82);
+  await drained();
+});
+
+/** 首次握手异常时容器可能尚未渲染。只有在最初没有节点且无人占用时，才允许晚到的第一个节点接入。 */
+test('监控初次握手失败且容器稍后出现，仍按原编号恢复', async () => {
+  const { request, start, containers, workers, show, release, sdk, drained } = monitorWall();
+  const value = request('0006');
+  const id = value.windowInfos.playerContainerID;
+  containers.delete(id);
+  await start({ value });
+  await workers[0]!.send({ type: 7, data: { cid: value.cid, code: 1006 } });
+  containers.set(id, {});
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(workers).toHaveLength(4);
+  await show(value.cid);
+  expect(release).not.toHaveBeenCalled();
+  sdk.closeMspPlayerAndDom(value.cid);
+  await drained();
+});

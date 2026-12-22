@@ -107,11 +107,7 @@ const createMediaReceiver = (state, param, hanndleData) =>
         if (state.opened) return;
         state.opened = true;
         // 重试期间容器可能交给别的业务。不能用迟到的 open 在新窗口里挂载旧画面。
-        const task = icpMediaRecoveries.get(owner.cid);
-        if (task?.current === owner && !ownsMonitorContainer(task)) {
-          owner.onclose({ cid: owner.cid, localFailure: 'monitor-container-replaced' });
-          return;
-        }
+        if (!checkRecoveryContainer(owner)) return;
         if (!beginOpenedMedia(owner, param, message.cid)) return;
         const config = {};
         try {

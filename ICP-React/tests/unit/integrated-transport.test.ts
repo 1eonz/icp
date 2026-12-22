@@ -4,6 +4,8 @@
  */
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { modules } from '../../build/integrated/fragments';
+import * as transport from '@/sdk/noplugin/lifecycle/transport';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { StartingAudio, videoTimestamp, VideoPackets } from '@/sdk/noplugin/lifecycle/rtp-buffer';
 import { createWorkerCodec, videoBacklogTicks, withCodecInput } from '@/sdk/noplugin/lifecycle/worker-codec';
@@ -234,3 +236,38 @@ test('WASM 输入在复制失败与底层抛错后各归还一次，拒绝零指
   expect(heap._free.mock.calls).toEqual([[4], [4]]);
   expect(fail).toHaveBeenCalledOnce();
 });
+
+/**
+ * 在隔离上下文中按打包顺序执行原收包分片。浏览器可能因地址无效或本机策略在构造时同步拒绝，
+ * 此时网络层不会再派发 close。只认专用线程原 7 号回收出口，不把异常正文或 URI 写给上级。
+ */
+test.each(['标准接口', '兼容接口', '空地址'])(
+  '收包线程在 WebSocket 创建阶段失败仍可按原编号回收，%s',
+  async (reason) => {
+    const postMessage = vi.fn();
+    const cid = '0017';
+    const log = vi.fn();
+    class Blocked {
+      constructor() {
+        throw new DOMException('禁止输出此处的地址', 'SecurityError');
+      }
+    }
+    const runtime = { postMessage, onmessage: undefined as unknown as (event: object) => Promise<void> };
+    const code = modules.rtp.map((name) => readFileSync('src/sdk/noplugin/rtp/' + name + '.js', 'utf8')).join('\n;\n');
+    runInNewContext(code, {
+      self: runtime,
+      console: { log, error: log },
+      WebSocket: Blocked,
+      MozWebSocket: reason === '兼容接口' ? Blocked : undefined,
+      icpTransportLifecycle: transport,
+    });
+    const websocketParam = { cid, type: 'audioAndVideo', wssUrl: reason === '空地址' ? '' : 'wss://127.0.0.1:1' };
+    await runtime.onmessage({ data: { type: 4, websocketParam } });
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith({ type: 7, cid, data: { cid, localFailure: 'socket-create' } });
+    expect(JSON.stringify(log.mock.calls)).not.toContain('禁止输出');
+    const ack = { postMessage: vi.fn(), close: vi.fn() };
+    await runtime.onmessage({ data: { type: 101 }, ports: [ack] });
+    expect(ack.postMessage).toHaveBeenCalledExactlyOnceWith(true);
+    expect(vi.getTimerCount()).toBe(0);
+  },
+);

@@ -18,7 +18,9 @@ ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_3003_3006 = async function (_medi
     playerContainerID = windowInfos['playerContainerID'];
     // 容器可能晚于媒体面建连才渲染（首次登录后偶现），最多等 3 秒；等不到则通知上层并终止本路媒体面
     _mediaSDKServerWs.checkOpening?.(undefined, 'wait');
-    if (!(await cloudICP.dispatch.noplugin.waitForDom(playerContainerID))) {
+    const found = await cloudICP.dispatch.noplugin.waitForDom(playerContainerID);
+    if (!checkRecoveryContainer(_mediaSDKServerWs)) return null;
+    if (!found) {
       cloudICP.dispatch.util.log(undefined, {
         logLevel: 'error',
         logMsg:
@@ -190,6 +192,8 @@ ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_3003_3006 = async function (_medi
   // 浏览器不支持 webcodecs 时回退 wasm 解码
   if (_mediaSDKServerWs.checkOpening?.(undefined, 'wait') === false) return null;
   await cloudICP.dispatch.noplugin.checkVideoDecodeSupport(mspPlayConfig);
+  // 解码探测也是异步等待。只有仍持有原节点的监控才可构造播放器，避免覆盖新使用者的画布。
+  if (!checkRecoveryContainer(_mediaSDKServerWs)) return null;
   if (_mediaSDKServerWs.checkOpening?.(undefined, 'commit') === false) return null;
   const MspPlayer = new window.MspPlayer(mspPlayConfig);
   // 历史构造器在容器不合规时会返回 Error。检查能力也能识别其它窗口构造的错误对象，
