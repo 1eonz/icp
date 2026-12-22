@@ -288,6 +288,15 @@ if (integrated) {
         expect(errors).toEqual([]);
       });
     }
+    // 断线后在媒体表为空和已经重新握手两个时刻，从旧上级入口关闭。两组均等过原超时再检查。
+    for (const timing of ['重试间隔原号关闭', '重建等首帧原号关闭'] as const) {
+      test('@media-sdk 监控并发取消专项 ' + timing, async ({ page, baseURL, browserName }) => {
+        test.setTimeout(120000);
+        const errors = await openHost(page, baseURL!);
+        await verifyMonitorStartup(page, Number(startup), browserName, hashes, timing);
+        expect(errors).toEqual([]);
+      });
+    }
     for (const fault of [undefined, '断线恢复', '释放不重拨'] as const) {
       test('@media-sdk 监控并发启动专项 ' + (fault ?? '冷启动'), async ({ page, baseURL, browserName }) => {
         test.setTimeout(120000);

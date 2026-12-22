@@ -7,7 +7,9 @@ import { expect, type Page } from '@playwright/test';
 import { watchMemory, memoryBlock } from './ladder-memory';
 import type { TestWindow } from './legacy-port';
 
-type Scenario = '断线恢复' | '首次握手失败' | '首次构造失败' | '收包线程运行异常' | '释放不重拨' | '并发启动';
+type CancelTiming = '重试间隔原号关闭' | '重建等首帧原号关闭';
+type MonitorFault = '断线恢复' | '释放不重拨' | CancelTiming;
+type Scenario = MonitorFault | '首次握手失败' | '首次构造失败' | '收包线程运行异常' | '并发启动';
 type Signal = { cid: string; video_ssrc: number; audio_ssrc: number; windowInfos: { playerContainerID: string } };
 type Link = {
   rtpHandleWorker: Worker;
@@ -30,12 +32,19 @@ type MonitorHost = TestWindow & {
  * 该函数独立序列化到经典收包线程。真实脚本仍从原 URI 经 importScripts 进入。
  * 收到两份合法首包之后才以 40 ms 一帧发送 H.264。每帧重发完整的合成关键帧，便于单独核实重建。
  */
-function socketFixture(source: string, units: number[][][], fail: boolean, rejectCreate: boolean) {
+function socketFixture(
+  source: string,
+  units: number[][][],
+  fail: boolean,
+  rejectCreate: boolean,
+  holdPicture: boolean,
+) {
   const channel = self as unknown as {
     MozWebSocket?: unknown;
     WebSocket: unknown;
     importScripts(url: string): void;
     drop: () => void;
+    waitingPicture?: boolean;
   };
   class LocalSocket {
     onopen!: (event: object) => void;
@@ -76,6 +85,11 @@ function socketFixture(source: string, units: number[][][], fail: boolean, rejec
       }
       const clip = units[(this.ssrc - 520000) / 2];
       if (ssrc !== this.ssrc + 1 || !clip || this.timer) throw new Error('媒体同步源不匹配或重复首包');
+      // 仅重建取消组让对端在握手完成并收齐两个首包后静默。页面必须在尚未见到新画面时仍能按原号关闭。
+      if (holdPicture) {
+        channel.waitingPicture = true;
+        return;
+      }
       this.timer = setInterval(() => {
         for (const [index, unit] of clip.entries()) {
           const packet = new Uint8Array(12 + unit.length);
@@ -189,9 +203,13 @@ function monitorHost(options: { scenario: Scenario; source: string; clips: numbe
     construct(target, args) {
       if (String(args[0]) !== 'js/worker/rtp.handle.worker.js') return Reflect.construct(target, args);
       const script = new URL(String(args[0]), document.baseURI).href;
-      const fail = (scenario === '首次握手失败' && !urls.length) || (failed && urls.length >= clips.length);
+      const rebuilding = urls.length >= clips.length;
+      // 第一轮各路都正常开通，只有断线后新建的套接字才可能握手失败或不返回首帧。原 SDK 计时器照常运行。
+      const fail =
+        (scenario === '首次握手失败' && !urls.length) || (rebuilding && (failed || scenario === '重试间隔原号关闭'));
       const rejectCreate = scenario === '首次构造失败' && !urls.length;
-      const body = '(' + source + ')(...' + JSON.stringify([script, clips, fail, rejectCreate]) + ');';
+      const holdPicture = rebuilding && scenario === '重建等首帧原号关闭';
+      const body = '(' + source + ')(...' + JSON.stringify([script, clips, fail, rejectCreate, holdPicture]) + ');';
       const url = URL.createObjectURL(new Blob([body], { type: 'text/javascript' }));
       urls.push(url);
       const worker = new target(url);
@@ -268,6 +286,11 @@ function monitorHost(options: { scenario: Scenario; source: string; clips: numbe
       if (!links[first]) throw new Error('缺少初始监控连接');
       return socketUrls.get(links[first].rtpHandleWorker);
     },
+    /** 重建时只取真正属于该编号、尚在等待首画的收包线程地址，避免把第一次出画当成已经重建成功。 */
+    pendingSocketUrl(cid: string) {
+      const current = links.find((entry, index) => starts[index]!.cid === cid && entry.mediaRebuildProbe);
+      return current && socketUrls.get(current.rtpHandleWorker);
+    },
     /** 原号已退出后只关闭存活的窗口。不能再释放一次故障路来抵消内部泄漏。 */
     releaseOthers(index: number) {
       for (let i = 0; i < slots.length; i++) if (i !== index) this.release(i);
@@ -313,7 +336,7 @@ export async function openMonitorHost(page: Page, scenario: Scenario, count: num
 }
 
 /** 构造、握手、已开通后断线和恢复耗尽均核对上级原 301、305 和本地查询次数。平台及网络为离线替身。 */
-export async function verifyMonitorRecovery(page: Page, scenario: Exclude<Scenario, '并发启动'>) {
+export async function verifyMonitorRecovery(page: Page, scenario: Exclude<Scenario, '并发启动' | CancelTiming>) {
   const { probe, read, requests } = await openMonitorHost(page, scenario, 1);
   try {
     const firstHandshake = scenario === '首次握手失败' || scenario === '首次构造失败';
@@ -363,6 +386,55 @@ export async function verifyMonitorRecovery(page: Page, scenario: Exclude<Scenar
 }
 
 /**
+ * 只用旧 video.release 主动结束一次异常恢复。重试间隔内没有可见播放器，等首帧时则已有新的套接字和端口。
+ * 先验证当下确实处在相应阶段，再调用上级接口并跨过原时限，避免仅因关页过早而漏掉迟到的第二次重建或 305。
+ */
+async function cancelMonitorAttempt(
+  page: Page,
+  fixture: Awaited<ReturnType<typeof openMonitorHost>>,
+  count: number,
+  index: number,
+  cid: string,
+  timing: CancelTiming,
+) {
+  const { read, probe } = fixture;
+  const pause = timing === '重试间隔原号关闭';
+  if (pause) {
+    // 第一只断线、第二只握手失败都应先被回收。此时再走最初的编号，才能覆盖媒体表已无此路的情况。
+    await expect.poll(async () => (await read()).retired).toBe(2);
+    await expect.poll(() => page.workers().length).toBe(2 * (count - 1));
+  } else {
+    const url = await probe.evaluate((host, key) => host.pendingSocketUrl(key), cid);
+    if (!url) throw new Error('原号没有正在等待首帧的连接');
+    await expect.poll(() => page.workers().some((thread) => thread.url() === url)).toBe(true);
+    const thread = page.workers().find((thread) => thread.url() === url)!;
+    await expect
+      .poll(() => thread.evaluate(() => (self as unknown as { waitingPicture: boolean }).waitingPicture))
+      .toBe(true);
+  }
+  const before = await read();
+  expect(before.starts).toHaveLength(count + 1);
+  expect(before.starts[count]).toMatchObject({ cid, frames: 0 });
+  expect(before.starts[count]!.openMs > 0).toBe(!pause);
+  expect(before.queries).toBe(1);
+  expect(before.signals).toHaveLength(count);
+  await probe.evaluate((host, slot) => host.release(slot), index);
+  await expect.poll(async () => (await read()).closed).toEqual(['0']);
+  await expect.poll(() => page.workers().length).toBe(2 * (count - 1));
+  // 不能只等回调。此处保留默认的 2 秒重试间隔与 15 秒首画上限，额外留 350 ms 给浏览器完成已排队的任务。
+  await page.waitForTimeout(pause ? 2350 : 15350);
+  const after = await read();
+  expect(after.starts).toHaveLength(count + 1);
+  expect(after.starts[count]!.frames).toBe(0);
+  expect(after.queries).toBe(1);
+  expect(after.signals.slice(count)).toEqual([[305, cid]]);
+  for (const row of before.starts) {
+    if (row.cid === cid) continue;
+    expect(after.starts.find((item) => item.cid === row.cid)!.frames).toBeGreaterThan(row.frames);
+  }
+}
+
+/**
  * 先让全部真实解码器稳定出图，再断开中间一路。用线程与 URL 的实际对应关系选路，
  * 不能依赖并发下 Worker 的创建次序。仅从原始通话编号关闭，观察其余窗口在故障前后持续解码。
  */
@@ -370,7 +442,7 @@ async function isolateMonitorDrop(
   page: Page,
   fixture: Awaited<ReturnType<typeof openMonitorHost>>,
   count: number,
-  fault: '断线恢复' | '释放不重拨',
+  fault: MonitorFault,
 ) {
   const { probe, read } = fixture;
   const index = Math.floor(count / 2);
@@ -382,9 +454,12 @@ async function isolateMonitorDrop(
   await rtp.evaluate(() => (self as unknown as { drop: () => void }).drop());
 
   const exhausted = fault === '释放不重拨';
+  const cancellation = fault === '重试间隔原号关闭' || fault === '重建等首帧原号关闭';
   const replacements = exhausted ? 2 : 1;
   await expect.poll(async () => (await read()).starts.length, { timeout: 15000 }).toBe(count + replacements);
-  if (exhausted) {
+  if (cancellation) {
+    await cancelMonitorAttempt(page, fixture, count, index, cid, fault);
+  } else if (exhausted) {
     // 故障路已耗尽两次握手，SDK 自行发送一次原号释放。其余窗口不能被动收到 305。
     await expect.poll(async () => (await read()).retired, { timeout: 12000 }).toBe(3);
     await expect.poll(async () => (await read()).signals.length).toBe(count + 1);
@@ -400,10 +475,10 @@ async function isolateMonitorDrop(
   const attempts = settled.starts.slice(count);
   expect(attempts).toHaveLength(replacements);
   expect(attempts.every((entry) => entry.cid === cid && !entry.invalid)).toBe(true);
-  expect(attempts.filter((entry) => entry.frames >= 3)).toHaveLength(exhausted ? 0 : 1);
+  expect(attempts.filter((entry) => entry.frames >= 3)).toHaveLength(fault === '断线恢复' ? 1 : 0);
   expect(settled.signals.slice(count)).toEqual([[305, cid]]);
   expect(settled.visible).toBe(count - 1);
-  expect(settled.queries).toBe(2);
+  expect(settled.queries).toBe(cancellation ? 1 : 2);
 
   // 对每个健康窗口，分别比较故障前、故障路退完和再过三帧时的计数，禁止用其它快路的平均值掩盖单格停流。
   const survivors = active.starts.filter((item) => item.cid !== cid);
@@ -426,7 +501,13 @@ async function isolateMonitorDrop(
   return {
     retired: count + replacements,
     closed: exhausted ? count - 1 : count,
-    suffix: exhausted ? '-exhausted' : '-recovered',
+    queries: cancellation ? 1 : 2,
+    suffix: {
+      释放不重拨: '-exhausted',
+      断线恢复: '-recovered',
+      重试间隔原号关闭: '-retry',
+      重建等首帧原号关闭: '-picture',
+    }[fault],
   };
 }
 
@@ -477,7 +558,7 @@ export async function verifyMonitorStartup(
   count: number,
   browserName: string,
   files: Record<string, string>,
-  fault?: '断线恢复' | '释放不重拨',
+  fault?: MonitorFault,
 ) {
   await withStartupMemory(page, count, async (snapshot) => {
     const fixture = await openMonitorHost(page, fault ?? '并发启动', count);
@@ -491,7 +572,7 @@ export async function verifyMonitorStartup(
       );
       expect(running.responses).toEqual(Array<string>(count).fill('0'));
       expect(page.workers()).toHaveLength(2 * count);
-      let expected = { retired: count, closed: count, suffix: '' };
+      let expected = { retired: count, closed: count, queries: 0, suffix: '' };
       if (fault) expected = await isolateMonitorDrop(page, fixture, count, fault);
       else await probe.evaluate((host) => host.release());
       await expect.poll(() => page.workers().length, { timeout: 8000 }).toBe(0);
@@ -499,7 +580,7 @@ export async function verifyMonitorStartup(
       expect(result.retired).toBe(expected.retired);
       expect(result.closed).toEqual(Array<string>(expected.closed).fill('0'));
       expect(result.signals).toHaveLength(count * 2);
-      expect(result.queries).toBe(fault ? 2 : 0);
+      expect(result.queries).toBe(expected.queries);
       expect(result.responses).toEqual(running.responses);
       // 每个原号正好一次 305，按次序无关的方式比较，防止一个号重复而另一个号漏挂。
       const released = result.signals.filter(([op]) => op === 305).map(([, cid]) => cid);
@@ -511,13 +592,17 @@ export async function verifyMonitorStartup(
         count,
         ...snapshot(),
         requests: requests.length,
-        // 冷启动计时到首次出图为止，另外将重建明细保留在 starts。两种故障分组不覆盖默认报告。
+        // 冷启动只计到首次出图为止，重建时是否握手、是否有首帧另从 starts 最后一条核对。
         fault,
         lastOpenMs: Math.max(...running.starts.map((row) => row.openMs)),
         lastFrameMs: Math.max(...running.starts.map((row) => row.frameMs)),
         ...result,
       };
-      const path = 'dist/reports/monitor-startup-' + browserName + '-' + count + expected.suffix + '.json';
+      // 在落盘前核对外置 WASM 数量，避免从前一次成功的摘要或回退下载误判本轮共享正常。
+      expect(requests).toEqual(['GET']);
+      const cancelled = fault === '重试间隔原号关闭' || fault === '重建等首帧原号关闭';
+      const prefix = cancelled ? 'monitor-cancel-' : 'monitor-startup-';
+      const path = 'dist/reports/' + prefix + browserName + '-' + count + expected.suffix + '.json';
       writeFileSync(path, JSON.stringify(report, null, 2) + '\n');
       console.log(
         '并发启动',
@@ -528,8 +613,6 @@ export async function verifyMonitorStartup(
         report.lastOpenMs,
         report.lastFrameMs,
       );
-      // 多次请求即使全部出图也视作退化。尤其要防止发送端过早 close 导致部分浏览器无法克隆模块。
-      expect(requests).toEqual(['GET']);
     } finally {
       if (!page.isClosed()) await probe.evaluate((host) => host.dispose());
       await probe.dispose();
