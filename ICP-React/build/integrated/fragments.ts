@@ -12,6 +12,7 @@ export const modules = {
     'render-channel',
     'permissions',
     'release',
+    'connection-recovery',
     'reconnect',
     'frames',
     'video-info',

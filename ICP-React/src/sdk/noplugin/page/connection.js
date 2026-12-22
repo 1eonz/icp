@@ -6,6 +6,16 @@
 /** 视频先把两端分别交给收包和解码线程，再发送建链消息。只有音频时无解码线程、无 MessageChannel。 */
 const startMediaTransport = (state, param, type, target, hanndleData) => {
   const { channel, rtpHandleWorker, videoDecodeWorker } = state.link;
+  if (canRetryMonitorHandshake(state.link)) {
+    // 收包脚本下载或执行失败可能早于 WebSocket 构造，线程内部无法回传 close。
+    // 只处理本路开通前的错误，沿用本地关闭与查状态流程，不伪造服务器关闭码、ACK 或接通通知。
+    rtpHandleWorker.onerror = (error) => {
+      const owner = state.link;
+      if (!owner || state.opened || owner.closedByRelease || owner.rtpHandleWorker !== rtpHandleWorker) return;
+      error.preventDefault?.();
+      owner.onclose({ cid: owner.cid, localFailure: 'rtp-worker-load' });
+    };
+  }
   if (channel) {
     // 加载失败可能早于 WebSocket 打开，此时尚无解码配置，不能依赖线程内部的通知。
     watchDecoderLoad(state.link, videoDecodeWorker);
@@ -33,6 +43,7 @@ const startMediaTransport = (state, param, type, target, hanndleData) => {
  * @param {Function} hanndleData 收到开通事件后创建本路采集器和播放器，沿用旧接口拼写
  */
 ICPSDK_Dispatch_NoPlugin.prototype.buildWebsocketCon = function (param, type, hanndleData) {
+  const recovery = consumeRecoveryAttempt(param);
   const target = mediaSocketTarget(param, type);
   const link = { channel: null, rtpHandleWorker: null, videoDecodeWorker: null };
   try {
@@ -55,7 +66,11 @@ ICPSDK_Dispatch_NoPlugin.prototype.buildWebsocketCon = function (param, type, ha
     const state = { link, openingPlayer: null, rolledBack: false, lastAudioErrorMs: 0 };
     bindMediaEvents(state);
     startMediaTransport(state, param, type, target, hanndleData);
-    if (cloudICP.config?.mode === 'explore_more' && !link.closedByRelease) icpConnectingMedia.set(param.cid, link);
+    if (cloudICP.config?.mode === 'explore_more' && !link.closedByRelease) {
+      // 只有新路确实取得线程且投递成功才替换旧路。构造异常仍保留原来有机会恢复的连接。
+      if (!recovery) cancelMediaRecovery(param.cid);
+      icpConnectingMedia.set(param.cid, link);
+    }
     return link;
   } catch (error) {
     const { channel, rtpHandleWorker, videoDecodeWorker } = link;

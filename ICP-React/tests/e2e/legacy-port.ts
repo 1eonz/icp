@@ -16,6 +16,9 @@ export interface TestWindow extends Window {
   reverseResponses?: string[];
   deliverCall: (name: string, rsp: string) => void;
   deliverModule: (name: string, moduleType: string) => void;
+  /** 仅监控故障隔离页显式登记。按真实共享线程的 13 / 6 下发开通、关闭和按原编号查询的通话表。 */
+  mediaCalls?: Record<string, { callState: number }>;
+  deliverMedia: (funcId: 6 | 13, value: unknown) => void;
 }
 
 /** 必须在 page.addInitScript 调用。浏览器运行此函数时没有测试进程的 import 环境。 */
@@ -39,6 +42,7 @@ export function installPort(operations?: number[]) {
       // 模块号位于事件顶层，不能按视频的 value.cid 结构读取。原页端按事件注册名查找回调。
       host.deliverModule = (eventName, moduleType) =>
         reply({ funcId: 'ModuleNotify' + eventName, eventName, moduleType }, 'event');
+      host.deliverMedia = (funcId, value) => reply({ funcId, value }, 'worker_request');
       host.deliverCall = (eventName, rsp) => {
         reply(
           {
@@ -55,6 +59,12 @@ export function installPort(operations?: number[]) {
         const { type, operateId: op, tabPageId, value } = JSON.parse(body);
         const { funcId, ...input } = value;
         const packet: WireRecord = { type, op, tab: tabPageId, funcId };
+        if (host.mediaCalls && type === 'getCloudICP' && input.path === 'util.callStatusMgr.allCalls') {
+          // 只回应一次本地结构读取，不能替页端拼接状态判断。普通宿主测试仍沿用原消息脚本。
+          log.push(packet);
+          reply({ ret: 0, msg: 'success', data: host.mediaCalls, funcId });
+          return;
+        }
         // 独立 SDK 宿主显式指定的合成业务才回送测试回执。旧页面继续使用下方各自的握手和事件脚本。
         // 在创建端口前已限定操作号，禁止将初始化、登录、媒体或其它未知调用的参数持久化。
         if (operations?.includes(op) && [201, 204, 302, 305, 413, 417, 502, 508, 601, 701, 702, 902].includes(op)) {
@@ -73,6 +83,11 @@ export function installPort(operations?: number[]) {
             return;
           }
           reply({ rsp: '0', funcId });
+          // 此处仅模拟共享线程确认释放后按原编号通知页端退出。是否请求 305、是否误发 301 由被测 SDK 决定。
+          if (host.mediaCalls && op === 305) {
+            delete host.mediaCalls[input.cid];
+            host.deliverMedia(6, input.cid);
+          }
           return;
         }
         if (op === 2) {

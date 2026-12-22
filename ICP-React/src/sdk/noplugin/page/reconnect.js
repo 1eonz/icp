@@ -11,23 +11,56 @@ function getMonitorReconnectConfig() {
   };
 }
 
-// 媒体连接异常断开（连接打开之后被对端或网络关闭，不是页面结束业务造成的）。
-// 只做清理的话页面不知道这路业务已经中断，呼叫记录也一直停留在"通话中"；
-// 监控场景下之后再对同一个摄像头发起监控会被当成重复监控而失败。
-// 处理：监控类呼叫先只重建媒体连接（呼叫编号不变，页面无感知，见 rebuildMonitorMedia）；
-// 重建没有恢复画面时，再按标准挂断流程结束该呼叫（平台侧释放、清理呼叫记录、页面收到 OnCallRelease），
-// 并按配置用原来的参数自动重新发起监控（此时呼叫编号会变）。
-/** 挂载前后的同号连接都属于新业务，旧监控不能向平台释放或重新抢占。 */
+/** 挂载前后的同号新连接都由新业务接管。旧回调不能抢占、向平台释放或继续等待。 */
 function hasNewMediaConnection(cid) {
   return _mediaWssMap.has(cid) || icpConnectingMedia.has(cid);
 }
 
-// 非监控类音视频连接只做挂断，保持原有行为之外不自动重新发起业务。
+/**
+ * 仅结束当前呼叫，保留原平台释放、回执和 OnCallRelease 分发。
+ * 释放成功也不能再调用 monitorVideo。那是新的平台业务，会分配上级没有持有的新 cid。
+ * 原服务最多等待 4 次、每次 10 秒。保留 45 秒的本地诊断上限，不额外发送释放或自行伪造成功。
+ */
+function releaseInterruptedCall(cid, logWarn, task) {
+  const video = cloudICP.dispatch?.video;
+  if (typeof video?.release !== 'function') {
+    logWarn('release interface is unavailable.');
+    finishMediaRecovery(task);
+    return;
+  }
+  let settled = false;
+  const complete = (data) => {
+    if (settled || task?.finished) return;
+    settled = true;
+    clearTimeout(timer);
+    finishMediaRecovery(task);
+    if (String(data?.rsp) !== '0') logWarn('release request failed, rsp: ' + (data?.rsp ?? 'none'));
+  };
+  const timer = setTimeout(complete, 45000);
+  if (task) task.timer = timer;
+  try {
+    video.release({ cid, callback: complete });
+  } catch {
+    complete();
+  }
+}
+
+/** 只在旧共享线程确认通话还在时恢复。未知、主动取消、同号已开新路均不发送平台请求。 */
+function isInterruptedCallActive(connect, record, task) {
+  return (
+    !task?.finished &&
+    !connect.releasedByPage &&
+    !hasNewMediaConnection(connect.cid) &&
+    record?.callState == SDK_CALL_STATE_IN_CALL
+  );
+}
+
+/**
+ * 连接异常关闭。纯语音不走视频接口。已开通的点呼或会议维持原来的延时查询和正常释放。
+ * 监控只在旧呼叫之内尝试恢复。等待状态、重试和首画验证共享一个可取消任务。
+ */
 function handleAbnormalMediaClose(connect, event) {
-  const cid = event['cid'];
-  const request = connect.monitorRequest;
-  // 记下断开时的播放容器元素：等待期间页面把容器换成了别的元素（例如视频墙槽位复用）时不再重新发起
-  const containerEl = request ? document.getElementById(request.playerContainerID) : null;
+  const cid = connect.cid;
   const logWarn = (logMsg) => {
     cloudICP.util.log(typeof tabPageId === 'undefined' ? undefined : tabPageId, {
       logLevel: 'warn',
@@ -35,266 +68,167 @@ function handleAbnormalMediaClose(connect, event) {
     });
     console.warn('[abnormal media close] cid:', cid, logMsg);
   };
-  const releaseAndReconnect = () => {
-    // 上一通断开到状态查询返回之间，上级可能已经用同号重建。旧流程不得再向平台发 release。
-    if (hasNewMediaConnection(cid) || connect.releasedByPage) return;
-    const video = cloudICP.dispatch && cloudICP.dispatch.video;
-    if (!video || typeof video.release !== 'function') {
-      logWarn('release interface is unavailable, skip release and reconnect.');
+  logWarn('media connection interrupted: ' + (event.localFailure || event.code || 'unknown'));
+  if (connect.busnessType !== 'audioAndVideo' || connect.releasedByPage) return;
+  const task = rememberInterruptedMonitor(connect);
+  if (connect.monitorRequest && cloudICP.config?.mode === 'explore_more' && !task) return;
+  const timer = setTimeout(async () => {
+    const record = await getCallRecord(cid, task);
+    if (!isInterruptedCallActive(connect, record, task)) {
+      finishMediaRecovery(task);
       return;
     }
-    let settled = false;
-    new Promise((resolve) => {
-      // 工作线程里的释放请求最多重试 4 次、每次超时 10 秒，这里的等待时间要覆盖最坏情况
-      const timer = setTimeout(() => {
-        settled = true;
-        resolve(null);
-      }, 45000);
-      try {
-        video.release({
-          cid: cid,
-          callback: (data) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            resolve(data);
-          },
-        });
-      } catch (e) {
-        settled = true;
-        clearTimeout(timer);
-        resolve(null);
-      }
-    }).then((data) => {
-      if (String(data && data['rsp']) !== '0') {
-        logWarn('release request failed, rsp: ' + (data ? data['rsp'] : 'none') + ', skip reconnect.');
-        return;
-      }
-      const cfg = getMonitorReconnectConfig();
-      if (!request || !cfg.enabled || hasNewMediaConnection(cid)) return;
-
-      let retries = _monitorReconnectCounts.get(request.to) || 0;
-      if (Date.now() - connect.openedAt > MONITOR_RECONNECT_STABLE_MS) {
-        retries = 0;
-      }
-      retries++;
-      if (retries > cfg.maxRetries) {
-        _monitorReconnectCounts.delete(request.to);
-        logWarn('reconnect limit reached (' + cfg.maxRetries + '), stop reconnecting, camera: ' + request.to + '.');
-        return;
-      }
-      _monitorReconnectCounts.set(request.to, retries);
-      logWarn(
-        'reconnect monitor ' +
-          retries +
-          '/' +
-          cfg.maxRetries +
-          ' in ' +
-          cfg.delayMs +
-          'ms, camera: ' +
-          request.to +
-          '.',
-      );
-      setTimeout(() => {
-        // 页面在等待期间已经移除或替换了播放容器：不再重新发起
-        if (hasNewMediaConnection(cid) || document.getElementById(request.playerContainerID) !== containerEl) {
-          logWarn('player container is gone, skip reconnect, camera: ' + request.to + '.');
+    const cfg = getMonitorReconnectConfig();
+    if (connect.monitorRequest && cfg.enabled && !task?.shared && ownsMonitorContainer(task)) {
+      const rebuilding = rebuildMonitorMedia(connect, cfg, logWarn, task);
+      if (rebuilding) {
+        const result = await rebuilding;
+        if (result !== 'fail' || task?.finished) {
+          finishMediaRecovery(task);
           return;
         }
-        try {
-          video.monitorVideo(
-            Object.assign({}, request, {
-              callback: (result) => {
-                if (String(result && result['rsp']) !== '0') {
-                  logWarn(
-                    'reconnect monitor failed, rsp: ' +
-                      (result ? result['rsp'] : 'none') +
-                      ', desc: ' +
-                      (result && result['desc']),
-                  );
-                }
-              },
-            }),
-          );
-        } catch (e) {
-          logWarn('reconnect monitor error: ' + (e && e.message));
+        // 三轮无首帧可能已经过去近一分钟。只补查本地呼叫表，避免对已结束的旧呼叫再发释放。
+        const latest = await getCallRecord(cid, task);
+        if (!isInterruptedCallActive(connect, latest, task)) {
+          finishMediaRecovery(task);
+          return;
         }
-      }, cfg.delayMs);
-    });
-  };
-
-  logWarn('media websocket closed unexpectedly, code: ' + event['code'] + ', reason: ' + (event['reason'] || ''));
-  // 只有音视频连接走挂断流程；纯音频连接（语音、组呼等）不属于视频挂断接口的处理范围，保持原有行为
-  if (connect.busnessType !== 'audioAndVideo') return;
-
-  // 稍等片刻再确认：如果这路呼叫已经被释放（页面或对端刚结束了业务，释放通知先于关闭事件到达），不再处理
-  setTimeout(() => {
-    getCallRecord(cid).then((record) => {
-      if (
-        hasNewMediaConnection(cid) ||
-        connect.releasedByPage ||
-        !record ||
-        record.callState != SDK_CALL_STATE_IN_CALL
-      ) {
-        logWarn('call is not in progress any more, skip release and reconnect.');
-        return;
       }
-      const cfg = getMonitorReconnectConfig();
-      const rebuilt = request && cfg.enabled ? rebuildMonitorMedia(connect, cfg, logWarn) : null;
-      if (rebuilt) {
-        // 'ok'（已恢复）和 'cancel'（呼叫或这路监控已结束）到此为止；'fail' 时改走挂断流程
-        rebuilt.then((result) => {
-          if (result === 'fail') releaseAndReconnect();
-        });
-        return;
-      }
-      releaseAndReconnect();
-    });
+    }
+    if (!task?.finished && !connect.releasedByPage && !hasNewMediaConnection(cid))
+      releaseInterruptedCall(cid, logWarn, task);
+    else finishMediaRecovery(task);
   }, 1000);
+  if (task) {
+    task.closed = true;
+    task.timer = timer;
+  }
 }
 
-// 只重建媒体连接：呼叫和呼叫编号保持不变，页面不会收到挂断和新呼叫事件。
-// 重新建连使用和首次建连时相同的参数，走页面收到 STARTMEDIA 时的同一段建连代码，媒体服务器按视频、音频流标识认出原来的呼叫并继续发数据。
-// 返回一个 Promise，结果为 'ok'（已恢复出图）、'fail'（多次重建都没有恢复画面，需要改走挂断流程）或 'cancel'（呼叫已结束或页面已结束这路监控）。
-// 不适用时返回 null：同一条媒体连接上挂了多个播放器（重复监控）时，只重建这一个播放器不能恢复其余窗口。
-function rebuildMonitorMedia(connect, cfg, logWarn) {
-  const cid = connect.cid;
-  const param = connect.startParam;
-  const hanndleData = connect.hanndleData;
-  if (!param || typeof hanndleData !== 'function' || (connect.videoPlayers && connect.videoPlayers.length > 1))
-    return null;
-
-  // 重建成功后不久又断开的情况连续出现：不再只重建媒体连接，交给挂断后重新发起监控处理
-  let rounds = _monitorRebuildCounts.get(connect.monitorRequest.to) || 0;
-  if (connect.openedAt && Date.now() - connect.openedAt > MONITOR_RECONNECT_STABLE_MS) {
-    rounds = 0;
-  }
+/** 重建只占用本路预算。上一通同号、其它路同一被叫和数字/字符串编号都不共享计数。 */
+function rebuildMonitorMedia(connect, cfg, logWarn, task) {
+  const { startParam, hanndleData, videoPlayers } = connect;
+  if (!startParam || typeof hanndleData !== 'function' || videoPlayers?.length > 1) return null;
+  const stable = connect.openedAt != null && Date.now() - connect.openedAt > MONITOR_RECONNECT_STABLE_MS;
+  const rounds = stable ? 0 : (connect.monitorRebuildRounds ?? 0);
   if (rounds >= cfg.maxRetries) {
-    logWarn(
-      'media connection dropped shortly after the last rebuild ' +
-        rounds +
-        ' times (limit ' +
-        cfg.maxRetries +
-        '), skip media rebuild.',
-    );
+    logWarn('media rebuild limit reached: ' + cfg.maxRetries);
     return null;
   }
-  _monitorRebuildCounts.set(connect.monitorRequest.to, rounds + 1);
+  return runMonitorAttempts(connect, cfg, rounds + 1, logWarn, task);
+}
 
-  const maxAttempts = Math.max(1, cfg.maxRetries);
+/** 间隔中没有活跃连接，必须显式保留取消入口。否则上级已经关闭的窗口会在下一次尝试时复活。 */
+function waitMonitorRetry(task, delayMs) {
   return new Promise((resolve) => {
-    let attempt = 0;
-    let done = false;
-    // 当前这次重建出来的连接；它关闭或解出画面的结果通过 mediaRebuildProbe 回调到这里
-    let current = null;
-    let timer = null;
-    const finish = (result) => {
-      if (done) return;
-      done = true;
+    const timer = setTimeout(finish, delayMs);
+    function finish() {
       clearTimeout(timer);
-      if (current) current.mediaRebuildProbe = null;
-      resolve(result);
-    };
-    // 结束当前这次尝试：之后的关闭事件不再回调到这里。按页面结束业务的方式关闭这条连接，
-    // 让原有的关闭处理停掉播放器、回收 worker 并清理登记，避免残留的播放器和登记影响之后的重新发起监控
-    const dropCurrent = () => {
-      clearTimeout(timer);
-      if (current) {
-        current.mediaRebuildProbe = null;
-        current.closedByRelease = true;
-        current.onclose({ code: 0, cid: cid });
-        current = null;
-      }
-    };
-    const tryOnce = () => {
-      if (done) return;
-      if (hasNewMediaConnection(cid) || connect.releasedByPage) {
-        finish('cancel');
-        return;
-      }
-      attempt++;
-      let rebuilt = null;
-      try {
-        rebuilt = cloudICP.dispatch.noplugin.buildWebsocketCon(param, connect.busnessType, hanndleData);
-      } catch (e) {
-        logWarn('media rebuild error: ' + (e && e.message));
-      }
-      if (done) {
-        // 等待建连期间页面结束了这路监控：直接回收刚建出来的连接
-        if (rebuilt) releaseMediaSdkServerWs(rebuilt);
-        return;
-      }
-      if (!rebuilt) {
-        next();
-        return;
-      }
-      current = rebuilt;
-      const probe = {
-        closed: (byRelease) => {
-          if (current && current.mediaRebuildProbe === probe) {
-            probe.cancelQuery?.();
-            current.mediaRebuildProbe = null;
-            clearTimeout(timer);
-            current = null;
-            if (byRelease) {
-              logWarn('media rebuild was released, stop rebuild.');
-              finish('cancel');
-            } else {
-              logWarn('media rebuild attempt ' + attempt + ' failed: websocket closed.');
-              next();
-            }
-          }
-        },
-        firstFrame: () => {
-          if (done || !current || current.mediaRebuildProbe !== probe || probe.checking) return;
-          // 有窗口完成绘制后停止 15 秒出图计时，但仍保留关闭观察，查询期间挂断可立即撤销回调。
-          probe.checking = true;
-          clearTimeout(timer);
-          const verifyCall = (record) => {
-            if (done || current !== rebuilt || current.mediaRebuildProbe !== probe) return;
-            if (current.closedByRelease || _mediaWssMap.get(cid)?.connect !== current) {
-              finish('cancel');
-              return;
-            }
-            if (record === undefined && !probe.retried) {
-              // 沿用 5 秒上限，仅补查一次本地共享线程。两次未知仍保留已经出画的连接。
-              probe.retried = true;
-              getCallRecord(cid, probe).then(verifyCall);
-              return;
-            }
-            if (record === null || (record?.callState != null && record.callState != SDK_CALL_STATE_IN_CALL)) {
-              dropCurrent();
-              finish('cancel');
-              return;
-            }
-            if (record === undefined) logWarn('call status unavailable after retry, keep recovered media.');
-            else logWarn('media rebuilt and video recovered on attempt ' + attempt + ', call id unchanged.');
-            finish('ok');
-          };
-          getCallRecord(cid, probe).then(verifyCall);
-        },
-      };
-      current.mediaRebuildProbe = probe;
-      // 连接打不开，或打开后迟迟没有解出画面：按本次失败处理
-      timer = setTimeout(() => {
-        if (done || !current || current.mediaRebuildProbe !== probe) return;
-        logWarn(
-          'media rebuild attempt ' + attempt + ' failed: no video in ' + MONITOR_MEDIA_REBUILD_TIMEOUT_MS + 'ms.',
-        );
-        dropCurrent();
-        next();
-      }, MONITOR_MEDIA_REBUILD_TIMEOUT_MS);
-    };
-    const next = () => {
-      if (done) return;
-      if (attempt >= maxAttempts) {
-        finish('fail');
-        return;
-      }
-      timer = setTimeout(tryOnce, cfg.delayMs);
-    };
-    tryOnce();
+      if (task) task.cancelRebuild = null;
+      resolve();
+    }
+    if (task) task.cancelRebuild = finish;
   });
+}
+
+/**
+ * 每次仍走原 STARTMEDIA 的三参建链入口，原参数和 SSRC 不变。明确失败才进入下一次尝试，
+ * 主动挂断、退出、同号新开均立即取消。返回 ok / cancel / fail 只供页端决定是否释放旧业务。
+ */
+async function runMonitorAttempts(connect, cfg, rounds, logWarn, task) {
+  for (let attempt = 1; attempt <= Math.ceil(cfg.maxRetries); attempt++) {
+    if (attempt > 1) await waitMonitorRetry(task, cfg.delayMs);
+    if (task?.finished || connect.releasedByPage || hasNewMediaConnection(connect.cid)) return 'cancel';
+    if (!ownsMonitorContainer(task)) return 'fail';
+    let rebuilt;
+    if (task) task.launching = connect.startParam;
+    try {
+      rebuilt = cloudICP.dispatch.noplugin.buildWebsocketCon(
+        connect.startParam,
+        connect.busnessType,
+        connect.hanndleData,
+      );
+    } catch (error) {
+      logWarn('media rebuild could not start: ' + (error?.name ?? 'unknown'));
+    } finally {
+      if (task) task.launching = null;
+    }
+    if (task?.finished || connect.releasedByPage) {
+      if (rebuilt && !rebuilt.closedByRelease) closeRecoveryLink(rebuilt);
+      return 'cancel';
+    }
+    if (!rebuilt || rebuilt.closedByRelease) continue;
+    rebuilt.monitorRebuildRounds = rounds;
+    const result = await watchMonitorAttempt(rebuilt, connect.cid, task, logWarn);
+    if (result !== 'fail') return result;
+    logWarn('media rebuild attempt ' + attempt + ' failed.');
+  }
+  return 'fail';
+}
+
+/**
+ * WebSocket 打开并不等于首画成功。每次尝试从创建连接到首画沿用 15 秒上限。
+ * 只接受当前连接的真实绘制和关闭，不能让旧线程的迟到帧把下一次尝试判成成功。
+ */
+function watchMonitorAttempt(link, cid, task, logWarn) {
+  return new Promise((resolve) => {
+    const probe = {
+      closed: (byRelease) => finish(byRelease ? 'cancel' : 'fail'),
+      firstFrame: () => {
+        if (link.mediaRebuildProbe !== probe || probe.checking) return;
+        probe.checking = true;
+        clearTimeout(timer);
+        verifyRebuiltMonitor(link, cid, probe, finish, logWarn);
+      },
+    };
+    const timer = setTimeout(() => finish('fail', true), MONITOR_MEDIA_REBUILD_TIMEOUT_MS);
+    link.mediaRebuildProbe = probe;
+    if (task) {
+      task.current = link;
+      task.cancelRebuild = () => finish('cancel');
+    }
+
+    /**
+     * 先解除探测和查询，再按对象回收临时连接。若先 onclose，会把失败递归识别为新的异常关闭。
+     * 上级主动停止时已有原挂断流程接管本路，此处只撤销观察。
+     */
+    function finish(result, drop = false) {
+      if (link.mediaRebuildProbe !== probe) return;
+      link.mediaRebuildProbe = null;
+      clearTimeout(timer);
+      probe.cancelQuery?.();
+      if (task) {
+        task.current = null;
+        task.cancelRebuild = null;
+      }
+      try {
+        if (drop && !link.closedByRelease) closeRecoveryLink(link);
+      } finally {
+        resolve(result);
+      }
+    }
+  });
+}
+
+/** 出图后补查本地呼叫状态。最多两次，每次 5 秒。未知不能当作平台已挂断，保留已恢复的画面。 */
+async function verifyRebuiltMonitor(link, cid, probe, finish, logWarn) {
+  for (let check = 0; check < 2; check++) {
+    const record = await getCallRecord(cid, probe);
+    if (link.mediaRebuildProbe !== probe) return;
+    if (link.closedByRelease || _mediaWssMap.get(cid)?.connect !== link) {
+      finish('cancel');
+      return;
+    }
+    if (record === undefined && check === 0) continue;
+    if (record === null || (record?.callState != null && record.callState != SDK_CALL_STATE_IN_CALL)) {
+      finish('cancel', true);
+      return;
+    }
+    if (record === undefined) logWarn('call status unavailable after retry, keep recovered media.');
+    else logWarn('media rebuilt and video recovered, call id unchanged.');
+    finish('ok');
+    return;
+  }
 }
 
 /**

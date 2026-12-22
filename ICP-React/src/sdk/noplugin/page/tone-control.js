@@ -19,8 +19,11 @@ ICPSDK_Dispatch_NoPlugin.prototype.stopAllRingingAndCloseConnections_wrequst = f
     });
   }
 
-  // 关闭所有 WebSocket 连接
-  var cidSet = new Set();
+  // 断线与重试之间没有播放器，正在握手的监控也还没有进入正式表。一键关闭必须同时覆盖这两段。
+  const cidSet = new Set(icpMediaRecoveries.keys());
+  for (const [cid, link] of icpConnectingMedia) {
+    if (link.monitorRequest) cidSet.add(cid);
+  }
   if (_mediaWssMap && typeof _mediaWssMap.forEach === 'function') {
     _mediaWssMap.forEach((value, key) => {
       cidSet.add(key);

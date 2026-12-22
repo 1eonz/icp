@@ -2,16 +2,13 @@
 /** 保留旧的空方法与形参。当前 RTP 已由专用 Worker 接管，无须页面重复注册。 */
 ICPSDK_Dispatch_NoPlugin.prototype.receiveRTPData = function (cid) {};
 
-/** 页面主动挂断。共享窗口先退出显示，独占连接沿用 onclose 的本地清理，不进入异常重拨。 */
+/** 页面主动挂断。共享窗口先退出显示，独占连接沿用 onclose 的本地清理，不进入异常恢复。 */
 ICPSDK_Dispatch_NoPlugin.prototype.closeMspPlayerAndDom = function (cid) {
+  cancelMediaRecovery(cid);
   const owner = _mediaWssMap.get(cid)?.connect;
   if (!owner || icpMediaLifecycle.closeSharedMonitor(_mediaWssMap, cid, releaseMediaSdkServerWs)) return;
   if (owner.readyState !== 1 || owner.closedByRelease) return;
   cloudICP.util.log(tabPageId, { logLevel: 'info', logMsg: 'release rtp.handle.worker decode.worker, cid=' + cid });
-  if (owner.monitorRequest) {
-    _monitorReconnectCounts.delete(owner.monitorRequest.to);
-    _monitorRebuildCounts.delete(owner.monitorRequest.to);
-  }
   owner.releasedByPage = true;
   owner.closedByRelease = true;
   owner.onclose({ code: 0, cid });

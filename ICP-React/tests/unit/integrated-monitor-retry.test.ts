@@ -1,0 +1,309 @@
+/**
+ * 旧上级只记首次接通的 cid。用组合版真实页端、稳定容器和受控时间检查恢复、取消与释放。
+ * 仅替换网络、共享线程、播放器及设备边界，不能由此推断真实 BDC 是否接受原 SSRC 重新建链。
+ */
+import { afterEach, expect, test, vi } from 'vitest';
+import { mediaPage, resetMediaPage } from './media-page';
+
+afterEach(resetMediaPage);
+
+type Cid = string | number;
+
+/** 一次创建一张空墙。容器对象固定，测试可单独更换节点，模拟上级复用槽位。 */
+function monitorWall() {
+  const env = mediaPage();
+  const { context, value, workers, links, sdk, read } = env;
+  const containers = new Map<string, object>();
+  const allCalls: Record<Cid, { callState: number | string }> = {};
+  const release = vi.fn(({ callback }: { cid: Cid; callback: (reply: object) => void }) => callback({ rsp: '0' }));
+  const monitorVideo = vi.fn();
+  context.cloudICP.dispatch.video = { release, monitorVideo };
+  context.cloudICP.util.callStatusMgr = { allCalls };
+  context.document.getElementById = (id: string) => containers.get(id) ?? null;
+
+  /** 摄像头号码允许相同。媒体表按 cid 严格区分，不能按被叫或字符串化的 cid 复用重试次数。 */
+  function request(cid: Cid, callee = 'virtual') {
+    const playerContainerID = 'screen-' + typeof cid + '-' + cid;
+    if (!containers.has(playerContainerID)) containers.set(playerContainerID, {});
+    allCalls[cid] = { callState: '2' };
+    return {
+      ...value,
+      cid,
+      callee,
+      call: { callType: 4 },
+      callStatusMgr: { VIDEO: 1, MONITOR: 4, VIDEOCONF: 8 },
+      video_ssrc: '0001',
+      audio_ssrc: 0,
+      windowInfos: { playerContainerID, fmt: 0, mute: false },
+    };
+  }
+
+  /** 仅从新线程的 open 和一次有效的 2×2 I420 绘制确认恢复，不能用“发起了重试”代替成功。 */
+  async function show(cid: Cid, first = workers.length - 2) {
+    await workers[first]!.send({ type: 5, cid });
+    await vi.advanceTimersByTimeAsync(0);
+    await workers[first + 1]!.send({ type: 112, seq: 1, data: new Uint8Array(6), size: 6, width: 2, height: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+    const entry = links.get(cid)!;
+    expect(entry.player.handleYUVData).toHaveBeenCalledOnce();
+    expect(entry.connect.rtpHandleWorker).toBe(workers[first]);
+    return entry;
+  }
+
+  /** 触发本路的真实关闭入口，按旧约定等待 1 秒再读取当前呼叫记录。 */
+  async function interrupt(cid: Cid) {
+    links.get(cid)!.connect.onclose({ cid, code: 1006 });
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+
+  /** 先等停止确认超时，保证没有剩余任务，再推进到超过全部重试窗口，防止延迟复活。 */
+  async function drained() {
+    await vi.advanceTimersByTimeAsync(501);
+    expect(vi.getTimerCount()).toBe(0);
+    const total = workers.length;
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(workers).toHaveLength(total);
+    expect(links.size).toBe(0);
+    expect(read('icpMediaRecoveries.size')).toBe(0);
+    expect(read('icpConnectingMedia.size')).toBe(0);
+    expect(read('g_hardwareDecodeSessionCount')).toBe(0);
+    expect(Object.keys(env.callbacks)).toEqual([]);
+    for (const worker of workers) expect(worker.terminate).toHaveBeenCalledOnce();
+    expect(monitorVideo).not.toHaveBeenCalled();
+  }
+
+  return { ...env, request, show, interrupt, drained, release, monitorVideo, containers, allCalls, sdk };
+}
+
+/** 默认 3 次均失败时，只允许原编号在旧业务接口结束一次，不能让上级留下看不到的新监控。 */
+test('16 路中一路三次重建均失败只释放原 cid，另外 15 路继续出图和正常关闭', async () => {
+  const { request, open, links, workers, interrupt, release, monitorVideo, sdk, drained } = monitorWall();
+  const fixed = new Map<number, Awaited<ReturnType<typeof open>>>();
+  for (let cid = 1; cid < 16; cid++) fixed.set(cid, await open(request(cid)));
+  const cid = '0016';
+  await open(request(cid));
+  await interrupt(cid);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    expect(workers).toHaveLength(32 + 2 * attempt);
+    await workers.at(-2)!.send({ type: 7, data: { cid, code: 1006 } });
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(workers).toHaveLength(32 + 2 * attempt);
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  expect(release).toHaveBeenCalledExactlyOnceWith({ cid, callback: expect.any(Function) });
+  expect(monitorVideo).not.toHaveBeenCalled();
+  expect(links.size).toBe(15);
+  for (const [id, original] of fixed) {
+    expect(links.get(id)).toBe(original);
+    await original.connect.videoDecodeWorker.send({
+      type: 112,
+      seq: id,
+      data: new Uint8Array(6),
+      size: 6,
+      width: 2,
+      height: 2,
+    });
+    expect(original.player.handleYUVData).toHaveBeenCalledOnce();
+    sdk.closeMspPlayerAndDom(id);
+  }
+  await drained();
+});
+
+/** 开通后异常与开通前握手失败都已收到 3003。只要共享线程确认仍在通话，就使用原 SSRC 和 cid。 */
+test.each(['已开通', '握手失败', '收包脚本加载失败'])('同号媒体恢复后上级仍按初始编号关闭，断在%s', async (phase) => {
+  const { request, start, workers, show, release, sdk, drained, links } = monitorWall();
+  const cid = '0007';
+  const param = request(cid);
+  await start({ value: param });
+  const rtp = workers[0]!;
+  if (phase === '已开通') await show(cid);
+  if (phase === '收包脚本加载失败') rtp.onerror!(new Event('error', { cancelable: true }));
+  else {
+    await rtp.send({ type: 8, data: { cid } });
+    await rtp.send({ type: 7, data: { cid, code: 1006 } });
+  }
+  await vi.advanceTimersByTimeAsync(999);
+  expect(workers).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(workers).toHaveLength(4);
+  const first = rtp.postMessage.mock.calls.find(([message]) => message.type === 4)![0];
+  expect(workers[2]!.postMessage).toHaveBeenCalledWith(first);
+  const recovered = await show(cid);
+  expect([...links.keys()]).toEqual([cid]);
+  expect(recovered.connect.mediaRebuildProbe).toBeNull();
+  sdk.closeMspPlayerAndDom(cid);
+  await drained();
+  expect(release).not.toHaveBeenCalled();
+});
+
+/** 取消发生在不同的异步窗口，故意保留“平台仍在通话”的旧记录，验证本地停止具有优先权。 */
+test.each(['首次握手', '错误后关闭前', '延迟查询', '查询中', '重建握手', '重试间隔', '首画前', '首画复查'])(
+  '上级在%s关闭原号，立即取消尚未登记的连接、计时和查询',
+  async (phase) => {
+    const { request, start, show, workers, links, sdk, context, release, callbacks, drained } = monitorWall();
+    const cid = 7;
+    await start({ value: request(cid) });
+    const rtp = workers[0]!;
+    if (phase !== '首次握手') {
+      const first = await show(cid);
+      if (phase === '错误后关闭前') await rtp.send({ type: 8, data: { cid } });
+      else first.connect.onclose({ cid, code: 1006 });
+      if (phase === '查询中') delete context.cloudICP.util.callStatusMgr;
+      if (phase !== '延迟查询' && phase !== '错误后关闭前') await vi.advanceTimersByTimeAsync(1000);
+      if (phase === '重试间隔') await workers[2]!.send({ type: 7, data: { cid, code: 1006 } });
+      if (phase === '首画前') await workers[2]!.send({ type: 5, cid });
+      if (phase === '首画复查') {
+        delete context.cloudICP.util.callStatusMgr;
+        await show(cid);
+      }
+    }
+    const pending = Object.values(callbacks);
+    expect(pending).toHaveLength(Number(phase === '查询中' || phase === '首画复查'));
+    sdk.closeMspPlayerAndDom(cid);
+    if (phase === '错误后关闭前') await rtp.send({ type: 7, data: { cid, code: 1006 } });
+    for (const reply of pending) reply({ data: { 7: { callState: 2 } } });
+    await drained();
+    expect(links.size).toBe(0);
+    expect(release).not.toHaveBeenCalled();
+  },
+);
+
+/** 本路 15 秒首画上限、两次间隔和总次数取旧配置。平台已经挂断时不应再多请求一次释放。 */
+test.each([true, false])('出图超时后确认原号是否仍在通话，通话中 %s', async (active) => {
+  const { request, open, interrupt, context, workers, allCalls, release, drained } = monitorWall();
+  context.cloudICP.config.monitorReconnectMaxRetries = 2;
+  context.cloudICP.config.monitorReconnectDelayMs = 600;
+  const cid = 0;
+  await open(request(cid));
+  await interrupt(cid);
+  await workers[2]!.send({ type: 5, cid });
+  await vi.advanceTimersByTimeAsync(15599);
+  expect(workers).toHaveLength(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(workers).toHaveLength(6);
+  if (!active) delete allCalls[cid];
+  await vi.advanceTimersByTimeAsync(14999);
+  expect(release).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(release).toHaveBeenCalledTimes(Number(active));
+  await drained();
+});
+
+/** 已经重建成功的连接继承连续失败记录，同一台设备的另一路及同号新业务有各自的预算。 */
+test('按连接累计短时重建，稳定一分钟重置，数字和字符串编号互不覆盖', async () => {
+  const { request, open, interrupt, context, show, links, sdk, release, drained } = monitorWall();
+  context.cloudICP.config.monitorReconnectMaxRetries = 1;
+  await open(request(7));
+  await open(request('7'));
+  for (const cid of [7, '7']) {
+    await interrupt(cid);
+    await show(cid);
+  }
+  await interrupt(7);
+  expect(release).toHaveBeenCalledExactlyOnceWith({ cid: 7, callback: expect.any(Function) });
+  expect(links.has('7')).toBe(true);
+  await open(request(7));
+  await interrupt(7);
+  await show(7);
+  await vi.advanceTimersByTimeAsync(60001);
+  await interrupt('7');
+  await show('7');
+  sdk.closeMspPlayerAndDom(7);
+  sdk.closeMspPlayerAndDom('7');
+  await drained();
+  expect(release).toHaveBeenCalledOnce();
+});
+
+/** 旧状态尚未返回时平台重新开通或宿主重新分配容器，旧尝试不能拿另一通话的资源。 */
+test.each(['同号重开', '容器换代', '退出页面', '一键关闭'])(
+  '%s撤销旧恢复，延迟回包不得重占已交出去的窗口',
+  async (phase) => {
+    const { request, open, interrupt, context, callbacks, workers, sdk, release, drained, containers } = monitorWall();
+    const cid = 19;
+    const param = request(cid);
+    await open(param);
+    delete context.cloudICP.util.callStatusMgr;
+    await interrupt(cid);
+    const [reply] = Object.values(callbacks);
+    expect(reply).toBeTypeOf('function');
+    if (phase === '同号重开') await open({ ...param, video_ssrc: '0002' });
+    if (phase === '容器换代') containers.set(param.windowInfos.playerContainerID, {});
+    if (phase === '退出页面') {
+      for (const [type, handle] of context.addEventListener.mock.calls) if (type === 'pagehide') handle();
+    }
+    if (phase === '一键关闭') sdk.stopAllRingingAndCloseConnections_wrequst();
+    if (phase !== '容器换代') expect(Object.keys(callbacks)).toEqual([]);
+    reply!({ data: { 19: { callState: 2 } } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(workers).toHaveLength(phase === '同号重开' ? 4 : 2);
+    if (phase === '同号重开') sdk.closeMspPlayerAndDom(cid);
+    await drained();
+    // 不再使用的容器若仍有原业务需要结束，只能通知平台释放它的原编号。
+    expect(release).toHaveBeenCalledTimes(Number(phase === '容器换代'));
+  },
+);
+
+/** 关闭自动恢复或设置零次时仍按已开通连接的原行为结束。共享读者不能只重建其中一个窗口。 */
+test.each(['配置关闭', '次数为零', '共享窗口'])('%s时不尝试重拨或单窗覆盖其它窗口', async (phase) => {
+  const { request, open, context, links, interrupt, release, workers, drained } = monitorWall();
+  if (phase === '配置关闭') context.cloudICP.config.monitorAutoReconnect = false;
+  if (phase === '次数为零') context.cloudICP.config.monitorReconnectMaxRetries = 0;
+  const first = await open(request(5));
+  if (phase === '共享窗口') {
+    const player = new context.MspPlayer();
+    first.connect.videoPlayers.push(player);
+    links.set(6, { connect: first.connect, player, monitorRepeatsCid: 5 });
+  }
+  await interrupt(5);
+  expect(workers).toHaveLength(2);
+  expect(release).toHaveBeenCalledExactlyOnceWith({ cid: 5, callback: expect.any(Function) });
+  await drained();
+});
+
+/** 断线时拆表早于 close，第二代也会碰到这个间隙。停止确认不能让已经关闭的恢复任务再开第三代。 */
+test.each(['关闭原号', '页面退出'])('重建已经开通但 error 和 close 分两次送达，%s不会复活', async (phase) => {
+  const { request, open, workers, interrupt, sdk, release, context, drained } = monitorWall();
+  const cid = 81;
+  await open(request(cid));
+  await interrupt(cid);
+  const receiver = workers[2]!;
+  await receiver.send({ type: 5, cid });
+  await vi.advanceTimersByTimeAsync(0);
+  await receiver.send({ type: 8, data: { cid } });
+  if (phase === '关闭原号') sdk.closeMspPlayerAndDom(cid);
+  else for (const [type, handle] of context.addEventListener.mock.calls) if (type === 'pagehide') handle();
+  await receiver.send({ type: 7, data: { cid, code: 1006 } });
+  await drained();
+  expect(release).not.toHaveBeenCalled();
+});
+
+/** 首窗的旧 stop 由宿主实现，抛错要照常交还调用者，已经摘下的连接不能再保留一份临时记录。 */
+test('停止抛错和缺少真实 close 的 error 都不会留下等待表', async () => {
+  const { request, open, workers, drained, release } = monitorWall();
+  const first = await open(request(81));
+  first.player.stop.mockImplementationOnce(() => {
+    throw new Error('宿主停止失败');
+  });
+  expect(() => first.connect.onclose({ cid: 81, code: 1006 })).toThrow('宿主停止失败');
+  await open(request(82));
+  await workers[2]!.send({ type: 8, data: { cid: 82 } });
+  await drained();
+  expect(release).not.toHaveBeenCalled();
+});
+
+/** 同路仍在等握手，另一 cid 已经借走原 DOM。迟到的 open 不能把画面交给新使用者。 */
+test('重试中同一节点被另一通话占用，旧路只结束原编号', async () => {
+  const { request, open, workers, interrupt, links, sdk, release, drained, context } = monitorWall();
+  context.cloudICP.config.monitorReconnectMaxRetries = 1;
+  const param = request(81);
+  await open(param);
+  await interrupt(81);
+  const replacement = await open({ ...request(82), windowInfos: param.windowInfos });
+  await workers[2]!.send({ type: 5, cid: 81 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(links.get(82)).toBe(replacement);
+  expect(links.has(81)).toBe(false);
+  expect(release).toHaveBeenCalledExactlyOnceWith({ cid: 81, callback: expect.any(Function) });
+  sdk.closeMspPlayerAndDom(82);
+  await drained();
+});

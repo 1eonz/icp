@@ -75,7 +75,14 @@ function releaseMediaSdkServerWs(_mediaWs) {
       receiver,
       { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP },
       500,
-      undefined,
+      // 收包线程只报 error 而没有实际 close 时，仍按原停止时限终止。不能凭退出超时推断平台断线。
+      // 同号的新任务或已经收到真实 close 的任务由自己的查询和首画观察负责收尾。
+      pendingClose
+        ? () => {
+            const task = icpMediaRecoveries.get(_mediaWs.cid);
+            if (task?.source === _mediaWs && !task.closed) finishMediaRecovery(task);
+          }
+        : undefined,
       false,
       icpStopSignal?.attach,
       pendingClose,
@@ -117,11 +124,7 @@ function ipToDomainCustom(ip) {
   return `bdc${hexString}.eapp610.huawei.com:`;
 }
 
-// 监控自动重连：每个摄像头连续重连的次数（断开后重新发起监控算一次，画面稳定播放一段时间后清零）
-const _monitorReconnectCounts = new Map();
-// 监控媒体重建：每个摄像头连续“重建成功后不久又断开”的次数，超过上限后不再只重建媒体连接，改为挂断后重新发起监控
-const _monitorRebuildCounts = new Map();
-// 上次重连后的连接保持打开超过该时长，视为已经稳定，重连次数重新累计
+// 连续重建次数随本路连接交接，不按摄像头建立常驻表。上次开通超过该时长后再次断开，重新累计。
 const MONITOR_RECONNECT_STABLE_MS = 60000;
 // 重建媒体连接后，在该时长内没有解出画面，视为本次重建失败
 const MONITOR_MEDIA_REBUILD_TIMEOUT_MS = 15000;

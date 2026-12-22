@@ -61,6 +61,15 @@ function installMediaSession(local, ...args) {
   const stopping = new WeakSet();
   // 已登记和等待表退出之间还有一次零延时任务。期间收到的挂断不能被紧接着的同号开通误判为重复。
   local.closeMspPlayerAndDom = function (cid) {
+    // 断线后尚无播放器的窗口也要响应原编号。撤销查询和所有后续尝试，保留正常业务挂断的唯一入口。
+    cancelMediaRecovery(cid);
+    const pending = icpConnectingMedia.get(cid);
+    if (pending?.monitorRequest && pending.openedAt == null && !pending.closedByRelease) {
+      // 收包线程仍在等待握手，尚未创建播放器。按本代连接立即关闭，正常的 onclose 会清理等待表，
+      // 不必等到 60 秒兜底，也不能在已经取消的窗口中重新启动解码器。
+      closeRecoveryLink(pending);
+      return;
+    }
     const entry = _mediaWssMap.get(cid);
     // 关闭从窗只撤下一个读者。不能给仍在显示的主窗留下待挂断标记。
     if (entry?.connect && entry.monitorRepeatsCid == null) stopping.add(entry.connect);

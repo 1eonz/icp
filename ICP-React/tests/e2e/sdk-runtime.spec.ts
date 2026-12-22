@@ -7,6 +7,7 @@ import { sha256, targets } from '../../build/runtime';
 import { installPort, type TestWindow } from './legacy-port';
 import { exercisePendingWall } from './sdk-pending';
 import { exerciseOpeningWall } from './sdk-opening-wall';
+import { verifyMonitorRecovery, verifyMonitorStartup } from './sdk-monitor';
 import { exerciseBuildFailure, exerciseNativeBuildFailure } from './sdk-build-failure';
 import { mediaMessages } from '../../src/sdk/protocol/media-messages';
 
@@ -153,7 +154,7 @@ async function openHost(page: Page, baseURL: string, mode: 'explore_more' | 'win
       },
     });
     // 测试页面自行持有实例的 dispatch，不增加 SDK 导出或改变真实页面的对象关系。
-    Object.assign(host, { localDispatch: sdk.dispatch, receipts: [] });
+    Object.assign(host, { localDispatch: sdk.dispatch, localConfig: Reflect.get(sdk, 'config'), receipts: [] });
     return [
       typeof sdk.dispatch.video.monitorVideo,
       typeof sdk.dispatch.video.release,
@@ -248,6 +249,27 @@ test('@media-sdk 十二种业务逆序回执与同号重复失败只触发各自
 const pagePath = 'sdk/multi/js/huaweiSDK/ICPSDK_ALL.js';
 const hashes = JSON.parse(process.env.ICP_TEST_FILES ?? '{}') as Record<string, string>;
 const integrated = process.env.ICP_TEST_INTEGRATED === '1';
+if (integrated) {
+  for (const scenario of ['断线恢复', '首次握手失败', '释放不重拨'] as const) {
+    test('@media-sdk 监控按原 cid 关闭 ' + scenario, async ({ page, baseURL }) => {
+      test.setTimeout(45000);
+      const errors = await openHost(page, baseURL!);
+      await verifyMonitorRecovery(page, scenario);
+      expect(errors).toEqual([]);
+    });
+  }
+
+  // 并发启动仅在专项中运行。普通回归不主动占用多份 WASM 堆，16 路整链沿用 wall16 的独立预检。
+  const startup = process.env.ICP_MONITOR_STARTUP;
+  if (startup === '4' || startup === '9') {
+    test('@media-sdk 监控并发启动专项', async ({ page, baseURL, browserName }) => {
+      test.setTimeout(120000);
+      const errors = await openHost(page, baseURL!);
+      await verifyMonitorStartup(page, Number(startup), browserName, hashes);
+      expect(errors).toEqual([]);
+    });
+  }
+}
 if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256) {
   /**
    * 只给真实 RTP 专用线程装本地套接字替身，既不模拟停止分支，也不向外建连。
