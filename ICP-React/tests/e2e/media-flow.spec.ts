@@ -26,6 +26,7 @@ import { watchCallAudio } from './call-audio';
 import { parkVideoOpening } from './pending-video';
 import { failVideoOpening } from './failed-video';
 import { callTimingReport, feedCallAudio, observeCallTiming } from './call-timing';
+import { decoderContinuity } from './decoder-continuity';
 import { mediaMessages } from '../../src/sdk/protocol/media-messages';
 import { sha256 } from '../../build/runtime';
 import { prepareRetirement, retirementOptions, retireCalls } from './retire-calls';
@@ -97,18 +98,70 @@ const builtTransfer = process.env.ICP_TEST_TRANSFER === '1';
 const bridgeLabel = process.env.ICP_TEST_VARIANT || 'bridge';
 const callSuite = builtBridge ? '@media-bridge' : '@media-calls';
 
-// 单路带视频的下行计时另行指定条件。原件通过 test:calls，组合用 test:bridge，普通回归不制造主线程阻塞。
+/**
+ * 在本机正在出图的 WASM 解码线程中注入四次故障。前三次必须原地恢复，第四次只替换解码端。
+ * 等到至少十张新画面提交三平面后才能测下一次，避免把故障前已经入队的一张帧误认为恢复。
+ * 监控和视频点呼共用此步骤。收包线程与会话必须保留，不能由测试页发送 133 或重开连接。
+ * 持续送音时由 beforeFault 等待指定包到达。返回四次安排故障的毫秒时刻，仅用于跨线程分段。
+ */
+async function exerciseDecoderReplacement(page: Page, beforeFault?: (fault: number) => Promise<void>) {
+  const decoder = () => page.workers().find((item) => item.url().includes('video.play.worker.js'));
+  const rtp = page.workers().find((item) => item.url().startsWith('blob:'));
+  const first = decoder()!;
+  expect(first).toBeTruthy();
+  expect(rtp).toBeTruthy();
+  const planes = async () => (await metrics(page)).frames.yuvUpload!.planes;
+  const armed = [];
+  for (let fault = 1; fault <= 4; fault++) {
+    if (beforeFault) await beforeFault(fault);
+    const at = await first.evaluate(() => {
+      // 让 evaluate 的同步返回先离开，第四次故障可能在同一轮微任务中直接关闭线程。
+      const now = performance.timeOrigin + performance.now();
+      setTimeout(() => self.dispatchEvent(new ErrorEvent('error', { message: '合成解码故障' })), 0);
+      return now;
+    });
+    armed.push(at);
+    if (fault === 4) {
+      await expect.poll(() => Boolean(decoder() && decoder() !== first), { timeout: 10000 }).toBe(true);
+    }
+    const before = await planes();
+    await expect.poll(planes, { timeout: 15000 }).toBeGreaterThanOrEqual(before + 30);
+    if (fault < 4) expect(decoder()).toBe(first);
+    expect(page.workers()).toContain(rtp);
+    expect(page.workers()).toHaveLength(2);
+  }
+  return armed;
+}
+
+// 单路带视频的下行计时另行指定条件。原件通过 test:calls，第一阶段用 test:integrated-bridge，
+// 历史实验走 test:bridge。普通回归不制造主线程阻塞。
 const timingOption = process.env.ICP_CALL_TIMING;
 const timingModes = ['steady', 'stall', 'quiet', 'delivery'];
 // 24 秒组用于观察追赶退出和弱噪声。另给出两项合跑入口，保留历史 all 的四组及原有报告名。
 const longModes = ['recover', 'noise'];
-const requestedModes =
-  timingOption === 'all' ? timingModes : timingOption === 'long' ? longModes : timingOption ? [timingOption] : [];
+// 旧原件没有页端换代机制，只测同档的正常通话。单独命名，保留历史原生解码与变速实验读数。
+const compareDecoder = timingOption === 'decoder';
+const decoderModes = integrated ? ['wasm-steady', 'wasm-restored'] : ['wasm-steady'];
+
+/** 仅开放上述固定的计时场景，避免误把其它试验版标作第一阶段故障组。 */
+function timingScenarios(option?: string) {
+  if (!option) return [];
+  if (option === 'all') return timingModes;
+  if (option === 'long') return longModes;
+  if (option === 'decoder') {
+    if (builtBridge && !integrated) throw new Error('解码恢复计时请用 test:calls 或 test:integrated-bridge');
+    return decoderModes;
+  }
+  if (timingModes.includes(option) || longModes.includes(option)) return [option];
+  throw new Error('单路点呼计时只接受 steady、stall、quiet、delivery、recover、noise、long、all 或 decoder');
+}
+
+const requestedModes = timingScenarios(timingOption);
 for (const callTiming of requestedModes) {
-  if (!timingModes.includes(callTiming) && !longModes.includes(callTiming))
-    throw new Error('单路点呼计时只接受 steady、stall、quiet、delivery、recover、noise、long 或 all');
   test(callSuite + ' 视频点呼下行分段计时 ' + callTiming, async ({ page, browserName }, testInfo) => {
-    test.setTimeout(110000);
+    const replaceDecoder = callTiming === 'wasm-restored';
+    const mode = compareDecoder ? 'wasm' : 'webcodecs';
+    test.setTimeout(replaceDecoder ? 190000 : 110000);
     // quiet 与 delivery 使用同一批弱音和数字静音。区别只在于前者占用主线程、后者延后源投递。
     const quiet = callTiming === 'quiet' || callTiming === 'delivery';
     const noisy = callTiming === 'noise';
@@ -117,19 +170,30 @@ for (const callTiming of requestedModes) {
     const stallMs = long || callTiming === 'stall' || callTiming === 'quiet' ? 1200 : 0;
     const holdMs = callTiming === 'delivery' ? 1200 : 0;
     await page.addInitScript(trackMediaResources);
-    await page.addInitScript(installFrameProbe, { ackAfterClose: false, delayMs: 0, revokeOnStop: true });
-    await open(page);
-    await start(page);
+    await page.addInitScript(installFrameProbe, {
+      ackAfterClose: false,
+      delayMs: 0,
+      revokeOnStop: true,
+      checkI420: compareDecoder,
+      checkYuvUpload: compareDecoder,
+    });
+    await open(page, mode);
+    await start(page, mode);
     await finishWarmup(page);
     await page.evaluate(observeBusiness);
     await page.evaluate(() => (window as unknown as MediaWindow).chooseCall('video', false, 3003));
     const timing = await page.evaluateHandle(observeCallTiming, { quiet, stallMs, noisy });
     try {
-      await start(page);
+      await start(page, mode);
+      // 先在模拟点呼的真实解码线程中完成四次恢复，再开始计时。不能据此推断故障期间没有损失。
+      if (replaceDecoder) await exerciseDecoderReplacement(page);
+      const firstPlanes = compareDecoder ? (await metrics(page)).frames.yuvUpload!.planes : 0;
       const ssrc = await timing.evaluate((probe) => probe.enable());
       const transport = page.workers().filter((item) => item.url().startsWith('blob:'));
       expect(transport).toHaveLength(1);
       const arrival = await transport[0]!.evaluate(feedCallAudio, { ssrc, quiet, holdMs, packets, noisy } as const);
+      // 排除预热和等待尾音期间的图像。只有送音频时仍能显示，才是带视频的点呼样本。
+      const planes = compareDecoder ? (await metrics(page)).frames.yuvUpload!.planes - firstPlanes : undefined;
       // 只用于收齐未排程的尾块，时间线均截取 start 调用当时。额外等待不计入任何包的时差。
       await wait(2100);
       const report = callTimingReport(arrival, await timing.evaluate((probe) => probe.read()));
@@ -143,10 +207,12 @@ for (const callTiming of requestedModes) {
       const filename = 'dist/reports/call-timing-' + browserName + '-' + callTiming + '-' + label + repeat + '.json';
       const signal = noisy ? '弱噪声标记' : '弱音标记';
       const source = '单路模拟点呼，1080p25 H.264，8 kHz PCMA ' + signal + '，每包 20 ms，单声道';
+      // 正常组和恢复组均只写脱敏数值，保留浏览器引擎和实际执行的故障场景，离线图不能依赖文件名认组。
+      const decoder = compareDecoder ? { engine: browserName, scenario: callTiming, planes } : undefined;
       writeFileSync(
         filename,
         JSON.stringify(
-          { ...environment(page), source, quiet, noisy, stallMs, holdMs, report, frames, stats },
+          { ...environment(page), source, quiet, noisy, stallMs, holdMs, report, frames, stats, decoder },
           null,
           2,
         ) + '\n',
@@ -159,7 +225,7 @@ for (const callTiming of requestedModes) {
       const indices = Array.from({ length: packets }, (_, index) => index).filter((i) => !quiet || i % 50 < 25);
       // 原件和语音候选均应保留全部弱音。基础组合会对超量排队执行旧的硬上限，单独区分它的结果。
       const speech = process.env.ICP_TEST_SPEECH === '1';
-      if (!builtBridge || speech) expect(report.timeline.map(({ index }) => index)).toEqual(indices);
+      if (!builtBridge || speech || compareDecoder) expect(report.timeline.map(({ index }) => index)).toEqual(indices);
       if (!quiet) expect(report.silence).toBe(0);
       if (builtBridge && speech) expect(report.peakAheadMs).toBeLessThanOrEqual(130.001);
       // 不能只看末包延迟。正常送包与未开启试验的版本必须全程常速，长组须实际退出追赶。
@@ -177,7 +243,13 @@ for (const callTiming of requestedModes) {
           expect(pace.lastFastInput).toBeLessThanOrEqual(packets - 50);
         }
       }
-      expect(frames.frameDrawn).toBeGreaterThan(0);
+      if (compareDecoder) {
+        expect(planes).toBeGreaterThanOrEqual(30);
+        expect(frames.invalidI420).toBe(0);
+        expect(stats.workersCreated).toBe(replaceDecoder ? 5 : 4);
+        expect(stats.capturesStarted).toBe(1);
+        if (integrated) expect(frames.yuvAck).toBe(frames.yuvReceived);
+      } else expect(frames.frameDrawn).toBeGreaterThan(0);
       expect(frames.frameReceived).toBe(frames.frameClosed);
       expect(stats.requestedDevices).toBe(0);
       expect(stats.workersCreated).toBe(stats.workersClosed);
@@ -189,6 +261,101 @@ for (const callTiming of requestedModes) {
       await timing.dispose();
     }
   });
+}
+
+/**
+ * 音频不随故障暂停。保持同一条连接，在第 1、6、11、16 秒附近触发解码恢复，直到第 24 秒。
+ * 按实际标记统计少交的音频包，不能将停流期间的包硬凑入恢复后的 300 包对照。
+ * 只在显式开启 decoder 专项时运行，普通回归不增加长时送音或注入故障。
+ */
+if (integrated && builtBridge && compareDecoder) {
+  for (const kind of ['video', 'conference'] as const) {
+    test('@media-bridge 解码故障期间持续送音 ' + kind, async ({ page, browserName }) => {
+      test.setTimeout(190000);
+      await page.addInitScript(trackMediaResources);
+      await page.addInitScript(installFrameProbe, {
+        ackAfterClose: false,
+        delayMs: 0,
+        revokeOnStop: true,
+        checkI420: true,
+        checkYuvUpload: true,
+        compareYuvUpload: true,
+      });
+      await open(page, 'wasm');
+      await start(page, 'wasm');
+      await finishWarmup(page);
+      await page.evaluate(observeBusiness);
+      await page.evaluate((kind) => {
+        const host = window as unknown as MediaWindow;
+        host.chooseCall(kind, false, kind === 'video' ? 3003 : 3006);
+      }, kind);
+      const timing = await page.evaluateHandle(observeCallTiming, {
+        quiet: false,
+        noisy: false,
+        stallMs: 0,
+        acrossFaults: true,
+      });
+      try {
+        await start(page, 'wasm');
+        const ssrc = await timing.evaluate((probe) => probe.enable());
+        const rtp = page.workers().find((item) => item.url().startsWith('blob:'))!;
+        // 由页面真实收到的最近编号控制故障时机。媒体仍由原收包线程计时，等待页面不会停掉合成音频。
+        const [arrival, armed] = await Promise.all([
+          rtp.evaluate(feedCallAudio, { ssrc, quiet: false, holdMs: 0, packets: 1200, noisy: false } as const),
+          exerciseDecoderReplacement(page, async (fault) => {
+            const target = 50 + (fault - 1) * 250;
+            await expect
+              .poll(() => timing.evaluate((probe) => probe.lastInput()), {
+                timeout: 12000,
+                intervals: [100],
+              })
+              .toBeGreaterThanOrEqual(target);
+          }),
+        ]);
+        // 只等本次最后一包常速排入。浏览器的音频时钟用于量空隙，不能由墙钟或丢包个数推算。
+        await expect.poll(() => timing.evaluate((probe) => probe.read().marks.at(-1)?.index)).toBe(1199);
+        const audio = await timing.evaluate((probe) => probe.continuity());
+        const uploads = await page.evaluate(() => {
+          const times = (window as unknown as ProbeWindow).icpYuvTimes!;
+          return times.completedMs.map((value) => value + times.origin);
+        });
+        await page.evaluate(() => (window as unknown as MediaWindow).closeCall());
+        await expect.poll(() => page.workers().length).toBe(0);
+        const { frames } = await stop(page);
+        const read = () => page.evaluate(() => (window as unknown as MediaWindow).callStats);
+        await expect
+          .poll(async () => {
+            const stats = await read();
+            return stats.audioCreated - stats.audioClosed;
+          })
+          .toBe(0);
+        const stats = await read();
+        const result = decoderContinuity(arrival, armed, uploads, audio);
+        const source = '合成 1080p25 H.264 与 8 kHz PCMA，连续送音 24 秒，四次解码故障';
+        const filename = 'dist/reports/decoder-continuity-' + browserName + '-' + kind + '.json';
+        writeFileSync(
+          filename,
+          JSON.stringify({ ...environment(page), source, kind, result, stats, frames }, null, 2) + '\n',
+        );
+        // 故障期间的输入差额如实登记。对已经交给播放器的每包都要求原样排程，不能漏掉恢复后的尾音。
+        expect(result.missingAtOutput).toEqual([]);
+        expect(frames.invalidI420).toBe(0);
+        expect(frames.yuvAck).toBe(frames.yuvReceived);
+        expect(frames.revokedUrls).toBe(frames.objectUrls);
+        expect(stats).toMatchObject({
+          workersCreated: 5,
+          workersClosed: 5,
+          capturesStarted: 1,
+          capturesStopped: 1,
+          requestedDevices: 0,
+          intervals: 0,
+        });
+      } finally {
+        await timing.evaluate((probe) => probe.dispose());
+        await timing.dispose();
+      }
+    });
+  }
 }
 
 if (process.env.ICP_TEST_FLOW === '1') {
@@ -1172,27 +1339,7 @@ if (integrated && builtBridge) {
     });
     await open(page, 'wasm');
     await start(page, 'wasm');
-    const decoder = () => page.workers().find((item) => item.url().includes('video.play.worker.js'));
-    const rtp = page.workers().find((item) => item.url().startsWith('blob:'));
-    const first = decoder()!;
-    expect(first).toBeTruthy();
-    expect(rtp).toBeTruthy();
-    const planes = async () => (await metrics(page)).frames.yuvUpload!.planes;
-    for (let fault = 1; fault <= 4; fault++) {
-      await first.evaluate(() => {
-        // 让 evaluate 的同步返回先离开，第四次故障可能在同一轮微任务中直接关闭线程。
-        setTimeout(() => self.dispatchEvent(new ErrorEvent('error', { message: '合成解码故障' })), 0);
-      });
-      if (fault === 4) {
-        await expect.poll(() => Boolean(decoder() && decoder() !== first), { timeout: 10000 }).toBe(true);
-      }
-      // 换代之后重新取基数，至少十帧已实际传给 WebGL，不能把故障前排队的一帧当成恢复。
-      const before = await planes();
-      await expect.poll(planes, { timeout: 15000 }).toBeGreaterThanOrEqual(before + 30);
-      if (fault < 4) expect(decoder()).toBe(first);
-      expect(page.workers()).toContain(rtp);
-      expect(page.workers()).toHaveLength(2);
-    }
+    await exerciseDecoderReplacement(page);
     const { frames } = await stop(page);
     expect(frames.invalidI420).toBe(0);
     expect(frames.yuvAck).toBe(frames.yuvReceived);

@@ -65,7 +65,19 @@ interface ScheduledMark {
  * 页面仅观察 MspPlayer 在 114 后的 feed 和单次播放节点的 start。以设备时间差映射到页面时钟。
  * 受控阻塞只发生一次，放在第 51 包抵达 feed 入口与实际入队之间，位于视频首绘与音频一秒预热之后。
  */
-export function observeCallTiming({ quiet, stallMs, noisy }: { quiet: boolean; stallMs: number; noisy: boolean }) {
+export function observeCallTiming({
+  quiet,
+  stallMs,
+  noisy,
+  acrossFaults = false,
+}: {
+  quiet: boolean;
+  stallMs: number;
+  noisy: boolean;
+  /** 仅用于连续送音期间的解码故障。保留包内实际序号，不按到达顺序给缺口后的音频重新编号。 */
+  acrossFaults?: boolean;
+}) {
+  if (acrossFaults && (quiet || noisy || stallMs)) throw new Error('连续故障组只接收常速弱音，不叠加其它中断');
   const host = window as unknown as AudioCallHost;
   const runtime = host.cloudICP.dispatch.noplugin;
   const build = runtime.buildWebsocketCon;
@@ -87,6 +99,9 @@ export function observeCallTiming({ quiet, stallMs, noisy }: { quiet: boolean; s
   let restore: (() => void) | undefined;
   const inputMs: number[] = [];
   const marks: ScheduledMark[] = [];
+  // 只在跨故障时填充。输入编号判断解码端少交了哪些包，音频时钟判断播放节点之间实际留了多少空隙。
+  const inputIds: number[] = [];
+  const clockStartsMs: number[] = [];
   runtime.buildWebsocketCon = new Proxy(build, {
     apply(method, owner, args) {
       ssrc = args[0].audio_ssrc;
@@ -133,7 +148,11 @@ export function observeCallTiming({ quiet, stallMs, noisy }: { quiet: boolean; s
         const index = inputMs.length;
         inputMs.push(performance.timeOrigin + performance.now());
         const expected = quiet && index % 50 >= 25 ? -1 : index;
-        if (data.length !== 160 || marker(data, 0) !== expected) invalid++;
+        const id = data.length === 160 ? marker(data, 0) : -1;
+        if (acrossFaults) {
+          if (id < 0 || id <= (inputIds.at(-1) ?? -1)) invalid++;
+          inputIds.push(id);
+        } else if (data.length !== 160 || id !== expected) invalid++;
         // 仅占用当前测试文档主线程，RTP 和解码两个专用线程不等待。保留完整顺序，不丢弃输入包。
         if (index === 50 && stallMs) {
           const start = performance.now();
@@ -173,7 +192,11 @@ export function observeCallTiming({ quiet, stallMs, noisy }: { quiet: boolean; s
           for (let offset = 0; offset + 160 <= parts.length; offset += 160) {
             const index = marker(parts, offset);
             if (index === -1) silence++;
-            else marks.push({ index, submitMs, playoutMs: submitMs + aheadMs + offset / (8 * rate) });
+            else {
+              const offsetMs = offset / (8 * rate);
+              marks.push({ index, submitMs, playoutMs: submitMs + aheadMs + offsetMs });
+              if (acrossFaults) clockStartsMs.push(when * 1000 + offsetMs);
+            }
           }
           start(when);
         };
@@ -185,6 +208,20 @@ export function observeCallTiming({ quiet, stallMs, noisy }: { quiet: boolean; s
       };
       return ssrc;
     },
+    /** 只轮询最近一个已入队编号。故障试验按本次真实送包进度触发，不按测试进程的定时器猜测。 */
+    lastInput: () => inputIds.at(-1) ?? -1,
+    /** 实际编号、页面收到的时间和设备排程分别记录。只在测试进程内对齐时钟，落盘时只保留相对时差。 */
+    continuity: () => ({
+      inputIds,
+      inputMs,
+      clockStartsMs,
+      outputIds: marks.map((mark) => mark.index),
+      invalid,
+      silence,
+      peakAheadMs,
+      peakRate,
+      holes,
+    }),
     /** 读取前等设备队列自然排空，区分静音省略、标记缺失和正常排程。 */
     read: () => ({
       inputMs,

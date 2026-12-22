@@ -3,7 +3,7 @@
  * 不读取 dist 下的实测结果，因此新检出的工程也能完成单元测试。
  */
 import { expect, test } from 'vitest';
-import { compareTiming, packTiming } from '../../build/call-timing-report';
+import { compareDecoderTiming, compareTiming, packTiming, type DecoderRecording } from '../../build/call-timing-report';
 import lock from '../../build/runtime-lock.json';
 import { callTimingReport } from '../e2e/call-timing';
 
@@ -178,4 +178,112 @@ test('长组不能用摘要掩盖标记缺失、倍率偏差、排程重叠或�
   expect(() => compareTiming(base, changed, 'noise')).toThrow('块内');
   changed.report.timeline.pop();
   expect(() => compareTiming(base, changed, 'noise')).toThrow('标记');
+});
+
+/** 三份独立合成计时，分别用 80、90、100 ms 总时差辨认显示顺序。真实 SDK 文件由打包测试另行核对。 */
+function decoderFixtures() {
+  const files: Record<string, string> = { 'sdk/multi/js/worker/video.play.worker.js': 'a'.repeat(64) };
+  for (let index = 1; index < 37; index++) files['test-' + index] = 'b'.repeat(64);
+  const arrivals = Array.from({ length: 300 }, (_, i) => 20000 + i * 20);
+  /** 两个正常组含预热共四只线程。故障组只加一个解码端，仍是一条点呼。 */
+  function sample(index: number): DecoderRecording {
+    const restored = index === 2;
+    const workers = restored ? 5 : 4;
+    const report = callTimingReport(arrivals, {
+      inputMs: arrivals.map((ms) => ms + 5),
+      marks: arrivals.map((ms, i) => ({ index: i, submitMs: ms + 20, playoutMs: ms + 80 + index * 10 })),
+      invalid: 0,
+      silence: 0,
+      peakAheadMs: 120,
+      blockedMs: 0,
+      pacing: { holes: 0, overlapMs: 0, lastRate: 1, peakRate: 1, lastFastInput: 0, savedMs: 0, fasterBlocks: 0 },
+    });
+    return {
+      at: '2026-12-23T00:00:00.000Z',
+      source: '单路模拟点呼，1080p25 H.264，8 kHz PCMA 弱音标记，每包 20 ms，单声道',
+      browser: '162.0',
+      cpu: '测试机',
+      platform: ['系统', '版本'],
+      variant: index ? 'integrated-transfer-capture-worker-rtp-surface-speech-flow' : 'original',
+      files: lock.sdk,
+      overrides: index ? { ...files } : {},
+      quiet: false,
+      noisy: false,
+      stallMs: 0,
+      holdMs: 0,
+      decoder: { engine: 'firefox', scenario: restored ? 'wasm-restored' : 'wasm-steady', planes: 450 },
+      frames: { yuvReceived: 175, yuvAck: 175, invalidI420: 0 },
+      stats: {
+        workersCreated: workers,
+        workersClosed: workers,
+        audioCreated: 2,
+        audioClosed: 2,
+        capturesStarted: 1,
+        capturesStopped: 1,
+        requestedDevices: 0,
+        intervals: 0,
+      },
+      report,
+    };
+  }
+  const original = sample(0);
+  const steady = sample(1);
+  const restored = sample(2);
+  const compare = () => compareDecoderTiming('firefox', files, original, steady, restored);
+  return { original, steady, restored, compare };
+}
+
+test('点呼图分开对照原件与组合、组合正常与换代后，只展示相对时差和线程摘要', () => {
+  const { compare } = decoderFixtures();
+  const pairs = compare();
+  expect(pairs.map((pair) => pair.signal)).toEqual(['wasm-steady', 'wasm-restored']);
+  expect(pairs.map((pair) => pair.runs.map((run) => run.points[0]![5]))).toEqual([
+    [80, 90],
+    [90, 100],
+  ]);
+  expect(pairs[1]!.decoderHash).toBe('a'.repeat(12));
+  expect(pairs[1]!.runs[1]).toMatchObject({ delays: [100, 100, 100], holes: 0, uploads: 150 });
+  expect(JSON.stringify(pairs)).not.toMatch(/测试机|test-1|2026-12-23/);
+});
+
+test('恢复后延迟以实际投递为起点逐包计算，末包正常也要显示中途排程空隙和最大等待', () => {
+  const { restored, compare } = decoderFixtures();
+  // 连续改变 16 包的提交等待，超过 300 包的 5%。摘要仍为原始读数，报告必须从时间线复算。
+  for (const row of restored.report.timeline.slice(70, 86)) {
+    const extraMs = row.index === 85 ? 150 : 50;
+    row.toSubmitMs += extraMs;
+    row.totalMs += extraMs;
+    row.fromTickMs += extraMs;
+  }
+  restored.report.pacing!.holes = 1;
+  expect(compare()[1]!.runs[1]).toMatchObject({ delays: [100, 150, 250], holes: 1 });
+});
+
+test('解码对照拒绝同名旧版本、错标组、重开整条连接、未出图、资源未归还或弱音缺包', () => {
+  const { restored, steady, compare } = decoderFixtures();
+  restored.source = '无视频';
+  expect(compare).toThrow('计时条件');
+  restored.source = steady.source;
+  restored.report.pacing!.savedMs = 1;
+  expect(compare).toThrow('常速');
+  restored.report.pacing!.savedMs = 0;
+  steady.overrides['test-1'] = 'c'.repeat(64);
+  expect(compare).toThrow('运行清单');
+  steady.overrides['test-1'] = restored.overrides['test-1']!;
+  restored.decoder.scenario = 'wasm-steady';
+  expect(compare).toThrow('计时条件');
+  restored.decoder.scenario = 'wasm-restored';
+  for (const key of ['workersCreated', 'audioClosed', 'capturesStopped', 'intervals'] as const) {
+    restored.stats[key]++;
+    expect(compare).toThrow('回收');
+    restored.stats[key]--;
+  }
+  restored.decoder.planes = 0;
+  expect(compare).toThrow('绘制');
+  restored.decoder.planes = 450;
+  restored.frames.yuvAck--;
+  expect(compare).toThrow('回收');
+  restored.frames.yuvAck++;
+  restored.report.timeline.pop();
+  expect(compare).toThrow('标记');
 });

@@ -9,7 +9,9 @@ import { project, within } from '../../build/runtime';
 import type { compareTiming } from '../../build/call-timing-report';
 
 /** 页面中只包含相对时差和标记，读取白名单内的字段，禁止把浏览器进程里的音频数据取回测试端。 */
-type Pair = ReturnType<typeof compareTiming>;
+type Pair = Omit<ReturnType<typeof compareTiming>, 'signal'> & {
+  signal: ReturnType<typeof compareTiming>['signal'] | 'wasm-steady' | 'wasm-restored';
+};
 
 /** 横表和窄屏纵表都要逐格核对，同一个标记的两个数值不能在转置时互换。 */
 async function checkMarker(page: Page, pair: Pair, offset: number) {
@@ -29,7 +31,7 @@ async function checkMarker(page: Page, pair: Pair, offset: number) {
 }
 
 /** 只遍历文件中已有的配对，既支持单次复测，也允许两款浏览器多轮交错测量。 */
-async function checkPairs(page: Page, recovery: boolean) {
+async function checkPairs(page: Page, recovery: boolean, decoder: boolean) {
   const data = JSON.parse((await page.locator('#data').textContent())!) as Pair[];
   expect(data.length).toBeGreaterThan(0);
   const marker = page.locator('#marker');
@@ -37,6 +39,22 @@ async function checkPairs(page: Page, recovery: boolean) {
   for (const [id, pair] of data.entries()) {
     await page.locator('#scenario').selectOption(pair.signal);
     await page.locator('#trial').selectOption(String(id));
+    if (decoder) {
+      // 两种对比的首列含义不同，不能把正常的组合版写成原件。两者均未注入主线程阻塞。
+      const restored = pair.signal === 'wasm-restored';
+      await expect(page.locator('.legend .old')).toHaveText(restored ? '组合版正常' : '锁定原件');
+      await expect(page.locator('.legend .new')).toHaveText(restored ? '组合版恢复后' : '组合版');
+      await expect(page.locator('.compact .old')).toHaveText(restored ? '正常' : '原件');
+      await expect(page.locator('.compact .new')).toHaveText(restored ? '恢复后' : '组合版');
+      await expect(chart.locator('rect')).toHaveCount(0);
+      await expect(page.locator('#warning')).toContainText('不含中断时长');
+      await expect(page.locator('#coverage')).toContainText('均按序排入 300 个标记');
+      // 从实际投递一列复算，防止误取包含投递前等待的最后一列或误用末包来展示峰值。
+      for (const run of pair.runs) {
+        const times = run.points.map((row) => row[5]!).sort((a, b) => a - b);
+        await expect(page.locator('#summary')).toContainText([times[149], times[284], times[299]].join(' / '));
+      }
+    }
     const { points } = pair.runs[0]!;
     await checkMarker(page, pair, points.length - 1);
     await marker.press('Home');
@@ -77,16 +95,20 @@ test('@media-timing-report 离线核对点呼时差图、恢复定位和键盘',
   });
   const reports = within(project, 'dist/reports');
   let pairs = 0;
-  for (const name of ['call-timing.html', 'call-recovery.html']) {
+  for (const name of ['call-timing.html', 'call-recovery.html', 'call-decoder.html']) {
     const file = within(reports, name);
     if (!existsSync(file)) continue;
     const recovery = name === 'call-recovery.html';
+    const decoder = name === 'call-decoder.html';
     await page.setViewportSize({ width: 1440, height: 920 });
     await page.goto(pathToFileURL(file).href);
-    await expect(page.locator('h1')).toHaveText(recovery ? '视频点呼弱音恢复' : '视频点呼下行时差');
+    let title = '视频点呼下行时差';
+    if (recovery) title = '视频点呼弱音恢复';
+    if (decoder) title = '视频点呼解码恢复对照';
+    await expect(page.locator('h1')).toHaveText(title);
     await expect(page.locator('#chart')).toContainText(recovery ? '24 s' : '6 s');
     await expect(page.locator('.legend')).toContainText(recovery ? '弱音提速实验' : '锁定原件');
-    const count = await checkPairs(page, recovery);
+    const count = await checkPairs(page, recovery, decoder);
     pairs += count;
     info.annotations.push({ type: name, description: count + ' 对' });
     const position = await page.locator('#position').innerText();
@@ -107,6 +129,6 @@ test('@media-timing-report 离线核对点呼时差图、恢复定位和键盘',
         .toBe(0);
     }
   }
-  expect(pairs, '请先运行 npm run report:call-timing 或其 --weak-pace 版本').toBeGreaterThan(0);
+  expect(pairs, '请先运行 npm run report:call-timing，可选 --weak-pace 或 --decoder').toBeGreaterThan(0);
   expect(errors).toEqual([]);
 });

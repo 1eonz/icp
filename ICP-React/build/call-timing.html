@@ -329,12 +329,24 @@
         steady: '正常送包 · 连续弱音',
         recover: '主线程阻塞 · 固定弱音',
         noise: '主线程阻塞 · 弱噪声',
+        'wasm-steady': '正常通话 · 原件与组合版',
+        'wasm-restored': '组合版 · 正常与恢复后',
       };
       const colors = ['#ae7431', '#7763ad', '#3875c4', '#128479'];
       const recovery = pairs[0].packets === 1200;
+      const decoder = !!pairs[0].decoderHash;
       const names = recovery ? ['常速', '实验'] : ['原件', '候选'];
       const jump = get('jump');
-      // 两种报告独立生成，不能把已启用语音追赶的常速组合标作锁定原件。
+      // 三种报告独立生成。只有原件对照可显示“锁定原件”，故障组第二条曲线是恢复后的独立呼叫。
+      if (decoder) {
+        const title = '视频点呼解码恢复对照';
+        document.title = title + ' · ICP';
+        document.querySelector('h1').textContent = title;
+        const warning = get('warning');
+        warning.hidden = false;
+        warning.textContent =
+          '组合版解码线程摘要 ' + pairs[0].decoderHash + '。故障组从重新出图后计时，不含中断时长和故障期间的声音。';
+      }
       if (recovery) {
         const title = '视频点呼弱音恢复';
         document.title = title + ' · ICP';
@@ -448,7 +460,7 @@
         y = (ms) => base - ((base - top) * ms) / max;
         chart.setAttribute('viewBox', '0 0 ' + width + ' ' + (base + 28));
         let content = '';
-        if (pair.signal !== 'steady')
+        if (!decoder && pair.signal !== 'steady')
           content +=
             '<rect x="' +
             x(50) +
@@ -520,6 +532,19 @@
               (pair.signal === 'delivery' ? '延后投递音频，再补发。' : '主线程阻塞 1200 ms。');
         get('condition').textContent =
           interrupted + (a.points.length === 150 ? ' 曲线断开处为数字静音，没有弱音标记。' : '');
+        if (decoder) {
+          // 分组会改变对照对象，图例、分段横表和小屏纵表要同时更新。两组都没有注入送包等待。
+          const restored = pair.signal === 'wasm-restored';
+          names[0] = restored ? '正常' : '原件';
+          names[1] = restored ? '恢复后' : '组合版';
+          document.querySelector('.legend .old').textContent = restored ? '组合版正常' : '锁定原件';
+          document.querySelector('.legend .new').textContent = restored ? '组合版恢复后' : '组合版';
+          document.querySelector('.compact .old').textContent = names[0];
+          document.querySelector('.compact .new').textContent = names[1];
+          get('condition').textContent = restored
+            ? '对比两次独立呼叫。恢复组先在原线程内恢复三次，第四次故障只换解码线程，再连续送音频六秒。'
+            : '两版均以 WASM 解码视频，出图后按 20 ms 节拍送音频。单次测量受浏览器调度影响。';
+        }
         const totals = pair.runs.map((run) => Math.round(run.points.at(-1)[5]));
         const last =
           '最后一个弱音包从实际投递到计划起播，' +
@@ -543,6 +568,23 @@
           ' 和 ' +
           b.silence +
           ' 包。';
+        if (decoder) {
+          // 逐包时差以实际投递起算，另列音频时钟上的空隙和同一采样窗口内的画面上传。
+          // 上传数只说明视频仍在工作，不能换算成屏幕刷新次数或扬声器的实际出声时间。
+          const details = pair.runs.map((run, index) => names[index] + ' ' + run.delays.join(' / ') + ' ms');
+          get('summary').textContent = '实际投递到计划起播的中位数 / P95 / 最大值，' + details.join('，') + '。' + last;
+          get('coverage').textContent =
+            names.join('和') +
+            '均按序排入 300 个标记。排程空隙分别为 ' +
+            a.holes +
+            ' 和 ' +
+            b.holes +
+            ' 次，送音频期间分别向 WebGL 提交 ' +
+            a.uploads +
+            ' 和 ' +
+            b.uploads +
+            ' 张画面。';
+        }
         if (recovery) {
           const { recoveredAt, faster, peakRate, savedMs } = b.recovery;
           const when = (run) =>
