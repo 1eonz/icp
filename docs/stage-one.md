@@ -1,12 +1,12 @@
 # 第一阶段实施与稳定观察计划
 
-2026-12-22 · 多窗口 SDK · [架构决策](architecture.md) · [验证记录](validation.md)
+2026-12-23 · 多窗口 SDK · [架构决策](architecture.md) · [验证记录](validation.md)
 
-**阶段一已完成多窗口实现和本地回归，可以开始受控试用。** 本次构建为 `integrated-7c94f3bf8a8ee9c41f20`，上级只用该版 `runtime/` 内的 37 份文件，`sdk.json` 用于整套核对。开发与调试入口见[工程首页](../ICP-React/README.md#第一阶段多窗口-sdk)。默认调试站点和正式应用保持原版本，第二阶段尚未启动。
+**阶段一已完成多窗口实现和本地回归，可以开始受控试用。** 本次构建为 `integrated-4955704626d69d41bef3`，上级只用该版 `runtime/` 内的 37 份文件，`sdk.json` 用于整套核对。开发与调试入口见[工程首页](../ICP-React/README.md#第一阶段多窗口-sdk)。默认调试站点和正式应用保持原版本，第二阶段尚未启动。
 
-- **已验证。** Chrome、Firefox 各完成 72 次交替开停，静置 60 秒无活动专用线程和定时器。每端 48 组二维画面、20 组 WebGL 对照的最终像素均与原件一致。Chrome 自动预热后静置 5 秒，两轮浏览器进程合计私有提交由 815～820 MiB 降至 329～334 MiB，工作集由 508～512 MiB 降至 471～477 MiB。详见[分项记录](validation.md#第一阶段组合验证)。
-- **试用先关注。** [16 路独立解码](validation.md#十六路独立解码的最终对照)与完整逐路监控分开统计。720p 两轮组合版 Chrome 每路 24.61～24.75 帧/秒，启动时有长间隔，Firefox 每路 13.66～13.80 帧/秒。长中断后本地播放会缩短积压声音来控制延迟，需核对实际通话的首句、尾音和缺字。
-- **留待现场。** 本机逐路链路完成 1、2、4 路。9 路与 16 路未满足内存门槛。真实上级、MSP、32 GB 设备的 16 路监控、实际听感和八小时长稳尚待验收。稳定观察期内若发现问题，按下方索引在阶段一处理。
+- **优先验证异常恢复。** 第一次模块加载失败、开通前线程退出、连续解码错误、原生编码器失效、WebGL 暂时不可用与同号换源已分别设置复测入口。故障分类及保留的旧行为见[缺陷处理记录](stage-one-defects.md)，当前版本的读数见[本轮复测](media-review.md)。
+- **试用先关注。** 分别记录 16 路独立浏览器解码与逐路监控。检查各路首帧、最长间隔和每次停止后仍在工作的对象。长中断后本地播放会缩短积压声音来控制延迟，实际点呼还要核对首句、尾音和缺字。
+- **留待现场。** [媒体验证](media-review.md#多路与资源回收)分开记录共享显示、独立解码和逐路收包。16 路完整监控受本机内存保护限制。真实上级、MSP、32 GB 设备的 16 路监控、实际听感和八小时长稳尚待验收。稳定观察期内若发现问题，按下方索引在阶段一处理。
 
 ## 第一次本地试用
 
@@ -57,17 +57,24 @@ eSDK_JS 旧工程                          ICP-React 新工程
 
 ## 维护时从哪里改
 
-对外保留 `MspPlayer`、`VideoCapture` 的旧方法名和调用顺序，查具体逻辑时沿下表进入对应模块。`src/sdk/noplugin` 共 90 个源文件。页端 27 个、RTP 4 个、解码 13 个（其中 `webcodecs.js` 仍独立加载），播放器 32 个，资源管理和时序 14 个。经典脚本共享上下文，[装配顺序](../ICP-React/build/integrated/fragments.ts)须与原调用关系匹配。SDK 内部问题应能在不依赖 React 的空白页面或单测中验证，调试台只负责还原调用与展示结果。
+对外保留 `MspPlayer`、`VideoCapture` 的旧方法名和调用顺序，查具体逻辑时沿下表进入对应模块。`src/sdk/noplugin` 共 102 个源文件。页端 28 个、RTP 4 个、解码 14 个（其中 `webcodecs.js` 仍独立加载），播放器 37 个，资源管理和时序 19 个。经典脚本共享上下文，[装配顺序](../ICP-React/build/integrated/fragments.ts)须与原调用关系匹配。SDK 内部问题应能在不依赖 React 的空白页面或单测中验证，调试台只负责还原调用与展示结果。
 
 | 要查的问题 | 先读什么 | 最小验证 |
 | --- | --- | --- |
 | 相同接口多次通知、主从页事件不一致 | [公共转发边界](../ICP-React/build/integrated/sources.ts) 和 [窗口路由](../ICP-React/src/sdk/noplugin/page/window-routing.js) | [空白宿主](../ICP-React/tests/e2e/sdk-runtime.spec.ts) 记录同步返回、`funcId`、原始参数和异步通知 |
 | 进入中挂断、启动失败或同号重开 | [登记到挂载](../ICP-React/src/sdk/noplugin/page/connection-setup.js)、[释放入口](../ICP-React/src/sdk/noplugin/page/release.js) 和 [停止确认](../ICP-React/src/sdk/noplugin/lifecycle/worker-stop.ts) | [连接用例](../ICP-React/tests/unit/integrated-connection.test.ts) 核对旧回调只能回收原对象 |
+| 断线后按原号无法关闭、并发启动超时 | [监控原号](../ICP-React/src/sdk/noplugin/page/connection-recovery.js)、[同页编译](../ICP-React/src/sdk/noplugin/lifecycle/page-module.ts)和[逐路实例](../ICP-React/src/sdk/noplugin/lifecycle/decoder-module.ts) | [原号与多路并发](build-contract.md#监控故障与并发启动复测)检查 301/305、最后一帧归还和独立降级 |
+| 重复开通、换源失败或关闭从窗后主窗中断 | [复用与换源](../ICP-React/src/sdk/noplugin/page/install.js) 和 [共享监控](../ICP-React/src/sdk/noplugin/lifecycle/shared-monitor.ts) | [换源时序](../ICP-React/tests/unit/integrated-session.test.ts) 对照挂载后与登记任务退出后的线程和回执 |
+| 解码脚本加载失败、运行错误后无画面 | [页端换线程](../ICP-React/src/sdk/noplugin/page/decoder-fallback.js)、[线程内恢复](../ICP-React/src/sdk/noplugin/decoder/recovery.js) 和 [摄像头参数](../ICP-React/src/sdk/noplugin/decoder/shutdown.js) | [故障注入](../ICP-React/tests/e2e/media-flow.spec.ts) 与 [摄像头回环](../ICP-React/tests/e2e/integrated-worker-recovery.spec.ts) 分别核对上下行 |
 | 大关键帧卡顿、降级后黑屏 | [分帧](../ICP-React/src/sdk/noplugin/lifecycle/rtp-buffer.ts)、[解码积压](../ICP-React/src/sdk/noplugin/decoder/backlog.js) 和 [128 交接](../ICP-React/src/sdk/noplugin/page/decoder-fallback.js) | [收包用例](../ICP-React/tests/unit/integrated-transport.test.ts) 对照大帧、缺失帧尾、90 kHz 回绕与关键帧恢复 |
+| 长 GOP 误跳、参数集比画面先到 | [解码时钟](../ICP-React/src/sdk/noplugin/decoder/backlog.js)及[预览参考状态](../ICP-React/src/sdk/noplugin/lifecycle/preview-access.ts) | [可控时钟](../ICP-React/tests/unit/integrated-video-clock.test.ts)及[真实分段码流](../ICP-React/tests/e2e/sdk-split-preview.ts) |
 | 缩放、旋转、画质或关窗后内存 | [画布绘制](../ICP-React/src/sdk/noplugin/player/render/canvas.js) 和 [显示层资源](../ICP-React/src/sdk/noplugin/player/render/ownership.js) | [逐像素比较](../ICP-React/tests/e2e/integrated-color.spec.ts) 和 [构造失败后重开](../ICP-React/tests/e2e/integrated-player-release.spec.ts) |
 | 摄像头切换、预览或上行异常 | [设备接管](../ICP-React/src/sdk/noplugin/player/capture/device-input.js)、[摄像头管道](../ICP-React/src/sdk/noplugin/player/capture/camera-input.js)、[画布回退](../ICP-React/src/sdk/noplugin/player/capture/canvas-input.js) 和 [编码输出](../ICP-React/src/sdk/noplugin/player/capture/video-output.js) | [失败回滚](../ICP-React/tests/e2e/integrated-capture-release.spec.ts) 在错误回调里检查轨道、监听与函数槽 |
+| 原生编码器失效、画布拒绝 WebGL | [编码交接](../ICP-React/src/sdk/noplugin/player/capture/encoders.js)、[软件编码](../ICP-React/src/sdk/noplugin/player/capture/software-encoder.js) 和 [二维绘制](../ICP-React/src/sdk/noplugin/player/render/software-output.js) | [编码和绘制回退](../ICP-React/tests/e2e/integrated-codec-fallback.spec.ts) 检查视频帧尾、语音续送、旋转和像素 |
+| 切换麦克风或扬声器后没有声音 | [输入交接](../ICP-React/src/sdk/noplugin/player/capture/switch-microphone.js)、[输出交接](../ICP-React/src/sdk/noplugin/player/decoder/speaker.js) 和 [旧回执](../ICP-React/src/sdk/noplugin/page/switch-device.js) | [设备拒绝与重选](../ICP-React/tests/e2e/integrated-device-handoff.spec.ts) 检查波形、排程、预览和挂断时的候选设备 |
 | 换麦串音、按键音、半包与录音留存 | [麦克风](../ICP-React/src/sdk/noplugin/player/capture/microphone.js)、[样本换算](../ICP-React/src/sdk/noplugin/player/capture/pcm-samples.js)、[编码入口](../ICP-React/src/sdk/audio/capture-pcm.ts) 和 [录音存储](../ICP-React/src/sdk/noplugin/lifecycle/recording.ts) | [采样对照](../ICP-React/tests/unit/integrated-pcm-samples.test.ts) 与 [真实回调批次](../ICP-React/tests/e2e/capture-race.spec.ts) |
 | 语音越听越慢，挂断后仍播放 | [扬声器](../ICP-React/src/sdk/noplugin/player/decoder/PCMPlayer.js)、[通话调度](../ICP-React/src/sdk/noplugin/lifecycle/call-audio.ts) 与 [页端编解码释放](../ICP-React/src/sdk/noplugin/lifecycle/page-codec.ts) | [音频回环](../ICP-React/tests/e2e/audio-loop.spec.ts) 和 [重入与扩容](../ICP-React/tests/e2e/sdk-decoder.spec.ts) |
+| 多路纯语音串路、故障换代掉字 | [页端会话](../ICP-React/src/sdk/wasm/page-sessions.h)及[专用端口交接](../ICP-React/src/sdk/noplugin/decoder/handoff.js) | [同号交错送包](../ICP-React/tests/e2e/sdk-voice-owners.ts)、[故障连续送音](../ICP-React/tests/e2e/decoder-continuity.ts)与[播放样本对账](../ICP-React/tests/e2e/sdk-speech-quality.ts) |
 
 ## 接入和稳定观察
 
@@ -115,11 +122,11 @@ npm run build
 npm run verify:demo
 ```
 
-确认上方命令全部成功后继续。下例中的批次 `21` 可换成 1 至 99 的新编号。再次运行同名批次会更新本地数据，需要对照时先保存本次 `dist/reports`。浏览器测试的 `skipped` 需逐项排查。
+确认上方命令全部成功后继续。下例中的批次 `27` 可换成 1 至 99 的新编号。再次运行同名批次会更新本地数据，需要对照时先保存本次 `dist/reports`。浏览器测试的 `skipped` 需逐项排查。
 
 ```powershell
 $env:ICP_LADDER_MAX = '4'
-$env:ICP_LADDER_RUN = '21'
+$env:ICP_LADDER_RUN = '27'
 $env:ICP_CALL_ROUNDS = '8'
 $env:ICP_CALL_COOL_SECONDS = '30'
 foreach ($browser in 'chrome', 'firefox') {
@@ -134,10 +141,10 @@ foreach ($browser in 'chrome', 'firefox') {
   npm run test:integrated-bridge -- --trace=off
   if ($LASTEXITCODE -ne 0) { throw "媒体测试失败 $browser" }
 }
-npm run report:integrated -- --run 21
+npm run report:integrated -- --run 27
 ```
 
-[观察摘要](../ICP-React/build/integrated/report.ts)重新核对当前 SDK 后再读取两款浏览器的 12 组本地报告。逐路分档取指定批次，原生解码取同高度最近一次成功或中止记录，通话取相同轮数和静置时长的一组。按表内时间、版本核对本次运行，独立显示、画质和长稳报告不混入该表。报告缺失、版本不符、保护中止或释放不全时返回 2。返回 0 仅表示这些记录齐全且释放检查通过，低于 25 帧/秒的实测值同样会列出。
+[观察摘要](../ICP-React/build/integrated/report.ts)重新核对当前 SDK 后再读取两款浏览器的 12 组本地报告。逐路分档取指定批次，原生解码取同高度最近一次成功或中止记录，通话取相同轮数和静置时长的一组。按表内时间、版本核对本次运行，独立显示、画质和长稳报告不混入该表。报告缺失、版本不符、保护中止或释放不全时返回 2。返回 0 仅表示这些记录齐全且释放检查通过，低于 25 帧/秒的实测值同样会列出。逐路表的 `inputFps` 是页面模拟器的实际投递速度，`slowestFps` 是最慢窗口绘制速度，`allVisibleMs` 是末档从开始到全部窗口首次画出的毫秒数。合成源与绘图共用页面线程，输入可能也受阻，不能用标称值代替实测。
 
 `npm run test:wall16 -- --integrated --preflight` 只核对整套文件和系统余量，不启动浏览器。现场另行安排的 16 路三轮测试和八小时长稳使用各自的记录，不能用共享显示或仅 16 个原生解码器替代。上面设置的环境变量仅用于本次 PowerShell，切换专项前请使用新的会话。
 
@@ -160,7 +167,7 @@ foreach ($browser in 'chrome', 'firefox') {
     if ($LASTEXITCODE -ne 0) { throw "组合解码未完成 $browser $height" }
   }
 }
-npm run report:integrated -- --run 21 --compare-original
+npm run report:integrated -- --run 27 --compare-original
 ```
 
 对照命令额外读取 6 份原件报告，核对两个版本的清单、浏览器引擎、版本、实际输出格式、亮块和资源回收。`deltaFps` 是组合版每路帧率减去原件每路帧率。最大间隔比平均值更适合查短时卡顿。`gapStartMs` 为最长相邻输出间隔的起点。`steadyMaxMs` 和 `steadyP95Ms` 只纳入前后两个输出都在首秒之后的区间，分别取 16 路的最大间隔和各路第 95 百分位中的最大值。低于目标帧率、受到内存保护或采样条件不同需要分别记录。两组输出的时间见表内 `originalAt` 和 `integratedAt`，并非同一轮同步采样。
@@ -171,9 +178,63 @@ npm run report:integrated -- --run 21 --compare-original
 
 主表还列出首秒后原点单像素读回次数 `reads`、累计同步耗时 `readTotalMs` 和最长单次耗时 `readMaxMs`。读回可能等待浏览器完成已有绘制，主线程在此期间无法处理下一次解码回调。这里仅计可见画布的读回，最终验证亮度和运动的两次取样不进入统计。浏览器时钟精度可能使短读回显示为 0 ms，旧报告无此统计则显示 `null`。排查时一起看首秒后最大间隔、最慢一路 P95 和输出格式。单看同步绘制 P95 容易漏掉每几十帧才发生一次的长等待。
 
+### 区分解码输出和绘制
+
+[独立解码对照](../ICP-React/tests/e2e/integrated-decode.spec.ts)的默认组逐帧画到 16 个窗口，最后检查亮度与移动块。单独将 `ICP_DECODE_OUTPUT_ONLY` 设成 `1` 才省略播放器绘制与末帧读图。使用相同的合成规则、画幅、解码器、节奏、资源保护、时标、逐帧归还和关闭检查。结果写入 `dist/reports/output-only-integrated-decode16-*.json`，不覆盖常规报告，也不计入 `report:integrated`。
+
+```powershell
+# 在独立 PowerShell 中执行，例子只测 16 路 720p 解码回调，不创建 16 份收包和解码线程
+$env:ICP_DECODE_HEIGHT = '720'
+$previous = $env:ICP_DECODE_OUTPUT_ONLY
+try {
+  $env:ICP_DECODE_OUTPUT_ONLY = '1'
+  foreach ($browser in 'chrome', 'firefox') {
+    $env:ICP_BROWSER = $browser
+    npm run test:integrated-decode16 -- --trace=off
+    if ($LASTEXITCODE -ne 0) { throw "解码输出诊断未完成 $browser" }
+  }
+} finally {
+  $env:ICP_DECODE_OUTPUT_ONLY = $previous
+}
+```
+
+诊断组的 `outputOnly` 为真，`drawCount` 为 0，`drawP95Ms` 为 `null`。即使误改文件名，汇总仍拒绝仅输出记录。正常组的 `drawCount` 要等于归还帧数，`drawTotalMs` 是 16 路同步绘制调用耗时之和。两组均可比较最慢一路输出 P95、最长间隔和每路 FPS。浏览器会把部分像素转换、读回和合成延迟到真正使用图像时才执行。省略绘制能帮助定位压力来源，不能把两组之差当成单个函数的纯耗时，也不能把仅输出的帧率写成能看到的帧率。
+
+怀疑刚开监控时卡顿，可在正常组执行 `npm run report:integrated -- --run 27 --extended`，把 27 换成本机已测的逐路批次。扩展表在组合版原生解码摘要后列出[启动时序](video-monitor.md#78-首秒的卡顿怎样和持续绘制分开看)，时间单位为毫秒。历史记录未测的字段留空或为 `null`。
+
+- `startupReads`、`startupReadMs` 来自 `startupReadbacks`，只计首批投递起第 1 秒内**开始**的原点单像素同步读取。即使跨过首秒，也计入完整的一次。
+- `drawLane`、`drawStartMs`、`longestDrawMs` 和 `insideReadMs` 来自同一次 `startupDraw`，依次表示首秒内开始的最长绘制所在窗口、相对开始时刻、用时和其中的读回时间。读回已算在绘制时间里。若首秒内没有绘制，原始值为 `null`。
+- `gapOverlapMs` 是这次绘制与整场最长同路回调间隔的重合时间。两个事件可能不在同一路。没有重合也不能排除其它绘制、解码或排程的影响。
+
+### 逐路显示慢在什么位置
+
+[逐路分档](../ICP-React/tests/e2e/stream-ladder.ts)能在启用 37 件组合 SDK 的同一页面测原尺寸转换、经中间画布缩小、直接绘制和单像素读取。只对正常显示的打包产物链启用此专项。使用新 PowerShell，每次只测一个浏览器，保持原先的逐档升压和内存保护。常规组不设置 `ICP_LADDER_CANVAS`，仍按上文批次单独记录。
+
+```powershell
+# 示例批次 30。可用新编号避免覆盖旧记录。按原顺序测 1、2、4、9 路
+$env:ICP_LADDER_RUN = '30'
+$env:ICP_LADDER_MAX = '9'
+$env:ICP_LADDER_CANVAS = '1'
+foreach ($browser in 'firefox','chrome') {
+  $env:ICP_BROWSER = $browser
+  npm run test:integrated-ladder -- --trace=off
+  if ($LASTEXITCODE -ne 0) { throw '检查该组日志和保护状态' }
+}
+```
+
+查看 `dist/reports/ladder-*-run30-canvas.json`，先确认各档 `status`、`reason`、`returned` 和 `summary`。存在保护性跳过时，即使进程正常退出也不能算已完成。带 `-canvas` 后缀的记录不覆盖常规报告。各档 `drawing` 按与稳定段相同的两次快照相减，记录次数与总毫秒数。
+
+- [测试页计时](../ICP-React/tests/e2e/ladder-drawing.ts)沿用现有帧归属检查。先画到原尺寸表面记 `source`，再画到最终画布记 `scale`，两次属于一张显示帧。无需中间画布时只记 `direct`。后两者的次数相加应与稳定段可见帧相等，不能用整档归还数代替。
+- `readback` 只对显示画布既有的原点单像素检查计时，不读取返回内容。四段时间已经包含在渲染调用里，不能再和模拟页 `costs.render` 相加。计时开销和浏览器精度会影响短调用。测完用不带该参数的对照验证。
+- 同页重复观察另开会话，示例为批次 29，设置 `ICP_LADDER_MAX=9`、`ICP_LADDER_ROUNDS=3`、`ICP_LADDER_LAST_SECONDS=60`、`ICP_LADDER_COOL_SECONDS=30`。按 1、2、4 路升档后，9 路开停三次，每次稳定段约一分钟，停流后观察半分钟。另查每次末档的 `cooldown`，不能将重复组替代单轮摘要或 16 路验收。
+
 ### 点呼延迟和反复开停怎么复测
 
-下面两项分别在新的 PowerShell 中运行，沿用已核验的组合版与调试站点构建结果。先关闭日常通话、其它压测和不需要的页面。测试程序自行管理本机端口，无需手动启动预览。
+下面三项分别在新的 PowerShell 中运行，沿用已核验的组合版与调试站点构建结果。先关闭日常通话、其它压测和不需要的页面。测试程序自行管理本机端口，无需手动启动预览。
+
+**带视频的点呼。** 按[专项步骤](build-contract.md#解码恢复后的点呼计时)临时设置 `$env:ICP_CALL_TIMING = 'decoder'`。运行原件和组合版的点呼用例后，执行 `npm run report:call-timing -- --decoder`。打开 `dist/reports/call-decoder.html`，先比较原件和组合版正常通话，再切换到组合版正常和恢复后。两条曲线代表两次独立通话，恢复组从重新出图后开始送音频。点击峰值附近的点，按方向键观察投递、到页面、等待提交和排程各段的时差。
+
+[一两秒延迟的分段排查](media-review.md#点呼出现一两秒延迟时怎么查)列出每个数的起点、终点和不能推断的范围。
 
 **先测合成音频。** 原件和组合版都选 PCMA、六次起音、持续音调，在第二次起音后暂停交付编码包，恢复时成批送达。每次只改中断时长。查看 `dist/reports/audio-loop-*.json` 的 `marks[].scheduledMs`、`voiced.missingMs`、`closed` 和 `contexts`。最后四次起音反映积压恢复，`missingMs` 描述播放副本中没有排入设备时钟的有效音调。两个数要一起看。
 
@@ -206,7 +267,7 @@ foreach ($browser in 'chrome', 'firefox') {
 }
 ```
 
-完成两款浏览器的 24 轮后，运行 `npm run report:integrated -- --run 21 --extended` 同时复核标准和延长两组结果。需要原件对照时可附加 `--compare-original`。摘要要求每次挂断后采集、播放、线程、定时器、帧与地址都已归还，并检查静置期间的 3、10、20、30 秒以及延长组的 60 秒记录。中间任何一次未归还都视为未完成。
+完成两款浏览器的 24 轮后，运行 `npm run report:integrated -- --run 27 --extended` 同时复核标准和延长两组结果。需要原件对照时可附加 `--compare-original`。摘要要求每次挂断后采集、播放、线程、定时器、帧与地址都已归还，并检查静置期间的 3、10、20、30 秒以及延长组的 60 秒记录。中间任何一次未归还都视为未完成。
 
 声音回环使用本地合成时钟，不能替代两部设备间的通话延迟测量。反复开停只评估单次与累计资源归还，不代表八小时长稳。
 

@@ -1,6 +1,6 @@
 # ICP React 工程架构决策
 
-2026-12-22 · 免插件 SDK 和调试工具 · [独立工程使用说明](../ICP-React/README.md)
+2026-12-23 · 免插件 SDK 和调试工具 · [独立工程使用说明](../ICP-React/README.md)
 
 **免插件 SDK 后续以 `ICP-React/` 为维护入口，`eSDK_JS/` 为兼容基线。** 旧工程平时只读，2026-12-21 按授权[补齐五份代码并重建播放器](upstream-sync.md#2026-12-21-补齐多窗口兼容基线)。React 负责编排调试页面，SDK 负责业务、通信和媒体。插件模式继续使用原 SDK，上级应用按原路径加载文件，无需安装 React、npm 或更改调用方式。
 
@@ -14,7 +14,7 @@
 | 免插件建链 | [建链](../ICP-React/src/sdk/noplugin/page/connection.js) 按[地址](../ICP-React/src/sdk/noplugin/page/connection-target.js)、[线程事件](../ICP-React/src/sdk/noplugin/page/connection-events.js)、[开通回执](../ICP-React/src/sdk/noplugin/page/connection-open.js)分工。[connection-setup.js](../ICP-React/src/sdk/noplugin/page/connection-setup.js) 负责登记与挂载之间的所有权。共享入口按表选取一次，旧免插件正文仅参与差异核对 |
 | 免插件媒体 | [rtp](../ICP-React/src/sdk/noplugin/rtp) 接收和分帧，[decoder](../ICP-React/src/sdk/noplugin/decoder) 管理解复用、解码与降级，[player](../ICP-React/src/sdk/noplugin/player) 管理采集、编码、播放和显示。[lifecycle](../ICP-React/src/sdk/noplugin/lifecycle) 与既有 TypeScript 模块管理资源和时序 |
 | 构建与回退 | [compileIntegrated](../ICP-React/build/integrated/compile.ts) 编译页面、传输、解码与播放器。经典脚本按[显式顺序](../ICP-React/build/integrated/fragments.ts)共享作用域，播放器走模块依赖图。打包后保持上级原来的脚本类型和相对路径。发布与回退都以同一份清单为单位 |
-| 仍为原生实现的部分 | 页端 `page64` 和专用 Worker `rtp` 分别成对核验。两者都从 64 MiB 起步。[页端生命周期](../ICP-React/src/sdk/noplugin/lifecycle/page-codec.ts) 按实例注销编码器和最后一个解码消费者，原生编解码算法沿用原库。MSP、UMP 和单窗口包保持原状 |
+| 原生编解码 | `vendor/media/sessions-v1/{page64,worker64}` 两对各从 64 MiB 起步。沿用 FFmpeg 原库，[按需创建上下文](../ICP-React/src/sdk/wasm/lazy-codec.h)，[页端会话](../ICP-React/src/sdk/wasm/page-sessions.h)在同一堆内按播放器分开。MSP、UMP 和单窗口包保持原状 |
 
 首版已打通多窗口的离线登录、摄像头查询、监控、事件、释放和重开。原 SDK 与独立 UMP 有各自的联调入口，已分层验证页端、共享线程与原媒体样本，仍需真实接口和设备验收。具体文件和命令见[构建与交付规范](build-contract.md)，测试边界见[验证记录](validation.md)。
 
@@ -34,8 +34,23 @@
 | --- | --- | --- |
 | 发送视频消费确认 | [同步分发](../ICP-React/src/sdk/noplugin/page/frames.js)结束时，112 回复 130，115 先关闭帧再回复 131。即使同号重开，仍向原线程发送 | 待绘位置归还 112 时回复 130。115 关闭当前帧，不增加 131 |
 | 切换解码路径 | [解码策略](../ICP-React/src/sdk/noplugin/decoder/decode-policy.js)与[页端绘制](../ICP-React/src/sdk/noplugin/page/render-channel.js)根据 132 切换渲染路径。128 请求按原连接交接解码线程 | 按候选验证过的像素格式选择 112 或 115，不依赖 132 |
+| 解码线程连续故障 | [自愈](../ICP-React/src/sdk/noplugin/decoder/recovery.js)三次后再失败，页端通过 133 得知预算耗尽，每条连接可换一次解码线程。`decoder-replacement-audio` 配套的[故障交接](../ICP-React/src/sdk/noplugin/decoder/handoff.js)仅在两专用线程的原端口使用带 `phase` 的 133，正常包没有新增确认 | 没有新增的 133 收发路径 |
 | 线性内存初值 | 页端内联与解码线程各自从 64 MiB 开始，按各自实例增长。页端由本页复用 | 页端仍是原内联 512 MiB。默认候选只把解码线程初值改为 64 MiB |
 | 通话播放 | [CallAudio](../ICP-React/src/sdk/noplugin/lifecycle/call-audio.ts)只接管已验证的 8 kHz 单声道参数。长积压会缩短播放副本，见[延迟与漏听对照](validation.md#同轮音频回环对照) | 从原播放器候选的 `pcm-output.ts` 追踪，不混用两版的测量值 |
+
+### 音视频数据归属
+
+- **共享编译结果，独立处理媒体。** 同页同源同路径只共享只读的 `WebAssembly.Module`。每条视频连接自行实例化，拥有独立线性内存、函数表、输入区及视频参考状态。纯语音可以复用页端堆，[同步送包](../ICP-React/src/sdk/bridge/decoder-callbacks.ts)时临时绑定接收者。页端每个播放器各有内部编号，避免两个原 `cid` 转为同一整数后混用 AMR 预测历史。
+- **时间含义分开。** [RTP 收包](../ICP-React/src/sdk/noplugin/rtp/queue.js)记录原始接收时刻，解码端按帧判断实际等待和进度。RTP 时钟与墙钟的差值保留给诊断。预览在[独立访问点](../ICP-React/src/sdk/noplugin/lifecycle/preview-access.ts)恢复，单独到达的参数集不能恢复预测帧。透传和录制沿用原内容及原交付顺序。
+- **故障和挂断分开。** 仅在原路换代时保留最新 10 包、最多 200 ms 的未解码语音。主动停止、不相关的端口、普通降档和同号重开不接续。页面仅替换失败的解码器，不接管媒体内容和时钟。详见[音视频评审与验证](media-review.md)。
+
+### 发生故障时由谁决定恢复
+
+1. **线程之间只交换必要的状态。** 先在解码线程处理本地异常和能力降档。用尽预算或尚未收到配置就必须退出时通知页端。若模块在执行前加载失败，或已加载但在等待容器时退出，页端按当前线程对象标记，待挂载完成后使用同一次替换机会。内部已接管的异常不重复上报。主动挂断优先，并经专用端口确认。页端按线程对象与连接实例核对发送者，重开的同号通话不接收上一次退出的结果。
+2. **采集与播放分别交接。** [换麦](../ICP-React/src/sdk/noplugin/player/capture/switch-microphone.js)和[换扬声器](../ICP-React/src/sdk/noplugin/player/decoder/speaker.js)先准备新设备，再按当前实例交接。浏览器授权可由用户决定等待时长。切换失败保留原设备。摄像头原生编码故障由当前采集器接管，语音和视频共用原有 WASM 编码回调，详见[回调与画幅](video-monitor.md#66-为什么切到软件编码后还要单独检查语音)。
+3. **兼容回执与硬件结果分别核验。** 设备请求仍按历史时机返回，异步结果仅决定本机设备交接和首选项。监控恢复后对共享线程的状态查询最多补查一次。没有可靠答复时保留当前画面。故障处理不增加新的服务器请求或上级事件。各项例外见[缺陷处理记录](stage-one-defects.md)。
+4. **同号切换按连接对象清理。** 相同来源和窗口的重复通知可复用已有连接。携带独立应答或需要换源时，完成新端口交接后再退出旧路，主动挂断始终优先。参见[两代连接的所有权](video-monitor.md#68-同一个通话号为什么会有两套线程)。
+5. **绘制失败由窗口负责。** [画布管理](../ICP-React/src/sdk/noplugin/lifecycle/canvas-context.ts)在 WebGL 不可用时尝试二维绘制，按窗口管理恢复监听。临时帧用完即关闭，仍向原线程确认消费。重连探针只在有窗口完成绘制后报告首帧。参见[画布恢复与内存](video-monitor.md#67-收到消费确认为什么仍可能是黑屏)。
 
 ### 历史候选的建链与释放
 

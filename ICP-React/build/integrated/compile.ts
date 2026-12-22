@@ -153,7 +153,7 @@ export async function compileIntegrated() {
       'shared-login-context',
       'frame-ack-130-131',
       'decode-tier-132',
-      // 仅组合版页端与解码线程配对使用，便于按清单核对故障恢复能力。上级不收发此消息。
+      // 组合版页端接收故障通知，配套的两个专用线程另以 133 交接未解码语音。上级不收发此消息。
       'decoder-recovery-133',
       'monitor-recovery-original-cid',
       'decoder-module-per-page',

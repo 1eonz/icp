@@ -8,6 +8,10 @@
 
 插件和免插件共用一套多窗口运行目录。`eSDK_JS` 负责公共接口、信令与插件维护。`ICP-React/src/sdk/noplugin` 负责免插件的收包、解码、采集、播放和回收。上级继续用原有 `mode`、`new ICPSDK(config)` 和 `cloudICP.dispatch.*`，不需要引入 React。详见[第一阶段计划与观察清单](../docs/stage-one.md)和[旧工程升级步骤](../docs/upstream-sync.md#第一阶段源码同步)。
 
+排查解码中断、切换设备、重复建链和资源释放时，先按[第一阶段缺陷处理记录](../docs/stage-one-defects.md)查对应源码与用例，再看[本轮复测和未测范围](../docs/media-review.md)。普通 Demo 使用锁定原件，验证修复时请选择下面的组合版入口。
+
+监控恢复与关闭沿用原 `cid`。多路共享只读编译结果，每个解码 Worker 单独持有堆。第一阶段运行供件来自 `vendor/media/sessions-v1`，执行 `npm run verify:wasm-sessions` 与 `npm run test:wasm-sessions` 检查配对及真实字节回环。仅维护原生代码时需要[独立复编](../docs/build-contract.md#复现会话编解码供件)。
+
 在本目录使用 Node.js 26、npm 11。全新检出先执行 `npm ci`。常规构建不读取同级旧工程、历史实验缓存或发布脚本。
 
 ```powershell
@@ -28,13 +32,13 @@ npm run verify:demo
 npm run preview:integrated
 ```
 
-打开[多窗口工作台](http://127.0.0.1:4517/sdk/multi/index.html)查看参数、发起调用并观察回执和后续事件。在[监控模拟器](http://127.0.0.1:4517/sdk/multi/mock-monitor.html)选择「打包产物链」检查实际媒体路径。独立 [UMP](http://127.0.0.1:4517/ump/standalone/index.html) 仍用原件。普通 `npm run dev` 和 `npm run preview` 保留锁定运行件。调试结束先停止媒体，关闭同源标签，再用 Ctrl+C 停止本地服务。
+打开[多窗口工作台](http://127.0.0.1:4517/sdk/multi/index.html)查看参数、发起调用并观察回执和后续事件。第一次可以先打开[离线演示](http://127.0.0.1:4517/sdk/multi/index.html?demo=1)，等首路显示“首绘”后选“园区大道”并点“开始监控”。两格都出图后释放窗口 2，观察窗口 1 仍在播放。该页使用模拟业务与校准图，适合熟悉步骤。要检查 SDK 实际媒体路径，在[监控模拟器](http://127.0.0.1:4517/sdk/multi/mock-monitor.html)选择「打包产物链」。独立 [UMP](http://127.0.0.1:4517/ump/standalone/index.html) 仍用原件。普通 `npm run dev` 和 `npm run preview` 保留锁定运行件。调试结束先停止媒体，关闭同源标签，再用 Ctrl+C 停止本地服务。
 
-`npm run test:integrated` 检查空白宿主与播放器。`npm run test:integrated-bridge` 通过工作台模拟通话与挂断。`npm run test:integrated-ui` 复核上级接入和各模式。`npm run test:integrated-decode16` 只含 16 份独立 H.264 浏览器解码与显示。`npm run test:memory -- --integrated` 用 Chrome 分段观察播放器预热与关页。现场可先用 `npm run test:wall16 -- --integrated --preflight` 核验清单和系统余量，预检不会启动浏览器。逐路 RTP、WASM、解码和显示使用 `npm run test:integrated-ladder` 或 `npm run test:wall16 -- --integrated`，保留内存保护。测试命令、限制和实测结果见[验证记录](../docs/validation.md#第一阶段组合验证)。
+`npm run test:integrated` 检查空白宿主与播放器。`npm run test:integrated-bridge` 通过工作台模拟通话与挂断。`npm run test:integrated-ui` 复核上级接入和各模式。`npm run test:integrated-decode16` 默认包含 16 份独立 H.264 浏览器解码与显示。[仅解码输出诊断](../docs/stage-one.md#区分解码输出和绘制)的报告与常规验收隔离。`npm run test:memory -- --integrated` 用 Chrome 分段观察播放器预热与关页。现场可先用 `npm run test:wall16 -- --integrated --preflight` 核验清单和系统余量，预检不会启动浏览器。逐路 RTP、WASM、解码和显示使用 `npm run test:integrated-ladder` 或 `npm run test:wall16 -- --integrated`，保留内存保护。测试命令、限制和实测结果见[验证记录](../docs/media-review.md)。
 
-跑完[稳定观察步骤](../docs/stage-one.md#怎样复测同一版本)后执行 `npm run report:integrated -- --run 21`。这条命令只读本地记录，按当前 37 项清单核对两款浏览器的 16 路独立解码、逐路收包和 8 轮通话。`--run` 仅指定逐路分档批次，按实际批次替换。未完成或清单不一致时返回 2。独立解码和通话另列采样时间，不能据此认定 16 路完整链路已经达标。
+跑完[稳定观察步骤](../docs/stage-one.md#怎样复测同一版本)后执行 `npm run report:integrated -- --run 27`。这条命令只读本地记录，按当前 37 项清单核对两款浏览器的 16 路独立解码、逐路收包和 8 轮通话。`--run` 仅指定逐路分档批次，按实际批次替换。未完成或清单不一致时返回 2。独立解码和通话另列采样时间，不能据此认定 16 路完整链路已经达标。
 
-要比较重构前后的 16 路表现，按[旧版与新版本机对照](../docs/stage-one.md#旧版与新版本机对照)依次执行 `test:original-decode16` 和 `test:integrated-decode16`，再给汇总命令追加 `--compare-original`。两版分别核对浏览器、像素格式和完整清单。再跑完[24 轮开停](../docs/stage-one.md#点呼延迟和反复开停怎么复测)后，用 `npm run report:integrated -- --run 21 --compare-original --extended` 同时检查 20 组记录。`--extended` 追加每端 72 次开停和 60 秒静置的检查，保留原来的短测。
+要比较重构前后的 16 路表现，按[旧版与新版本机对照](../docs/stage-one.md#旧版与新版本机对照)依次执行 `test:original-decode16` 和 `test:integrated-decode16`，再给汇总命令追加 `--compare-original`。两版分别核对浏览器、像素格式和完整清单。再跑完[24 轮开停](../docs/stage-one.md#点呼延迟和反复开停怎么复测)后，用 `npm run report:integrated -- --run 27 --compare-original --extended` 同时检查 20 组记录。`--extended` 追加每端 72 次开停和 60 秒静置的检查，保留原来的短测。
 
 ## 原件与历史候选对照
 

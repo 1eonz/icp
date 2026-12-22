@@ -1,12 +1,12 @@
 # ICP 构建与交付规范
 
-2026-12-22 · 配套[工程架构决策](architecture.md)和[验证记录](validation.md)
+2026-12-23 · 配套[工程架构决策](architecture.md)和[验证记录](validation.md)
 
 **默认构建只生成独立 React Demo。** 下文 npm 命令、资源输入和输出路径均以 [ICP-React/](../ICP-React/) 为根。旧源码路径相对同级的只读目录 [eSDK_JS/](../eSDK_JS/)。原 SDK、原 Demo 和业务接入文件按入口整套保留。源码恢复、样本复用、重新编译与正式交付分别记录结果。
 
 ## 第一阶段组合构建
 
-2026-12-22。第一阶段独立入口以多窗口 `026.100.090` 为目标。开发者在 `ICP-React` 运行 Node 26、npm 11，首次检出执行 `npm ci`。维护边界见[第一阶段计划](stage-one.md)，下方旧命令继续保留作对照。
+2026-12-23。第一阶段独立入口以多窗口 `026.100.090` 为目标。开发者在 `ICP-React` 运行 Node 26、npm 11，首次检出执行 `npm ci`。维护边界见[第一阶段计划](stage-one.md)，下方旧命令继续保留作对照。
 
 ```powershell
 npm run check
@@ -20,6 +20,83 @@ npm run preview:integrated
 
 [构建入口](../ICP-React/build/sdk-runtime.ts) 先核对 39 项版本快照，核验内联模块、协议和旧版 314 项签名，再生成 `dist/sdk/integrated-<清单摘要前20位>/`。`sdk.json` 写入 `stage: 1`、`sourceRevision`、原运行锁版本和每个文件的长度、输入与输出 SHA-256。`verify:integrated` 从源码重算并逐项比对完整目录，不能靠改写清单放过缺失、额外资源或字节漂移。没有目标时校验失败，不隐式构建。独立构建不读取 React 页面、相邻旧树或历史复编缓存。
 
+**从 Git 导出时保留根目录的换行规则。** 在仓库根执行 `git archive --format=tar -o <新的归档路径> HEAD -- ICP-React`，解开后进入其中的 `ICP-React` 执行 `npm ci`。本机开启了 `core.autocrlf`，直接归档 `HEAD:ICP-React` 会让 [仓库根的换行规则](../.gitattributes)失效。本次对照中 `build/wasm-rebuild.py` 仅因 336 个换行符变成 CRLF，就会触发源码校验失败。另一个差异来自构建工具对 `uuid` 与 `toastify-js` 保留的相对路径注释，向上借用依赖会改变播放器摘要。遇到这两种情况，先复原检出方式与项目内安装位置，不能改写源码或供件摘要来跳过检查。
+
+`sdk.json` 的 `changes` 中，`decoder-recovery-133` 表示页端能识别解码器恢复耗尽事件，`decoder-replacement-audio` 表示本套收包和解码线程也配对使用 133 交接在途语音。132 仍只由解码线程向页端报告渲染档位。110 仅在视频首片及通话音频附本地接收时刻。双方在故障时经私有数据端口交换 `pause → paused`，有余包时再走 `return → stored`，页面对同路接续的 3 号绑定才带 `resumeAudio: true`。这些字段不出专用线程链路，不写进 RTP 字节、共享信令、上级事件或 MSP。旧退出字符串和主动停止确认保留。[协议检查](../ICP-React/build/media-protocol.ts)与[故障注入](media-review.md#故障期间的通话)分别核对可达分支和实际包序。下方原件消息表只描述锁定输入。
+
+### 监控故障与并发启动复测
+
+先完成第一阶段组合与 Demo 构建。组合清单的 `monitor-recovery-original-cid` 表示不再暗中另拨，`decoder-module-per-page` 表示同页按需共享编译，`decoder-recovery-audio` 表示解码线程内部自愈时只暂存短语音。三项都不需要上级传入新的参数。不能把新页端、旧线程和本地缓存的另一套胶水混装后据此验收。
+
+```powershell
+# 空白宿主调用真实上级接口。合成套接字不连接 BDC，按浏览器和窗口数串行。
+$oldBrowser = $env:ICP_BROWSER
+$oldStartup = $env:ICP_MONITOR_STARTUP
+try {
+  foreach ($browser in 'chrome', 'firefox') {
+    $env:ICP_BROWSER = $browser
+    $env:ICP_MONITOR_STARTUP = $null
+    npm run test:integrated -- --grep '监控按原 cid 关闭|监控加载隔离' --trace=off
+    if ($LASTEXITCODE -ne 0) { throw "监控故障测试失败 $browser" }
+    foreach ($count in '4', '9') {
+      $env:ICP_MONITOR_STARTUP = $count
+      npm run test:integrated -- --grep '监控并发启动专项|监控并发加载专项|监控并发取消专项' --trace=off
+      if ($LASTEXITCODE -ne 0) { throw "并发启动失败 $browser $count" }
+    }
+  }
+} finally {
+  $env:ICP_BROWSER = $oldBrowser
+  $env:ICP_MONITOR_STARTUP = $oldStartup
+}
+```
+
+[宿主](../ICP-React/tests/e2e/sdk-monitor.ts)以初始字符串编号发 `video.release`，核对原 301 和 305 的数量、回调和专用线程退出。另模拟构造失败、握手失败、重建耗尽和收包线程在出图后退出。[加载隔离用例](../ICP-React/tests/e2e/sdk-monitor-loading.ts)覆盖 503、中途挂断、一路先退、单路实例化失败、共享下载超时以及单路超时自愈后才收到旧失败。最后两组使用浏览器真实计时，不缩短 5.5 秒和 8 秒的原预算。正常冷启动的 `dist/reports/monitor-startup-浏览器-路数.json` 包含清单指纹、请求数、最晚打开与解码首输出、每路灰度校验和内存下界。带 `-recovered`、`-exhausted` 的独立组先同时出图，再断开中间一路。前者让故障路完成恢复并从原号关闭，后者拒绝重建握手直至原号释放。两者核对剩余窗口帧数、每路原号的 305 次数与最终线程数。冷启动时间不含重建阶段。正常启动和出图后单路断线的 4、9 路测试都要求外置 `worker/wasm/sdk.wasm` 只有一次 GET，关闭后不再有本批专用线程。
+
+并发加载组另写 `dist/reports/monitor-loading-浏览器-路数-故障.json`，每组从独立页面冷启动，保留相同的开跑预检和运行期内存保护。报告中的 `requests` 包含已经发出后撤销的 GET。以下预期只适用于本机禁用 HTTP 缓存的测试宿主。
+
+| 故障名 | 注入条件 | 要核对的结果 |
+| --- | --- | --- |
+| `cancel-one` | 共享下载中上级先关闭第一路 | 先关的窗口没有解码输出，其它窗口共用这次下载，所有原号都各释放一次 |
+| `reject-one` | 只拒绝一个解码线程对共享模块的首次实例化 | 该路走原加载器，共两次请求，各路正常出图 |
+| `timeout-shared` | 公共下载保持未完成，等 SDK 自行撤销 | 一次公共请求加每路各一次回退，4 路共 5 次，9 路共 10 次 |
+| `timeout-one` | 一路实例化超过 8 秒，恢复后才让旧任务失败 | 健康窗口在等待期内有新帧，旧任务失败后每路再出至少三张，整批只有一次请求 |
+
+并发取消组从正常出图开始，断开中间一路，在恢复中由上级按第一次保存的字符串编号调用 `video.release`。报告写入 `dist/reports/monitor-cancel-浏览器-路数-时机.json`。其中 `retry` 让重建握手失败，确认本路线程都已退出，再在下一次重试前挂断。`picture` 确认配对的两份首包已被对端收到，但不返回画面，此时主动挂断。分别再等 2,350 ms、15,350 ms，跨过原重试间隔和首画上限，检查没有第二次重建或 305，逐格核对健康路的新帧。最后按原号关闭剩余窗口。
+
+以上测试使用 160×96 关键帧，不能代替 16 路高清视频实测。16 路整链仍须另做 `npm run test:wall16 -- --integrated --preflight`，保留预检和运行期保护。详见[监控验证记录](validation.md#监控断线与多路启动)。
+
+### 解码恢复后的点呼计时
+
+该专项独立使用第一阶段组合版和锁定原件。先完成上面的 SDK 与 Demo 构建和校验，在 `ICP-React` 的新 PowerShell 中运行。只使用合成媒体。每个浏览器、每一轮分别生成原件正常、组合版正常、组合版恢复后三份样本。旧原件没有页端替换能力，不给它注入四次故障。
+
+```powershell
+# 专项开关仅在这组浏览器用例生效，退出后恢复先前设置。
+$oldTiming = $env:ICP_CALL_TIMING
+$oldBrowser = $env:ICP_BROWSER
+try {
+  $env:ICP_CALL_TIMING = 'decoder'
+  foreach ($browser in 'chrome', 'firefox') {
+    $env:ICP_BROWSER = $browser
+    npm run test:calls -- --grep '视频点呼下行分段计时' --trace=off
+    if ($LASTEXITCODE -ne 0) { throw "原件点呼计时失败 $browser" }
+    npm run test:integrated-bridge -- --grep '视频点呼下行分段计时|连续故障三次自愈|解码故障期间持续送音' --trace=off
+    if ($LASTEXITCODE -ne 0) { throw "恢复点呼计时失败 $browser" }
+  }
+} finally {
+  $env:ICP_CALL_TIMING = $oldTiming
+  $env:ICP_BROWSER = $oldBrowser
+}
+npm run report:call-timing -- --decoder
+if ($LASTEXITCODE -ne 0) { throw '三组计时未能配对' }
+npm run test:timing-report -- --trace=off
+```
+
+[浏览器用例](../ICP-React/tests/e2e/media-flow.spec.ts)以 WASM 解码 1080p25 H.264。恢复组在同一条点呼依次注入四次错误。前三次原地恢复，第四次只换解码端，收包线程保持不变。等重新出图再投六秒 PCMA 弱音，校验每包 160 个样本和编号、同期三平面上传以及停止后的资源归还。故障前的预热、故障期间与等待尾音的时间均不算作音频采样窗口。
+
+[报告工具](../ICP-React/build/call-timing-report.ts)仅从 `dist/reports/call-timing-*-wasm-*.json` 中配对。组合版按当前构建的 37 个摘要复核，原件按运行锁复核。同浏览器、同轮次缺少任一组或资源未归还时停止。再次运行会覆盖同名记录，比较版本前先另存原始记录。需要多轮时两条测试命令加相同的 `--repeat-each` 次数。打开 `dist/reports/call-decoder.html`，可断网查看两组对照，按浏览器与轮次切换。线图按名义节拍起算，摘要按实际交付时刻起算。未计真实网络和设备输出，不能从这个图判断故障时是否漏音。
+
+另两组持续送音在视频点呼、会议各送 24 秒 PCMA，发送开始后才在解码线程中依次注入四次错误。[连续性统计](../ICP-React/tests/e2e/decoder-continuity.ts)按包内标记比较发送、到播放器、进入音频节点排程三个阶段，另算排程间隔和视频上传间隔。结果在 `dist/reports/decoder-continuity-浏览器-业务.json` 中单独查看。空缺编号保留为闭区间，不能当作已播放的静音。故障时长取决于线程调度和解码初始化，排程时间不能替代实际听感。
+
 ### 上级使用的文件
 
 保留 `runtime/` 下 37 份文件相对位置。其中 18 份脚本和依赖位于 `sdk/multi/js/`，19 段提示音位于 `assets/audio/`。与锁定多窗口运行件相比，以下 8 份变化，其余 29 份按锁逐字节保留。版本目录名只用于区分本地构建，不进入旧脚本引用。
@@ -28,11 +105,11 @@ npm run preview:integrated
 | --- | --- |
 | `huaweiSDK/ICPSDK_ALL.js` | 公共接口、公共转发、新免插件页端、Common，按原顺序装配经典脚本 |
 | `huaweiSDK/worker.js` | 同版 19 份共享线程源码，包括登录上下文同步，保留插件及信令逻辑 |
-| `msp-plugin.js` | 免插件播放器 ES 模块，仍导出 `MspPlayer`、`VideoCapture`、`loadWasm`。内联 `vendor/media/page64` 的非计量页端胶水和二进制，按原方式预热并复用 |
+| `msp-plugin.js` | 免插件播放器 ES 模块，仍导出 `MspPlayer`、`VideoCapture`、`loadWasm`。内联 `vendor/media/sessions-v1/page64` 的非计量页端胶水和二进制，按原方式预热并复用 |
 | `worker/rtp.handle.worker.js` | 经典 Worker，建链、RTP 收发、分帧和端口交接 |
 | `worker/video.play.worker.js` | 模块 Worker，解复用、解码降级、上行封装与资源归还 |
 | `worker/webcodecs.js` | 解码 Worker 直接按相对路径引入的浏览器解码器 |
-| `worker/wasm/sdk.js` 与 `worker/wasm/sdk.wasm` | `vendor/media/rtp` 内已核验的单线程配对，初始线性内存 64 MiB，最大 2 GiB。页端内联组同为 64 MiB，但只在页面共享，两者不得互换 |
+| `worker/wasm/sdk.js` 与 `worker/wasm/sdk.wasm` | `vendor/media/sessions-v1/worker64` 内已核验的单线程配对，初始线性内存 64 MiB，最大 2 GiB。页端内联组同为 64 MiB，但只在页面共享，两者不得互换 |
 
 ### 本地试用压缩包
 
@@ -53,11 +130,27 @@ npm run pack:integrated -- --verify
 
 ### 两套编解码供件
 
-[页端配对核验](../ICP-React/build/camera-pair.ts) 锁定非计量 `page64`、采集和解码头文件、函数集及内存声明。[专用线程核验](../ICP-React/build/wasm-pair.ts) 单独核对 `rtp`。两者的初始页数均为 1,024，最多 32,768 页，每页 64 KiB。页端服务本页的上行编码和独立播放。专用解码线程按连接持有堆。静态资源路径及数量不增加。
+[会话编解码核验](../ICP-React/build/session-codec.ts) 锁定 8 项构建输入及页端和线程各四对产物的摘要。日常 `build:integrated` 只从 `vendor/media/sessions-v1/` 选两对非计量的 `sdk.js` 和 `sdk.wasm`。`page64` 服务本页的上行编码和独立播放，`worker64` 供每个解码线程独立实例化。初始均为 1,024 页，每页 64 KiB，上限 32,768 页。两者的导出不同，不能互换。旧 `vendor/media/page64` 和 `vendor/media/rtp` 只供历史对照。静态路径与文件数不变。
 
-- 第一阶段用[虚拟模块](../ICP-React/build/integrated/compile.ts)向 Vite 提供校验过的胶水和唯一一份 Base64 字节。[加载器](../ICP-React/src/sdk/noplugin/lifecycle/instantiate-page.ts) 直接调用 `WebAssembly.instantiate`，不发起内联地址请求。模块解析失败沿用原加载失败与重试语义。宿主预置的实例继续原样使用。
-- 若要更新原生供件，先按下文的[页端原生编解码实验](#页端原生编解码实验)核对计量、非计量和只改变初始页数的两组。继续对照输出包长、摘要、回调顺序、堆扩容、提前退出和重复开停。审阅通过后，整对更新 `vendor/media/page64/` 或 `vendor/media/rtp/` 及核验依据。禁止把带 `CameraAllocatedBytes` 的计量件放入播放器。日常构建不从缓存挑选最新文件。
+- 第一阶段用[虚拟模块](../ICP-React/build/integrated/compile.ts)向 Vite 提供校验过的胶水和唯一一份 Base64 字节。[加载器](../ICP-React/src/sdk/noplugin/lifecycle/instantiate-page.ts) 直接调用 `WebAssembly.instantiate`，不发起内联地址请求。模块解析失败沿用原加载失败与重试语义。宿主预置的实例继续原样使用。 缺少会话导出的旧预热实例继续使用原方法，同步回调仍按送包者分配，但不能保证它内部的 AMR 解码历史已按路拆分。
+- [复编脚本](../ICP-React/build/wasm-sessions.py)复用既有锁定工具链和 FFmpeg 库，在 `.cache/` 临时目录装配[按需上下文](../ICP-React/src/sdk/wasm/lazy-codec.h)及[页端独立会话](../ICP-React/src/sdk/wasm/page-sessions.h)。仅修改本次解包的副本。新供件须成对更新并重新审查输入与产物摘要，计量件不入包。
 - 旧工程的 `page-glue`、`page-wasm` 仍在 39 项来源清单中，作为兼容参照。两者的摘要如果变化，组合构建会中止，须先评审并补齐上游差异。锁定站点、原件和历史默认候选保留对应版本的模块。
+
+#### 复现会话编解码供件
+
+在 `ICP-React` 中，普通核验直接执行前两条。另需复编时，使用 Windows x64、Python 3.12 和[旧实验所需的本机工具链](#页端原生编解码实验)，从第三条开始执行。每轮输出一个新目录，复制该次输出的实际 `pairs` 路径，不从缓存按日期选件。
+
+```powershell
+npm run verify:wasm-sessions
+npm run test:wasm-sessions
+
+npm run build:wasm-sessions
+$pairs = '.cache/session-pairs-本次编号/pairs'
+npm run verify:wasm-sessions -- --staging $pairs
+npm run test:wasm-sessions -- --staging $pairs
+```
+
+`--staging` 一次检查 8 对。页端和线程分别组合 64/512 MiB、计量/非计量，按同角色确认胶水一致且内存对照仅改变初值。回环比对 RTP、PCM、I420 和时标，检查大帧、重复开停、同号和嵌套。需要确认分配器读数时仅在本机测试会话设置 `$env:ICP_NATIVE_METRICS='1'` 和 `$env:ICP_SESSION_PAIRS=$pairs`，执行 `npm run test:integrated -- --grep '多路语音独立送包|页端解码|上行编码器复编' --trace=off`，随后关闭本次终端。实际对照值和推断范围见[原生内存与语音隔离](media-review.md#原生内存与语音隔离)。
 
 ### 上级加载与回退
 
@@ -387,7 +480,7 @@ npm run test:timing-report
 
 默认 Chrome，设置 `$env:ICP_BROWSER = 'firefox'` 后可在 Firefox 复测。按需交换普通与实验的先后次序。运行前先保留同名的历史记录，尤其是不同播放器版本的数据。只读 `dist/reports/call-timing-*-recover-*.json` 和 `*-noise-*.json` 中的指定组合，生成独立的 `dist/reports/call-recovery.html`。每组须同轮、同环境、同阻塞条件、同六个改件路径且只允许播放器摘要不同。另验 1200 个标记、块内起点、倍率、排程重叠和停止提速时间。缺一侧、混入其它摘要或缺少完整实验记录时中止，六秒原图不受影响。
 
-`npm run test:timing-report` 用所选浏览器检查已生成的一个或两个离线页面。无任何报告时会提示先生成。还原普通构建只需去掉实验选项并复核 `verify:bridge`，无需清理原文件、重启本地联调页或更改上级配置。见[实测和反例](validation.md#连续弱音的恢复实验)。
+`npm run test:timing-report` 用所选浏览器检查已生成的离线页面，包括普通计时、弱音恢复及[第一阶段解码恢复](#解码恢复后的点呼计时)。无任何报告时会提示先生成。还原普通构建只需去掉实验选项并复核 `verify:bridge`，无需清理原文件、重启本地联调页或更改上级配置。见[实测和反例](validation.md#连续弱音的恢复实验)。
 
 ### 候选的重复开停与稳态测试
 
