@@ -156,6 +156,7 @@ export async function compileIntegrated() {
       'decoder-recovery-133',
       'monitor-recovery-original-cid',
       'decoder-module-per-page',
+      'decoder-recovery-audio',
       'worker-rtp-64',
       'page-codec-64-retire',
       'pcm-transfer',

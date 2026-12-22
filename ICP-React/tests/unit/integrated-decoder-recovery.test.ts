@@ -422,3 +422,75 @@ test('128 正常降档沿用最后一次订阅，主动关闭后再换代不重�
   await connect.videoDecodeWorker.send({ type: 133, cid: 42 });
   expect(connect.videoDecodeWorker.postMessage.mock.calls.map(([m]) => m.type)).not.toContain(122);
 });
+
+/**
+ * 原端口在自愈期间仍在发送。阻塞一次工厂，再给新堆装最小输入观察器。
+ * 调用真实的 12 字节头检查、类型判断、计龄、堆写入和释放，不依赖私有数组结构。
+ */
+test.each(['数量上限', '超过时限', '换端口', '挂断'])(
+  '解码器内部自愈只补最近十包和 200 ms 内的语音，%s',
+  async (outcome) => {
+    const { send, config, wasm, read } = decoderThread();
+    await send(config());
+    const bytes = new Int8Array(256);
+    const submitted: number[] = [];
+    const free = vi.fn();
+    const initial = wasm.mock.results[0]!;
+    if (initial.type !== 'return') throw new Error('模拟解码器首次加载未完成');
+    const heap = {
+      ...(await initial.value),
+      HEAP8: bytes,
+      _malloc: () => 1,
+      _free: free,
+      _PushVideoRTPPacket: (cid: number, at: number, size: number) => {
+        expect([cid, at, size]).toEqual([42, 1, 13]);
+        submitted.push(bytes[at + 12]!);
+      },
+    };
+    let resume!: () => void;
+    wasm.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resume = () => resolve(heap);
+        }),
+    );
+    // 与真实解码端共用受控的 performance.now，测试期间仅推进假时钟。
+    read("startWorkerRecovery('controlled')");
+    await vi.advanceTimersByTimeAsync(0);
+    const deliver = read('receiveDecoderPacket');
+    /** 在固定头之后写一个标记字节，以验证只补原包、没有重复或错序。 */
+    function packet(id: number, type: number) {
+      const data = new Uint8Array(13);
+      data[0] = 128;
+      data[1] = type;
+      data[12] = id;
+      deliver(data.buffer);
+    }
+    for (let id = 0; id < 12; id++) packet(id, [0, 8, 114, 128, 136, 242][id % 6]!);
+    let expected: number[] = [];
+    if (outcome === '超过时限') {
+      // 队首第 11 号仍在数量上限内，但已经 220 ms。其余九包只有 100 ms。
+      await vi.advanceTimersByTimeAsync(120);
+      for (let id = 12; id <= 20; id++) packet(id, 8);
+      expected = [12, 13, 14, 15, 16, 17, 18, 19, 20];
+      await vi.advanceTimersByTimeAsync(100);
+    } else if (outcome === '数量上限') {
+      // 有无 marker 的三种音频都认可，刚好 200 ms 仍有效。
+      expected = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+      await vi.advanceTimersByTimeAsync(200);
+    }
+    // 视频、过短和过长的输入不能占用语音名额。
+    packet(21, 102);
+    packet(22, 104);
+    deliver(new ArrayBuffer(7));
+    deliver(new ArrayBuffer(1501));
+    if (outcome === '换端口') await send({ type: 3, port: { start: vi.fn(), postMessage: vi.fn(), close: vi.fn() } });
+    const closing = outcome === '挂断' ? send({ type: 101 }, [{ postMessage: vi.fn(), close: vi.fn() }]) : undefined;
+    resume();
+    await closing;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(submitted).toEqual(expected);
+    expect(free).toHaveBeenCalledTimes(expected.length);
+    if (outcome !== '挂断') await send({ type: 101 }, [{ postMessage: vi.fn(), close: vi.fn() }]);
+  },
+);

@@ -36,7 +36,10 @@ async function shutdownDecoder(event) {
   const decoder = webVideoCodecsDecoder;
   const instance = wasmInstance;
   const children = g_ptWorkers.slice();
-  if (g_decoderRetiring) decoderModules.stop();
+  if (g_decoderRetiring) {
+    recoveringAudio.clear();
+    decoderModules.stop();
+  }
   g_initGeneration++;
   workerCodec.reset();
   clearTimeout(g_pthreadLoadErrorTimer);

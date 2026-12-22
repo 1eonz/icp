@@ -318,7 +318,7 @@ function startWorkerRecovery(reason) {
   if (g_cameraConfig) {
     self.onmessage({ data: { type: ACTION_MSG_TYPE.DATA_TYPE.INIT_CAMERA_VIDEO_ENCODER, ...g_cameraConfig } });
   }
-  // receiveDecoderPacket 在自愈期间直接忽略过期输入，无需额外的 50 ms 清队列轮询。
+  // 自愈期间只在输入端暂存最近的短语音，恢复时按实际年龄过滤。视频不积压，无需 50 ms 轮询。
 }
 
 /**

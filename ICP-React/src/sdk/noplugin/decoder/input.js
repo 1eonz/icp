@@ -23,12 +23,31 @@ function sampleVideoPacket(packet) {
   return g_videoPtType == 102 && !g_backlogDropping;
 }
 
+// 首次启动前由收包线程暂存，内部自愈时原端口仍在送包，只有本解码线程知道堆的重建进度。
+// 沿用启动时的 10 包、200 ms 双限，不为每个包单独创建定时器。不会跨端口或跨通话保留音频。
+const recoveringAudio = new icpDecoderLifecycle.StartingAudio();
+
 /**
- * 数据是独占的整包或线程池暂存的原视图，头不足、过大都不送入原生解码器。
- * 自愈重新加载期间直接丢弃过期输入，不能堆在等待队列里，避免恢复后先播放几秒旧视频。
+ * 只保存同一条连接在内部恢复期间收到的完整 PCMU、PCMA 或 AMR 包。
+ * 原端口转移的是独占缓冲，直接保存即可。测试或线程池传入切片时只复制当前可见数据。
+ * 视频参考帧可能已经不完整，仍等重新同步，不把高码率视频塞入这段语音缓冲。
  */
+function holdRecoveryAudio(bytes) {
+  if (g_decoderRetiring || !g_workerErrorRecoverPending || !workerPort) return;
+  const packet = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  const type = packet[1] & 0x7f;
+  if (type !== 0 && type !== 8 && type !== 114) return;
+  const full = packet.byteOffset === 0 && packet.byteLength === packet.buffer.byteLength;
+  recoveringAudio.hold(full ? packet.buffer : packet.slice().buffer, performance.now());
+}
+
+/** 数据是独占整包或线程池暂存的视图。固定头不足、过大、已经挂断的输入不交给原生解码器。 */
 function receiveDecoderPacket(bytes) {
-  if (!bytes || bytes.byteLength < 12 || bytes.byteLength > 1500 || !g_rtpDecoderIsInit || !wasmInstance) return;
+  if (!bytes || bytes.byteLength < 12 || bytes.byteLength > 1500 || g_decoderRetiring) return;
+  if (!g_rtpDecoderIsInit || !wasmInstance) {
+    holdRecoveryAudio(bytes);
+    return;
+  }
   if (pthreadPendingCount() > 0) {
     pthreadReholdPacket(bytes);
     return;
@@ -48,6 +67,7 @@ function receiveDecoderPacket(bytes) {
 /** 127 只要求原生 WebCodecs 等下一张关键帧。WASM 自行处理参考帧缺失，不能停止它的音频解码。 */
 function attachRtpInput(port) {
   if (workerPort && workerPort !== port) {
+    recoveringAudio.clear();
     workerPort.onmessage = null;
     workerPort.close();
   }
