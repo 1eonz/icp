@@ -270,12 +270,14 @@ if (integrated) {
   // 并发启动仅在专项中运行。普通回归不主动占用多份 WASM 堆，16 路整链沿用 wall16 的独立预检。
   const startup = process.env.ICP_MONITOR_STARTUP;
   if (startup === '4' || startup === '9') {
-    test('@media-sdk 监控并发启动专项', async ({ page, baseURL, browserName }) => {
-      test.setTimeout(120000);
-      const errors = await openHost(page, baseURL!);
-      await verifyMonitorStartup(page, Number(startup), browserName, hashes);
-      expect(errors).toEqual([]);
-    });
+    for (const fault of [undefined, '断线恢复', '释放不重拨'] as const) {
+      test('@media-sdk 监控并发启动专项 ' + (fault ?? '冷启动'), async ({ page, baseURL, browserName }) => {
+        test.setTimeout(120000);
+        const errors = await openHost(page, baseURL!);
+        await verifyMonitorStartup(page, Number(startup), browserName, hashes, fault);
+        expect(errors).toEqual([]);
+      });
+    }
   }
 }
 if (hashes[pagePath] && hashes[pagePath] !== targets.get(pagePath)?.sha256) {

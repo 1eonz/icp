@@ -171,6 +171,8 @@ function monitorHost(options: { scenario: Scenario; source: string; clips: numbe
   const nativeWorker = window.Worker;
   const build = noplugin.buildWebsocketCon;
   const urls: string[] = [];
+  // 并发场景按真实收包线程查找要断开的那一路。不同浏览器向上级暴露 Worker 的顺序可能不同。
+  const socketUrls = new WeakMap<Worker, string>();
   const links: Link[] = [];
   const starts: { cid: string; openMs: number; frameMs: number; frames: number; invalid: number }[] = [];
   const responses: string[] = [];
@@ -187,12 +189,14 @@ function monitorHost(options: { scenario: Scenario; source: string; clips: numbe
     construct(target, args) {
       if (String(args[0]) !== 'js/worker/rtp.handle.worker.js') return Reflect.construct(target, args);
       const script = new URL(String(args[0]), document.baseURI).href;
-      const fail = (scenario === '首次握手失败' && !urls.length) || (failed && urls.length > 0);
+      const fail = (scenario === '首次握手失败' && !urls.length) || (failed && urls.length >= clips.length);
       const rejectCreate = scenario === '首次构造失败' && !urls.length;
       const body = '(' + source + ')(...' + JSON.stringify([script, clips, fail, rejectCreate]) + ');';
       const url = URL.createObjectURL(new Blob([body], { type: 'text/javascript' }));
       urls.push(url);
-      return new target(url);
+      const worker = new target(url);
+      socketUrls.set(worker, url);
+      return worker;
     },
   });
   noplugin.buildWebsocketCon = function (param, type, create) {
@@ -257,6 +261,16 @@ function monitorHost(options: { scenario: Scenario; source: string; clips: numbe
     release(index?: number) {
       const selected = index == null ? slots : [slots[index]!];
       for (const item of selected) video.release({ cid: item.cid, callback: ({ rsp }) => closed.push(rsp) });
+    },
+    /** 仅从第一次建链的真实收包线程取得本地地址。断线事件在该线程内注入。 */
+    socketUrl(cid: string) {
+      const first = starts.findIndex((entry) => entry.cid === cid);
+      if (!links[first]) throw new Error('缺少初始监控连接');
+      return socketUrls.get(links[first].rtpHandleWorker);
+    },
+    /** 原号已退出后只关闭存活的窗口。不能再释放一次故障路来抵消内部泄漏。 */
+    releaseOthers(index: number) {
+      for (let i = 0; i < slots.length; i++) if (i !== index) this.release(i);
     },
     /** 只返回合成标识和次数。每次确认恢复同时要求真实输出及原探测器已经核验当前呼叫。 */
     read() {
@@ -341,7 +355,75 @@ export async function verifyMonitorRecovery(page: Page, scenario: Exclude<Scenar
 }
 
 /**
- * 只测小分辨率下并发冷启动。与逐路升档共用 Windows 内存保护。独立页面和路由禁用 HTTP 缓存，
+ * 先让全部真实解码器稳定出图，再断开中间一路。用线程与 URL 的实际对应关系选路，
+ * 不能依赖并发下 Worker 的创建次序。仅从原始通话编号关闭，观察其余窗口在故障前后持续解码。
+ */
+async function isolateMonitorDrop(
+  page: Page,
+  fixture: Awaited<ReturnType<typeof openMonitorHost>>,
+  count: number,
+  fault: '断线恢复' | '释放不重拨',
+) {
+  const { probe, read } = fixture;
+  const index = Math.floor(count / 2);
+  const cid = '000' + (index + 1);
+  const active = await read();
+  const url = await probe.evaluate((host, key) => host.socketUrl(key), cid);
+  const rtp = page.workers().find((worker) => worker.url() === url);
+  if (!rtp) throw new Error('未找到指定编号的收包线程');
+  await rtp.evaluate(() => (self as unknown as { drop: () => void }).drop());
+
+  const exhausted = fault === '释放不重拨';
+  const replacements = exhausted ? 2 : 1;
+  await expect.poll(async () => (await read()).starts.length, { timeout: 15000 }).toBe(count + replacements);
+  if (exhausted) {
+    // 故障路已耗尽两次握手，SDK 自行发送一次原号释放。其余窗口不能被动收到 305。
+    await expect.poll(async () => (await read()).retired, { timeout: 12000 }).toBe(3);
+    await expect.poll(async () => (await read()).signals.length).toBe(count + 1);
+    await page.waitForTimeout(350);
+  } else {
+    await expect.poll(async () => (await read()).visible, { timeout: 12000 }).toBe(count);
+    expect((await read()).signals).toHaveLength(count);
+    await probe.evaluate((host, slot) => host.release(slot), index);
+    await expect.poll(async () => (await read()).closed).toEqual(['0']);
+  }
+  await expect.poll(() => page.workers().length, { timeout: 8000 }).toBe(2 * (count - 1));
+  const settled = await read();
+  const attempts = settled.starts.slice(count);
+  expect(attempts).toHaveLength(replacements);
+  expect(attempts.every((entry) => entry.cid === cid && !entry.invalid)).toBe(true);
+  expect(attempts.filter((entry) => entry.frames >= 3)).toHaveLength(exhausted ? 0 : 1);
+  expect(settled.signals.slice(count)).toEqual([[305, cid]]);
+  expect(settled.visible).toBe(count - 1);
+  expect(settled.queries).toBe(2);
+
+  // 对每个健康窗口，分别比较故障前、故障路退完和再过三帧时的计数，禁止用其它快路的平均值掩盖单格停流。
+  const survivors = active.starts.filter((item) => item.cid !== cid);
+  for (const item of survivors) {
+    expect(settled.starts.find((entry) => entry.cid === item.cid)!.frames).toBeGreaterThan(item.frames);
+  }
+  await expect
+    .poll(async () => {
+      const { starts } = await read();
+      return settled.starts
+        .filter((entry) => entry.cid !== cid)
+        .every((item) => {
+          const current = starts.find((entry) => entry.cid === item.cid);
+          return current && current.frames >= item.frames + 3 && !current.invalid;
+        });
+    })
+    .toBe(true);
+  await probe.evaluate((host, slot) => host.releaseOthers(slot), index);
+  // 这里只统计通过上级主动调用的关闭回执。耗尽路径的 305 来自 SDK 内部，不能伪造用户回调。
+  return {
+    retired: count + replacements,
+    closed: exhausted ? count - 1 : count,
+    suffix: exhausted ? '-exhausted' : '-recovered',
+  };
+}
+
+/**
+ * 测试小分辨率下并发冷启动及可选单路断线。与逐路升档共用 Windows 内存保护。独立页面和路由禁用 HTTP 缓存，
  * 报告中的请求数不等同于线上传输次数，不能与 16 路带宽、吞吐或端到端延迟混用。
  */
 export async function verifyMonitorStartup(
@@ -349,6 +431,7 @@ export async function verifyMonitorStartup(
   count: number,
   browserName: string,
   files: Record<string, string>,
+  fault?: '断线恢复' | '释放不重拨',
 ) {
   const memory = watchMemory();
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -367,7 +450,8 @@ export async function verifyMonitorStartup(
       stopped = memoryBlock(sample);
       if (stopped) void page.close().catch(() => {});
     }, 500);
-    const { probe, requests, read } = await openMonitorHost(page, '并发启动', count);
+    const fixture = await openMonitorHost(page, fault ?? '并发启动', count);
+    const { probe, requests, read } = fixture;
     try {
       await expect.poll(async () => (await read()).visible, { timeout: 30000 }).toBe(count);
       const running = await read();
@@ -377,13 +461,19 @@ export async function verifyMonitorStartup(
       );
       expect(running.responses).toEqual(Array<string>(count).fill('0'));
       expect(page.workers()).toHaveLength(2 * count);
-      await probe.evaluate((host) => host.release());
+      let expected = { retired: count, closed: count, suffix: '' };
+      if (fault) expected = await isolateMonitorDrop(page, fixture, count, fault);
+      else await probe.evaluate((host) => host.release());
       await expect.poll(() => page.workers().length, { timeout: 8000 }).toBe(0);
       const result = await read();
-      expect(result.retired).toBe(count);
-      expect(result.closed).toEqual(Array<string>(count).fill('0'));
+      expect(result.retired).toBe(expected.retired);
+      expect(result.closed).toEqual(Array<string>(expected.closed).fill('0'));
       expect(result.signals).toHaveLength(count * 2);
-      expect(result.queries).toBe(0);
+      expect(result.queries).toBe(fault ? 2 : 0);
+      expect(result.responses).toEqual(running.responses);
+      // 每个原号正好一次 305，按次序无关的方式比较，防止一个号重复而另一个号漏挂。
+      const released = result.signals.filter(([op]) => op === 305).map(([, cid]) => cid);
+      expect(released.sort()).toEqual(running.starts.map((item) => item.cid).sort());
       expect(stopped).toBe('');
       const report = {
         files,
@@ -393,11 +483,13 @@ export async function verifyMonitorStartup(
         minimumCommitMiB,
         minimumPhysicalMiB,
         requests: requests.length,
-        lastOpenMs: Math.max(...result.starts.map((row) => row.openMs)),
-        lastFrameMs: Math.max(...result.starts.map((row) => row.frameMs)),
+        // 冷启动计时到首次出图为止，另外将重建明细保留在 starts。两种故障分组不覆盖默认报告。
+        fault,
+        lastOpenMs: Math.max(...running.starts.map((row) => row.openMs)),
+        lastFrameMs: Math.max(...running.starts.map((row) => row.frameMs)),
         ...result,
       };
-      const path = 'dist/reports/monitor-startup-' + browserName + '-' + count + '.json';
+      const path = 'dist/reports/monitor-startup-' + browserName + '-' + count + expected.suffix + '.json';
       writeFileSync(path, JSON.stringify(report, null, 2) + '\n');
       console.log(
         '并发启动',
