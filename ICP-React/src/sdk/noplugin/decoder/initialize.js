@@ -29,12 +29,18 @@ async function initializeDecoder(data) {
     try {
       await initWebCodecsDecoder();
     } catch (error) {
-      console.error('[W.Decoder] WebCodecs 初始化失败，继续加载音频及解复用模块', error?.message);
+      if (generation !== g_initGeneration || g_decoderRetiring) return;
+      // 此时还没有向 WASM 注册解析器，探测超时、拒绝、最终不支持及配置失败都可以直接在本线程解码。
+      // 只修改线程的本地配置。页端已归还硬解名额，内部自愈也应保持该档，避免再次争用原生解码器。
+      mspPlayConfig = { ...mspPlayConfig, decodeMode: 0, useWebcodecs: false };
+      g_iDecodeType = 1;
+      notifyDecodeTierChanged(2);
+      console.warn('[W.Decoder] WebCodecs 初始化失败，本路使用 WASM', error?.name);
     }
   }
-  if (generation !== g_initGeneration) return;
+  if (generation !== g_initGeneration || g_decoderRetiring) return;
   const instance = await workerCodec.get();
-  if (generation !== g_initGeneration) return;
+  if (generation !== g_initGeneration || g_decoderRetiring) return;
   g_workerErrorRecoverPending = false;
   if (!instance || instance === 'WASM_LOAD_TIMEOUT') {
     startWorkerRecovery(instance ? 'wasm load timeout' : 'wasm load failed');
@@ -69,8 +75,18 @@ async function initializeDecoder(data) {
 async function initializeCamera(data) {
   if (g_cameraEncoderIsInit || !data.frameWidth || !data.frameHeight) return;
   const generation = g_initGeneration;
+  const config = { frameWidth: data.frameWidth, frameHeight: data.frameHeight, encodeFrameRate: data.encodeFrameRate };
+  g_cameraConfig = config;
   const instance = wasmInstance || (await workerCodec.get());
-  if (generation !== g_initGeneration || g_cameraEncoderIsInit || !instance || instance === 'WASM_LOAD_TIMEOUT') return;
+  if (
+    generation !== g_initGeneration ||
+    g_cameraConfig !== config ||
+    g_decoderRetiring ||
+    g_cameraEncoderIsInit ||
+    !instance ||
+    instance === 'WASM_LOAD_TIMEOUT'
+  )
+    return;
   quietCodec(instance);
   g_encodeWasmInstance = instance;
   const onPacket = instance.addFunction(handleSendRtpData, 'vii');

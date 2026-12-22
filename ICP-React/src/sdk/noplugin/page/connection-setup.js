@@ -56,7 +56,7 @@ const mountOpenedMedia = (owner, param, config, player, onRollback) => {
       config.systemType = cloudICP.config.systemType;
       decoder.firstDemuxdata = true;
       decoder.firstYuvdata = true;
-      if (!owner.skipDecoderStart) {
+      if (!owner.skipDecoderStart && !unavailableDecoders.has(decoder)) {
         decoder.postMessage({
           type: ACTION_MSG_TYPE.DATA_TYPE.INIT_WORKER_VIDEO_DECODER,
           mspPlayConfig: config,
@@ -76,6 +76,11 @@ const mountOpenedMedia = (owner, param, config, player, onRollback) => {
     cloudICP.util.log(undefined, { logLevel: 'info', logMsg: 'video player mount start.' });
     if (!isCurrent()) return false;
     if (player !== null) player.mount();
+    // 早到的加载失败或线程退出不能打断旧开通顺序。挂载或宿主回调已取消本路时不再补建解码器。
+    if (decoder && unavailableDecoders.has(decoder)) {
+      if (!isCurrent()) return false;
+      recoverFailedDecoder(owner, decoder, undefined);
+    }
     return isCurrent();
   } catch (error) {
     rollback();

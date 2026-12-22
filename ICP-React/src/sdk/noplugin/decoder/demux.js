@@ -56,38 +56,20 @@ const handleDemuxData = (start, size, frametype, timestamp) => {
               g_cid,
           );
         }
-        if (g_realtimeDropping) {
-          if (!isKeyFrame) {
-            g_realtimeDropCount++;
-            if (0 == g_realtimeDropCount % 50) {
-              // 每50帧告警一次，避免日志刷屏
-              console.warn(
-                '[' +
-                  getCurrentDate() +
-                  '][W.Decoder][RealtimeGuard] 丢帧中, 队列 ' +
-                  queueSize +
-                  ' 帧, 累计丢弃 ' +
-                  g_realtimeDropCount +
-                  ' 帧, cid:' +
-                  g_cid,
-              );
-            }
-            return; // 丢P帧，等关键帧恢复（避免参考缺失花屏）
+        // 回到低水位即结束限流。若整段高水位只收到关键帧，没有真正跳过参考帧，后续 P 帧可直接送入。
+        if (queueSize <= REALTIME_RESUME_QUEUE_FRAMES) g_realtimeDropping = false;
+        if (isKeyFrame) {
+          // 等待期间没有投帧，不能把停顿时间算在刚送入的关键帧上。
+          if (g_missingReference) {
+            g_lastOutputMs = demuxNowMs;
+            g_firstKeyFrameFedMs = 0;
           }
-          // 关键帧永远放行；队列排空后恢复正常解码
-          if (queueSize <= REALTIME_RESUME_QUEUE_FRAMES) {
-            g_realtimeDropping = false;
-            console.info(
-              '[' +
-                getCurrentDate() +
-                '][W.Decoder][RealtimeGuard] 队列已排空(' +
-                queueSize +
-                ' 帧), 恢复正常解码, 累计丢弃 ' +
-                g_realtimeDropCount +
-                ' 帧, cid:' +
-                g_cid,
-            );
-          }
+          g_missingReference = false;
+        } else if (g_realtimeDropping || g_missingReference) {
+          // 丢过一张预测帧就无法证明后续帧仍可独立解码。队列回落只解除负载限制，不能修复参考链。
+          g_missingReference = true;
+          g_realtimeDropCount++;
+          return;
         }
       }
     } catch (guardErr) {

@@ -2,7 +2,7 @@
 import { createCaptureLifecycle } from '../../../bridge/capture-lifecycle.ts';
 import { createCaptureDuration } from '../../../audio/capture-pcm.ts';
 
-import { MicrophoneRecording } from '../../lifecycle/recording.ts';
+import { BroadcastRecording, MicrophoneRecording } from '../../lifecycle/recording.ts';
 import { connectAudioInput, discardAudioInput, prepareAudioInput } from '../capture/audio-input.js';
 import { startBroadcast } from '../capture/broadcast.js';
 import { keyToneFrequencies, logInputLevel, microphoneSamples, quantizePcm } from '../capture/pcm-samples.js';
@@ -24,9 +24,9 @@ export class AudioRecorder {
   #internalProcess;
   #recording;
 
-  /** 第二参数只由 SDK 的麦克风入口传入。独立录音、文件广播和调试下载保持原数组及其引用关系。 */
-  constructor(config = {}, compactMicrophone = false) {
-    this.#internalProcess = compactMicrophone ? config.onProcess : undefined;
+  /** 第二参数仅由 SDK 的标准采集入口传入。独立录音、静默保活和调试下载保持原数组引用关系。 */
+  constructor(config = {}, compactHistory = false) {
+    this.#internalProcess = compactHistory ? config.onProcess : undefined;
     this.config = {
       sampleRate: 8000,
       channelCount: 1,
@@ -84,16 +84,25 @@ export class AudioRecorder {
     // 回调函数
     this.onProcess = config.onProcess || null;
     this.onError = config.onError || null;
+    // 普通广播由 open 的轮询直接启动，不经过麦克风的 start。重开广播仍延用这段历史。
+    if (this.#internalProcess && this.#isBroadcast()) this.#startHistory();
+  }
+
+  /** 循环静默保活由单独入口逐包清空，不属于普通电话广播。 */
+  #isBroadcast() {
+    return !this.silentLoopSource && (this.audioSourceType === 'file.wav' || this.audioSourceType === 'amr.base64');
   }
 
   /**
-   * 重录替换上一段数据，已经交给外部的数组继续可读。只有 SDK 自己的标准麦克风回调可启用合并存放。
+   * 重录替换上一段数据，已经交给外部的数组继续可读。只有 SDK 自己的标准采集回调可启用合并存放。
    * 外部第一次读取或写入 pcmBuffer 时恢复普通自有属性，后续可像旧版一样修改、清空或转移独立数据包。
    */
   #startHistory() {
     this.pcmBuffer = [];
-    if (!this.#internalProcess || this.onProcess !== this.#internalProcess || this.audioSourceType !== 'mic') return;
-    this.#recording = new MicrophoneRecording();
+    if (!this.#internalProcess || this.onProcess !== this.#internalProcess) return;
+    if (this.audioSourceType === 'mic') this.#recording = new MicrophoneRecording();
+    else if (this.#isBroadcast()) this.#recording = new BroadcastRecording();
+    else return;
     Object.defineProperty(this, 'pcmBuffer', {
       configurable: true,
       enumerable: true,
@@ -325,6 +334,7 @@ export class AudioRecorder {
       this.sendWavScriptNode = null;
     }
     if (this.sendWavSource) {
+      this.sendWavSource.onended = null;
       this.sendWavSource.stop();
       this.sendWavSource.disconnect();
       this.sendWavSource = null;

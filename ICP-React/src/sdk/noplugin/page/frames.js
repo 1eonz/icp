@@ -7,6 +7,8 @@
 function applyDecodeTier(link, sender, tier) {
   if (!link || link.closedByRelease || link.videoDecodeWorker !== sender || (tier !== 1 && tier !== 2)) return;
   const mode = tier === 2 ? 'gl-yuv' : 'gl-frame';
+  // 132 的档位 2 代表 WASM 输出，原位降级没有触发换线程，也须归还该路硬件偏好名额。
+  if (tier === 2) releaseDecodeAcceleration(link);
   link.__renderMode = mode;
   for (const player of link.videoPlayers || []) {
     try {
@@ -17,6 +19,11 @@ function applyDecodeTier(link, sender, tier) {
   }
 }
 
+/** 画布仍存在时浏览器也可能静默丢弃绘制。缺少状态查询的旧浏览器沿用原绘制行为。 */
+function canDrawCanvas2D(player) {
+  return !!player.canvasCtx && !player.canvasCtx.isContextLost?.();
+}
+
 /** 旧接口允许用户提供独立的绘制方法。仅内建画布需要切换 GL；纯函数消费者沿用原始数据。 */
 function drawWindow(link, player, packet, frame) {
   const item = _mediaWssMap.get(player.rtpCID);
@@ -25,13 +32,25 @@ function drawWindow(link, player, packet, frame) {
     item.height = frame ? frame.displayHeight : packet.height;
   }
   if (frame) {
-    if (player.canvas && link.__renderMode === 'gl-frame' && !switchPlayerRenderToGL(player, 'gl-frame')) return;
+    if (
+      player.canvas &&
+      link.__renderMode === 'gl-frame' &&
+      !switchPlayerRenderToGL(player, 'gl-frame') &&
+      !canDrawCanvas2D(player)
+    )
+      return false;
+    if (player.canvasCtx && !canDrawCanvas2D(player)) return false;
     // false 表示只借用，不为每个窗口复制句柄。分发层在最后一个同步读者返回后统一关闭。
     player.handleFrame(frame, false);
-    return;
+    return !player.stopStatus && (!player.canvas || canDrawCanvas2D(player) || isPlayerGLUsable(player));
   }
-  if (player.canvas && !switchPlayerRenderToGL(player, 'gl-yuv')) return;
+  if (player.canvas && !switchPlayerRenderToGL(player, 'gl-yuv') && !canDrawCanvas2D(player)) return false;
   player.handleYUVData(packet.data, packet.size, packet.pts, packet.width, packet.height, 0, 1);
+  // 取得 2D 上下文本身不保证浏览器接受 I420，要等播放器完成本张绘制。
+  return (
+    !player.stopStatus &&
+    (!player.canvas || isPlayerGLUsable(player) || !!(player.canvasCtx && player.__planarFrameDrawn))
+  );
 }
 
 /** 统计取单调时钟，仅每百帧输出一次。首窗回调即便同步挂断，也只更新原连接的本地统计。 */
@@ -64,7 +83,6 @@ function deliverDecodedFrame(link, event, pageId) {
   try {
     if (!link || link.closedByRelease || sender !== link.videoDecodeWorker) return;
     if (native ? typeof frame?.close !== 'function' : !packet.data) return;
-    link.mediaRebuildProbe?.firstFrame();
     const first = native ? 'firstDemuxdata' : 'firstYuvdata';
     if (sender[first]) {
       sender[first] = false;
@@ -82,16 +100,19 @@ function deliverDecodedFrame(link, event, pageId) {
     link.bitmap = packet;
     const readers = players.length === 1 ? players : players.slice();
     const count = readers.length;
+    let drawn = false;
     for (let i = 0; i < count; i++) {
       const player = readers[i];
       if (!player || player.stopStatus || (readers !== players && !link.videoPlayers?.includes(player))) continue;
       try {
-        drawWindow(link, player, packet, frame);
+        if (drawWindow(link, player, packet, frame)) drawn = true;
       } catch (error) {
         // 延续组合基线的单窗错误处理。异常只写一次诊断，GL 丢失时另行恢复，不阻止同批其余读者。
         handlePlayerRenderError(player, error);
       }
     }
+    // 收到数据并不代表出图。没有读者、GL 恢复中或所有窗口都抛错时继续等待，finally 仍须回 ACK。
+    if (drawn && !link.closedByRelease && link.videoDecodeWorker === sender) link.mediaRebuildProbe?.firstFrame();
     noteRenderTime(link, startedMs, pageId);
   } finally {
     if (drawing) {

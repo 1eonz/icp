@@ -8,6 +8,8 @@ export { installOpeningRelease } from '../../../runtime/media/opening-release.ts
 export { bindMediaOpening } from '../../bridge/media-opening.ts';
 export { observeVoiceOpening } from '../../bridge/voice-session.ts';
 export { observeDevices } from '../../bridge/device-switch.ts';
+export { browserProbe } from './browser-wait.ts';
+export { tryCanvasFallback } from './canvas-context.ts';
 export { createVideoStopSignal } from '../../bridge/worker-stop.ts';
 export { capturePcmListeners, playDecodedPcm } from '../../bridge/pcm-delivery.ts';
 export {

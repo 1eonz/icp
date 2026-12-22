@@ -42,46 +42,18 @@ ICPSDK_Dispatch_NoPlugin.prototype.queryVideoInfo = function (param) {
   console.log('queryVideoInfo, cid=', param['param']['cid']);
   const cid = param['param']['cid'];
 
-  // 从 _mediaWssMap 中获取对应的 worker
-  const mediaItem = _mediaWssMap.get(cid);
-  if (!mediaItem) {
-    console.error('queryVideoInfo: 未找到 cid 对应的媒体项, cid=', cid);
-    let logContent = 'queryVideoInfo: 未找到 cid 对应的媒体项, cid=' + cid;
-    serverLogger('info', logContent);
-    const funcId = `func_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-    // queryVideoInfo 的请求回执已由共享线程处理。这里仅回送缺少 videoInfo 的持续事件，
-    // 共享线程按原约定生成 rsp="-1"，不得额外登记不存在的 callback。
-    let resultVal = {};
-    resultVal.cid = cid;
-    const message = {
-      type: 'SendVideoInfoResult',
-      tabPageId: tabPageId,
-      value: {
-        funcId,
-        resultVal: resultVal,
-      },
-    };
-
-    window.myWorker.port.postMessage([json2String(message)]);
-    return;
+  const decoder = _mediaWssMap.get(cid)?.videoDecodeWorker;
+  if (decoder) {
+    try {
+      decoder.postMessage({ type: ACTION_MSG_TYPE.DATA_TYPE.QUERY_VIDEO_INFO, cid });
+      return;
+    } catch (error) {
+      // 线程可能刚刚关闭。失败事件和正常回包二选一，不能补发共享线程已经给出的请求回执。
+      console.warn('[queryVideoInfo] 查询投递失败', error?.name);
+    }
   }
-
-  const videoDecodeWorker = mediaItem.videoDecodeWorker;
-  if (!videoDecodeWorker) {
-    console.error('queryVideoInfo: 未找到 videoDecodeWorker, cid=', cid);
-    let logContent = 'queryVideoInfo: 未找到 videoDecodeWorker, cid=' + cid;
-    serverLogger('info', logContent);
-    return;
-  }
-
-  // 向 worker 发送查询视频信息的消息
-  console.log('[主线程] 向 worker 发送查询视频信息请求, cid=', cid);
-  let logContent = '[主线程] 向 worker 发送查询视频信息请求, cid=' + cid;
-  serverLogger('info', logContent);
-  videoDecodeWorker.postMessage({
-    type: ACTION_MSG_TYPE.DATA_TYPE.QUERY_VIDEO_INFO,
-    cid: cid,
-  });
+  serverLogger('info', 'queryVideoInfo: 解码线程不可用, cid=' + cid);
+  notifyVideoInfo({ cid }, typeof tabPageId === 'undefined' ? undefined : tabPageId);
 };
 
 /** 保留媒体模式变更的条件、返回码和旧回调，避免误改订阅状态。 */
@@ -122,11 +94,14 @@ ICPSDK_Dispatch_NoPlugin.prototype.setMediaMode = function (param) {
   } else {
     // 向 worker 请求上传业务音视频数据，必须是视频相关业务（视频监控、视频点呼、视频会议等），如果业务中含所有音频，可以获取音频数据
     console.log('setMediaMode 请求上传业务音视频数据，必须是视频相关业务（视频监控、视频点呼、视频会议等）, cid=', cid);
-    videoDecodeWorker.postMessage({
+    const request = {
       type: ACTION_MSG_TYPE.DATA_TYPE.PROVIDE_MEDIA_DATA_REQUEST,
       cid: cid,
       dataType: param.type,
       switch: param.switch,
-    });
+    };
+    videoDecodeWorker.postMessage(request);
+    // 同一个解码线程只有一份透传配置。仅记住成功投递的最新指令，关闭后换线程不得复活旧订阅。
+    if (mediaItem.connect) mediaItem.connect.mediaSubscription = param.switch == '1' ? request : null;
   }
 };

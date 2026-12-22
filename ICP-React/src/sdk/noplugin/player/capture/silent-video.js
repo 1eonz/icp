@@ -39,9 +39,9 @@ export function startSilentVideo(capture, reason) {
   const height = capture._encoderFrameHeight || capture.frameHeight || 720;
   const fps = cfg.video.fps;
   // 静默帧 RTP 必须回到 handleRtpData 出口（预编码缓存/seq/ts 改写/SEI 丢弃）；
-  // 软编与 canvas 回退路径会用各自闭包重注册编码回调，这里重新注册回来
+  // 只有真实摄像头的同步编码会临时分流到视频写端，此处使用基础回调并恢复保活用的图像尺寸。
   try {
-    // 复用 init 注册的回调指针：软编/canvas 回退会用各自闭包重注册编码回调，且 capture.handleRtpData 可能被覆盖；
+    // 复用 init 注册的回调指针，capture.handleRtpData 可能在采集过程中被上级覆盖。
     // 这里恢复稳定出口指针；wasm 实例变化时按 _rtpCbOwner 重建，避免把旧实例索引传给新实例
     if (capture._rtpCbPtr === null || capture._rtpCbOwner !== capture.wasmInstance) {
       const rtpCbPtr = camera.bind(capture, capture.wasmInstance, capture.handleRtpData);

@@ -41,19 +41,30 @@ ICPSDK_Dispatch_NoPlugin.prototype.checkVideoDecodeSupport = async function (msp
   if (undefined == cloudICP[cacheKey]) {
     let supported;
     try {
-      const probeSw = await VideoDecoder.isConfigSupported({ codec: codecStr });
+      const probeSw = await icpMediaLifecycle.browserProbe(VideoDecoder.isConfigSupported({ codec: codecStr }));
       supported = probeSw && probeSw.supported;
     } catch (e) {
+      // 浏览器没有在本次开通窗口内答复，立即使用 I420。瞬时超时不能永久写入浏览器能力缓存。
+      if (e?.name === 'TimeoutError') {
+        playConfig.decodeType = true;
+        return;
+      }
       supported = false;
     }
     if (!supported) {
       try {
-        const probeHw = await VideoDecoder.isConfigSupported({
-          codec: codecStr,
-          hardwareAcceleration: 'prefer-hardware',
-        });
+        const probeHw = await icpMediaLifecycle.browserProbe(
+          VideoDecoder.isConfigSupported({
+            codec: codecStr,
+            hardwareAcceleration: 'prefer-hardware',
+          }),
+        );
         supported = probeHw && probeHw.supported;
       } catch (e) {
+        if (e?.name === 'TimeoutError') {
+          playConfig.decodeType = true;
+          return;
+        }
         supported = false;
       }
     }

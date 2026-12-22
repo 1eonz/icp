@@ -3,6 +3,7 @@
  * 能力探测和错误恢复跨越异步边界，关闭后旧实例不得继续配置或向下一代播放器发送画面。
  */
 import { createPageDecoders } from '../../../bridge/page-decoder.ts';
+import { browserProbe } from '../../lifecycle/browser-wait.ts';
 
 // 实例身份比通话号可靠。关闭时立即撤销正在等待的能力查询和恢复任务。
 const decoders = createPageDecoders();
@@ -12,6 +13,13 @@ const decoders = createPageDecoders();
  * @param {object} params 原播放器的错误、状态、首帧和熔断回调集合
  */
 export default class VideoStreamDecoder {
+  /** 仅归一化能力记忆的键。实际配置、原错误回调和码流中的视频格式均保留原写法。 */
+  static formatKey(codec) {
+    const name = String(codec).toLowerCase();
+    if (name === 'avc1.640028') return 'h264';
+    if (name === 'hev1.1.6.l93.b0') return 'h265';
+    return name;
+  }
   /** 创建独立页端解码器的回调与统计。真实视频通话由专用 Worker 解码，不重复申请同路实例。 */
   constructor(params = {}) {
     this.decoder = null;
@@ -42,16 +50,19 @@ export default class VideoStreamDecoder {
   /**
    * 检查环境支持情况
    * @returns {boolean} 是否支持所需的API
-   * @throws {Error} 当环境不支持时抛出具体原因
+   * @param {boolean} throwOnFailure 播放器选择档位时传 false，直接使用 WASM，显式初始化仍抛原错误。
+   * @throws {Error} 默认检查在环境不支持时抛出具体原因
    */
-  static checkEnvironment(checkEnvironment = false) {
+  static checkEnvironment(throwOnFailure = true) {
     // 检查是否支持 VideoDecoder
-    if (!('VideoDecoder' in window)) {
+    if (!window.VideoDecoder) {
+      if (!throwOnFailure) return false;
       throw new Error('VideoDecoder is not supported in this browser');
     }
 
     // 检查是否支持 EncodedVideoChunk
-    if (!('EncodedVideoChunk' in window)) {
+    if (!window.EncodedVideoChunk) {
+      if (!throwOnFailure) return false;
       throw new Error('EncodedVideoChunk is not supported in this browser');
     }
 
@@ -98,26 +109,32 @@ export default class VideoStreamDecoder {
       if ('h264' == codec.toLowerCase()) {
         // 检查浏览器是否支持该编解码格式的硬解码
         if (strSystemType.includes('window')) {
-          support = await VideoDecoder.isConfigSupported({
-            codec: this.codecString,
-            hardwareAcceleration: 'prefer-hardware',
-          });
+          support = await browserProbe(
+            VideoDecoder.isConfigSupported({
+              codec: this.codecString,
+              hardwareAcceleration: 'prefer-hardware',
+            }),
+          );
           if (support) {
             this.strDecodeType = 'prefer-hardware';
           }
         } else {
-          support = await VideoDecoder.isConfigSupported({
-            codec: this.codecString,
-          });
+          support = await browserProbe(
+            VideoDecoder.isConfigSupported({
+              codec: this.codecString,
+            }),
+          );
           if (support) {
             this.strDecodeType = 'prefer-software';
           }
         }
       } else if ('h265' == codec.toLowerCase()) {
         // 检查浏览器是否支持该编解码格式的软解码
-        support = await VideoDecoder.isConfigSupported({
-          codec: this.codecString,
-        });
+        support = await browserProbe(
+          VideoDecoder.isConfigSupported({
+            codec: this.codecString,
+          }),
+        );
         if (support) {
           this.strDecodeType = 'prefer-software';
         }
@@ -172,7 +189,10 @@ export default class VideoStreamDecoder {
           }
         },
         error: (error) => {
-          this.handleDecoderError(error);
+          // 错误后的重建同样可能超时。旧实例已关闭时不再回调，活跃实例则通知原播放器原位降级。
+          this.handleDecoderError(error).catch((failure) => {
+            if (!decoders.stopped(this) && !this.circuitBroken) this.onCircuitBreak(this.codecString, failure);
+          });
         },
       });
       await this.decoder.configure(decoderConfig);

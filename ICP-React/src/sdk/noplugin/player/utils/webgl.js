@@ -279,6 +279,8 @@ export default class WebglScreen {
    */
   renderImg(width, height, data, fitMode = 'contain') {
     const gl = this.gl;
+    // 上下文不可用时不上传、不占用新纹理。页面管理的多窗口由 render-channel 按原节拍重建。
+    if (!gl || gl.isContextLost()) return false;
 
     // 计算渲染设置
     const renderSettings = this._calculateRenderSettings(width, height, fitMode);

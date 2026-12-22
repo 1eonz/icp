@@ -2,24 +2,30 @@
 import assert from 'node:assert/strict';
 import type { Page } from '@playwright/test';
 
-/** 在同一 Worker 通道记录 132 和解码初始化完成标志，避免用不同端口的事件到达次序推测发送次序。 */
-export async function checkDecode(page: Page) {
+/**
+ * 在同一 Worker 通道记录 132、WASM 的实际初始化参数和完成标志，避免用不同端口推测发送次序。
+ * integrated 只区分原生初始化失败后的行为。旧树保留解复用，组合版当场启用 WASM 视频解码。
+ */
+export async function checkDecode(page: Page, integrated = false) {
   for (const mode of ['software', 'hardware', 'failed', 'wasm', 'recovered', 'degrade']) {
-    const messages = await page.evaluate(async (mode) => {
+    const { messages, starts } = await page.evaluate(async (mode) => {
       const worker = new Worker('/video.play.worker.js?' + mode, { type: 'module' });
       const channel = new MessageChannel();
-      const seen: number[][] = [];
+      const messages: number[][] = [];
+      const starts: { native: number; preceding: number }[] = [];
+      const seen = { messages, starts };
       let timer = 0;
       try {
-        return await new Promise<number[][]>((resolve, reject) => {
+        return await new Promise<typeof seen>((resolve, reject) => {
           timer = window.setTimeout(() => reject(new Error('解码初始化未完成 ' + mode)), 6000);
           worker.onerror = (event) => reject(new Error(event.message));
           worker.onmessage = ({ data }) => {
-            if (data.type === 132) seen.push([data.type, data.cid, data.tier]);
+            if (data.type === 132) messages.push([data.type, data.cid, data.tier]);
+            if (data.testInit) starts.push({ native: data.native, preceding: messages.length });
             // 合成 WASM 在原 Worker 初始化尾部回传标志，不与真正的协议编号混用。
             if (mode === 'degrade') {
               if (data.type === 128) {
-                seen.push([data.type, data.cid]);
+                messages.push([data.type, data.cid]);
                 resolve(seen);
               }
             } else if (mode === 'recovered' ? data.testRecovered : data.testEnd) resolve(seen);
@@ -43,11 +49,15 @@ export async function checkDecode(page: Page) {
         worker.terminate();
       }
     }, mode);
-    // 仅降级路径需要先收到 132/2，再收到原有的 128 重建请求。
+    // 运行中逐级降档仍必须在 132/2 后收到 128；首次探测失败时还未注册 WASM，无需换线程。
+    const fallback = integrated && mode === 'failed';
     const expected: number[][] = [];
     if (['software', 'recovered', 'degrade'].includes(mode)) expected.push([132, 37, 1]);
+    if (fallback) expected.push([132, 37, 2]);
     if (mode === 'degrade') expected.push([132, 37, 2], [128, 37]);
     assert.deepEqual(messages, expected, mode);
+    // _InitDecoder 首参 0 表示 WASM 负责解码，1 表示解复用后交给浏览器。各场景只初始化一次。
+    assert.deepEqual(starts, [{ native: mode === 'wasm' || fallback ? 0 : 1, preceding: fallback ? 1 : 0 }], mode);
   }
   console.log('解码线程四种起播、重建恢复和逐级降档顺序通过');
 }

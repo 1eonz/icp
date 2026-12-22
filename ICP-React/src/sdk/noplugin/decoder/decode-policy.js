@@ -182,6 +182,7 @@ const triggerDegrade = async (reason) => {
         g_waitKeyFrame = false;
         g_waitKeyDropCount = 0;
         g_realtimeDropping = false;
+        g_missingReference = false;
         g_degradeTriggered = false;
         degradeLog(
           '[' + getCurrentDate() + '][W.Decoder][degrade] switched to webcodecs software, cost:',
@@ -238,7 +239,7 @@ const checkDecodeHealth = () => {
     // 此时不叠加另一只解码器，等宽限期结束再依据实际输出判断。
     if (g_lastRebuildMs > 0 && performance.now() - g_lastRebuildMs < DEGRADE_REBUILD_GRACE_MS) return;
     // 主动等关键帧/跳帧期间没有送解码，不判定为停滞（避免实时性保护误触发降级）
-    if (g_waitKeyFrame || g_realtimeSkipToKey || g_realtimePassKeyFrame) return;
+    if (g_waitKeyFrame || g_realtimeSkipToKey || g_realtimePassKeyFrame || g_missingReference) return;
     if (0 == g_firstDemuxMs) return;
     const nowMs = performance.now();
     // 解码器未就绪（初始化失败/未创建）：webcodecs 通路无法解码，直接降级

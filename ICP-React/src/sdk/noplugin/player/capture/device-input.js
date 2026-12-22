@@ -2,9 +2,8 @@
  * VideoCapture 的设备选择和接管。浏览器还没交出音轨时由 captureGuard.prepare 管理，
  * 接管后由采集器持有，任何一步失败都必须能找到这条流。普通换麦只更替输入，不注销整通的编码回调。
  */
-import { finishPlayerStop } from '../../../bridge/retire-link.ts';
 import { releaseInputRecorder } from './audio-input.js';
-import { camera, captureGuard, defaultEncodeFps } from './session.js';
+import { camera, defaultEncodeFps } from './session.js';
 import { getDomElement } from '../utils/common.js';
 
 const preferredWidth = 1280;
@@ -45,19 +44,6 @@ export function deviceConstraints(capture, video, audio, requested, facingMode) 
           ...audio,
         }
       : false,
-  };
-}
-
-/** 换麦前读取旧视频轨的实际参数，旧轨道关闭后再访问设置可能已拿不到真实宽高。 */
-export function previousVideoConstraints(capture) {
-  const track = capture.mediaStream?.getVideoTracks()[0];
-  if (!track) return false;
-  const settings = track.getSettings?.();
-  return {
-    width: settings?.width || { ideal: preferredWidth },
-    height: settings?.height || { ideal: preferredHeight },
-    frameRate: settings?.frameRate || { ideal: defaultEncodeFps },
-    facingMode: settings?.facingMode || 'user',
   };
 }
 
@@ -105,43 +91,4 @@ export function commitCaptureInput(capture, selected, stream, requested) {
   }
   mountCaptureInput(capture);
   return selected();
-}
-
-/** 确定新设备存在后才关闭旧输入。一个轨道停止抛错时也要继续关闭其它轨道和旧的采样节点。 */
-export function stopSelectedInput(capture) {
-  const stream = capture.mediaStream;
-  capture.mediaStream = null;
-  finishPlayerStop([
-    () => camera.finish(capture),
-    () => camera.unlink(capture.videoElement),
-    () => captureGuard.unbindStream(capture),
-    () => {
-      if (stream) finishPlayerStop(stream.getTracks().map((track) => () => track.stop()));
-    },
-    () => stopMicrophone(capture),
-  ]);
-}
-
-/**
- * 只撤销已经失效的这次选麦。保留公共编码器、连接和静默保活，后续可在原会话再选麦克风。
- * 先拆掉本代登记，再使用保存的句柄清理。异常只能记录，不能覆盖换麦失败原来的 false 返回。
- */
-export function rollbackMicrophone(capture) {
-  const { videoElement, previewElement, _deviceChangeHandler } = capture;
-  capture.videoElement = capture._deviceChangeHandler = null;
-  try {
-    finishPlayerStop([
-      () => camera.unlink(videoElement),
-      () => {
-        if (videoElement && previewElement && videoElement.parentNode === previewElement)
-          previewElement.removeChild(videoElement);
-      },
-      () => {
-        if (_deviceChangeHandler) navigator.mediaDevices.removeEventListener?.('devicechange', _deviceChangeHandler);
-      },
-      () => stopSelectedInput(capture),
-    ]);
-  } catch (error) {
-    console.warn('[VideoCapture] 关闭失败的麦克风输入时发生异常', error?.name);
-  }
 }

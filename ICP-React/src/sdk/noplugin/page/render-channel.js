@@ -1,7 +1,7 @@
 /** WebGL 通道管理。共享帧由页面持有，单个窗口只借用输入；上下文丢失时保留原容器并有界重试。 */
 // 消息 132 只在页端与解码线程之间使用。偏好软解时直接上传 VideoFrame，
-// WASM 输出沿用 WebglScreen 的三平面 YUV 纹理。都不把帧回退到 2D 逐帧转换。
-// 上下文丢失时只丢当前显示帧，正常回送消费确认，解码和音频继续运行。
+// WASM 输出优先沿用 WebglScreen 的三平面 YUV 纹理。GL 不可用时借助 VideoFrame 继续二维绘制。
+// 两者均不可用时只丢当前显示帧，正常回送消费确认，解码和音频继续运行。
 const RENDER_GL_RECOVER_DELAY_MS = 500; // 给浏览器恢复 GPU 上下文留出时间
 const RENDER_GL_RECOVER_INTERVAL_MS = 1000; // 同一路多次重建失败时按次数延长间隔
 const RENDER_GL_RECOVER_MAX_INTERVAL_MS = 5000; // 保持有限的重试频率，停流时立即撤销
@@ -161,6 +161,25 @@ function scheduleRenderChannelRecovery(player, delayMs) {
 }
 
 /**
+ * 只处理已经退出或未曾接管的画布。旧绘制器的异常不能使已接管的新画布失效，
+ * 临时绘制器的异常也不能阻断下一次重试。只有探测成功但构造失败时才单独释放探测得到的上下文。
+ */
+function discardRenderChannel(canvas, renderer, releaseProbe = false) {
+  try {
+    if (renderer) renderer.destroy();
+    else if (releaseProbe) {
+      const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+      if (gl && !gl.isContextLost()) gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+  } catch (error) {
+    console.warn('[render] 关闭已退出的绘制器失败', error?.name);
+  } finally {
+    // 解除大位图占用，不等待旧画布的最后一个外部引用由垃圾回收器处理。
+    canvas.width = canvas.height = 0;
+  }
+}
+
+/**
  * 同一画布无法从 2D 切到 WebGL，先在未挂载的新画布上初始化，成功才替换原节点。
  * 返回 false 时本帧不能绘制，恢复定时器在旧画布上等待，绝不逐帧创建上下文。
  */
@@ -191,6 +210,7 @@ function switchPlayerRenderToGL(player, mode) {
       renderer = new window.__MSP_GLRenderer(next);
       if (isPlayerGLContextHealthy({ gl: renderer })) {
         if (box) box.replaceChild(next, oldCanvas);
+        player.__removeCanvasRestore?.();
         if (player.__removeGLListener) player.__removeGLListener();
         player.canvas = next;
         player.canvasCtx = null;
@@ -199,25 +219,21 @@ function switchPlayerRenderToGL(player, mode) {
         player.__glRecoverRetry = 0;
         player.__glFrameDropLogged = false;
         ensurePlayerGLContextLossListeners(player);
-        // cloneNode 保留宽高、样式与 id；释放旧位图及上下文，不等待浏览器回收。
-        oldCanvas.width = oldCanvas.height = 0;
-        if (oldGL) oldGL.destroy();
+        // cloneNode 保留宽高、样式与 id，交接成功后只撤销旧画布。
+        discardRenderChannel(oldCanvas, oldGL);
         return true;
       }
     }
   } catch (error) {
-    if (!player.__glRecoverRetry) console.warn('[render] WebGL 初始化失败，等待重试', error);
+    if (!player.__glRecoverRetry) console.warn('[render] WebGL 初始化失败，等待重试', error?.name);
   }
   // 着色器初始化或替换失败时，新上下文还不属于播放器，不能留给后续 stop 才释放。
-  if (available && player.canvas !== next) {
-    if (renderer) renderer.destroy();
-    else {
-      const gl = next.getContext('webgl') || next.getContext('experimental-webgl');
-      if (gl && !gl.isContextLost()) gl.getExtension('WEBGL_lose_context')?.loseContext();
-    }
-  }
+  if (player.canvas !== next) discardRenderChannel(next, renderer, available);
   player.__glInvalid = true;
+  // 先确定等待期间实际保留的画布，再登记 GL 重试，避免捕获一张已经退出的旧画布。
+  icpMediaLifecycle.tryCanvasFallback(player);
   player.__glRecoverRetry = (player.__glRecoverRetry || 0) + 1;
+  if (player.__glRecoverRetry === 1 && !available) console.warn('[render] WebGL 暂不可用，等待恢复');
   const retryMs = Math.min(RENDER_GL_RECOVER_INTERVAL_MS * player.__glRecoverRetry, RENDER_GL_RECOVER_MAX_INTERVAL_MS);
   scheduleRenderChannelRecovery(player, retryMs);
   return false;

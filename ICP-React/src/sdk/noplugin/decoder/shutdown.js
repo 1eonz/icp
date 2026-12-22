@@ -7,6 +7,7 @@
 function clearDecoderFlow() {
   g_rtpCacheBuffer.length = 0;
   g_realtimeDropping = false;
+  g_missingReference = false;
   g_realtimeDropCount = 0;
   g_waitKeyFrame = false;
   g_waitKeyDropCount = 0;
@@ -40,12 +41,14 @@ async function shutdownDecoder(event) {
   clearTimeout(g_pthreadLoadErrorTimer);
   g_pthreadLoadErrorTimer = null;
   stopDegradeWatchdog();
-  if (final && workerPort) {
+  if (g_decoderRetiring && workerPort) {
     workerPort.onmessage = null;
     workerPort.close();
     workerPort = null;
   }
-  mspPlayConfig = g_getMediaDataJson = null;
+  mspPlayConfig = null;
+  // 内部自愈没有改变媒体订阅。保留最新的 122 和摄像头规格，在加载途中若收到关闭订阅，以新指令为准。
+  if (g_decoderRetiring) g_cameraConfig = g_getMediaDataJson = null;
   g_rtpDecoderIsInit = g_cameraEncoderIsInit = false;
   webVideoCodecsDecoder = wasmInstance = g_encodeWasmInstance = null;
   let completed = true;
@@ -71,4 +74,9 @@ async function shutdownDecoder(event) {
 }
 
 // 先等已启动的探测或模块初始化收尾，最终停止期间拒绝重入。内部自愈不走私有端口。
-self.onmessage = icpDecoderLifecycle.guardDecoderShutdown(self.onmessage, ACTION_MSG_TYPE.DATA_TYPE);
+const guardedDecoderCommand = icpDecoderLifecycle.guardDecoderShutdown(self.onmessage, ACTION_MSG_TYPE.DATA_TYPE);
+/** 在等待初始化收尾之前先锁住故障恢复，避免挂断期间的模块失败被误报成 133。 */
+self.onmessage = function handleDecoderCommand(event) {
+  if (event.data?.type === ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP && event.ports?.length) g_decoderRetiring = true;
+  return guardedDecoderCommand.call(this, event);
+};

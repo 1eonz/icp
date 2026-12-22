@@ -3,16 +3,11 @@ import { camera, captureGuard, minCaptureIntervalMs as MIN_CAPTURE_INTERVAL_MS }
 import { openCanvasInput, startCanvasInput, stopCanvasInput } from '../capture/canvas-input.js';
 import { cameraEncoderConfig, pipeCamera, selectCameraFormat, useCameraFallback } from '../capture/camera-input.js';
 import { installVideoOutputs } from '../capture/video-output.js';
+import { releaseHostStyles, useHostStyle } from '../render/host-style.js';
 import { recordSample, encodingReport, queueReport } from '../capture/encoder-stats.js';
-import {
-  commitCaptureInput,
-  deviceConstraints,
-  keepSilentVideo,
-  mountCaptureInput,
-  previousVideoConstraints,
-  rollbackMicrophone,
-  stopSelectedInput,
-} from '../capture/device-input.js';
+import { commitCaptureInput, deviceConstraints, keepSilentVideo } from '../capture/device-input.js';
+import { cancelMicrophone, releaseUnusedTracks, switchInput } from '../capture/switch-microphone.js';
+import { browserProbe } from '../../lifecycle/browser-wait.ts';
 import { releaseCapture, closeDebugPlayer, rollbackCapture } from '../capture/release.js';
 import * as silentSound from '../capture/silent-audio.js';
 import * as silentPicture from '../capture/silent-video.js';
@@ -210,9 +205,6 @@ export class VideoCapture {
     this.videoConfLocalWindow = videoConfLocalWindow;
     this.videoElement = null; // 新增：存储video元素
 
-    // 本地摄像头预览窗口初始化为黑色窗口（采集到首帧前保持黑色）
-    this.setLocalPreviewBlack();
-
     // 检查环境
     this.ifEnvironmentOk = this.checkEnvironment();
     // 初始化调试参数
@@ -320,6 +312,8 @@ export class VideoCapture {
       avg: 0,
       sum: 0,
     };
+    // 确认设备环境和写端已经构造成功才修改宿主，避免构造异常时上级拿不到可停止的实例。
+    if (this.ifEnvironmentOk) this.setLocalPreviewBlack();
   }
 
   /** 硬编码器送帧和输出时分别登记有限的时延样本。 */
@@ -629,8 +623,8 @@ export class VideoCapture {
     silentVideo = false,
   } = {}) {
     // 预览容器可能在本对象创建之后才挂载，这里再设置一次，确保采集到首帧前为黑色窗口
-    this.setLocalPreviewBlack();
     if (!this.ifEnvironmentOk) return;
+    this.setLocalPreviewBlack();
     // 重新初始化前清理上一轮静默保活，避免重复流/资源泄漏
     this.stopSilentAudio('reinit');
     if (!keepSilentVideo(this, silentVideo, videoConstraints)) this.stopSilentVideo('reinit');
@@ -646,6 +640,7 @@ export class VideoCapture {
     }
 
     // 浏览器设备申请和 WASM 同时启动。任意一项失败或上级提前挂断都要回收已到达和随后才到达的轨道。
+    cancelMicrophone(this);
     const selected = captureGuard.select(this);
     const wasmLoaderPromise = this.#initLoader(selected);
     const constraints = deviceConstraints(this, video, audio, videoConstraints, facingMode);
@@ -658,6 +653,7 @@ export class VideoCapture {
       if (!commit(!!this.wasmInstance)) {
         if (!selected()) return false;
         closeDebugPlayer(this, debug);
+        if (!this.mediaStream) releaseHostStyles(this);
         this.handleError('LOADING_WASM_FAILED');
         return false;
       }
@@ -671,7 +667,10 @@ export class VideoCapture {
       if (!selected()) return false;
       // 错误回调可以同步重开，必须先撤销旧实例。旧权限请求失败不应关闭仍在使用的上一次成功输入。
       if (adopted) rollbackCapture(this);
-      else closeDebugPlayer(this, debug);
+      else {
+        closeDebugPlayer(this, debug);
+        if (!this.mediaStream) releaseHostStyles(this);
+      }
       this.handleMediaError(error);
       return false;
     }
@@ -726,7 +725,7 @@ export class VideoCapture {
     const element = getDomElement(this.previewElement);
     if (!(element instanceof HTMLElement)) return;
     this.previewElement = element;
-    element.style.backgroundColor = '#000';
+    useHostStyle(this, element, 'background-color', '#000');
   }
 
   /** 将自己的静音 video 挂在上级预览容器中，流引用随停止或换设备解除。 */
@@ -734,7 +733,7 @@ export class VideoCapture {
     if (!this.videoConfLocalWindow) {
       // 隐藏预览窗口
       if (this.previewElement instanceof HTMLElement) {
-        this.previewElement.style.display = 'none';
+        useHostStyle(this, this.previewElement, 'display', 'none');
       }
       return;
     }
@@ -763,7 +762,7 @@ export class VideoCapture {
     // 只移除本实例上一次预览。上级在同一容器放置的控件不归播放器管理。
 
     // 设置本地摄像头小窗口背景的颜色
-    this.previewElement.style.backgroundColor = '#000'; // 黑色背景
+    useHostStyle(this, this.previewElement, 'background-color', '#000');
 
     // 添加video元素到容器
     this.previewElement.appendChild(this.videoElement);
@@ -925,9 +924,17 @@ export class VideoCapture {
       const config = native ? cameraEncoderConfig(settings, this.ssrcVideo) : null;
       try {
         if (config) {
-          const support = await VideoEncoder.isConfigSupported(config);
+          // 旧原生兼容档会分别限制宽高。另存真实画幅供后续软件回退使用，不把内部字段写进浏览器配置。
+          input.sourceSize = { width: settings.width, height: settings.height };
+          try {
+            const support = await browserProbe(VideoEncoder.isConfigSupported(config));
+            if (!support.supported) useCameraFallback(config);
+          } catch (error) {
+            // 驱动拒绝或查询超时，避免再等相同 API。仍由本代原生写端发送，保持上级收到的 ArrayBuffer 类型。
+            if (input.active) console.warn('[VideoCapture] 编码探测失败，使用软件编码', error?.name);
+            input.nativeProbeFailed = true;
+          }
           if (!input.active) return;
-          if (!support.supported) useCameraFallback(config);
         }
         await pipeCamera(this, input, config);
       } catch (error) {
@@ -1113,37 +1120,36 @@ export class VideoCapture {
           video: false,
         });
         // 立即停止流，释放资源
-        stream.getTracks().forEach((track) => track.stop());
+        releaseUnusedTracks(stream);
       } catch (permissionError) {
         console.warn('用户拒绝了音频权限请求，设备名称可能无法显示');
       }
 
       // 2. 现在枚举设备，此时 label 应该包含实际的设备名称
-      const devices = await navigator.mediaDevices.enumerateDevices();
+      const devices = await browserProbe(navigator.mediaDevices.enumerateDevices());
 
       return {
         videoDevices: devices.filter((device) => device.kind === 'videoinput'),
         audioDevices: devices.filter((device) => device.kind === 'audioinput' || device.kind === 'audiooutput'),
       };
     } catch (error) {
-      this.handleError('UNKNOWN_ERROR', error);
+      // 静态查询没有实例级 onError，保持既有空列表结果给请求层回执。
+      console.warn('[VideoCapture] 枚举设备失败', error?.name);
       return { videoDevices: [], audioDevices: [] };
     }
   }
 
   // 添加一个新的静态方法用于获取设备支持的分辨率，否则传入的分辨率会导致黑边存在
   static async getSupportedConstraints(deviceId = null) {
+    let stream;
     try {
       const constraints = {
         video: deviceId ? { deviceId: { exact: deviceId } } : true,
       };
 
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
       const track = stream.getVideoTracks()[0];
       const capabilities = track.getCapabilities();
-
-      // 清理流
-      stream.getTracks().forEach((track) => track.stop());
 
       return {
         width: {
@@ -1163,8 +1169,11 @@ export class VideoCapture {
         },
       };
     } catch (error) {
-      console.error('Failed to get supported constraints:', error);
+      console.warn('[VideoCapture] 查询相机能力失败', error?.name);
       return null;
+    } finally {
+      // 浏览器没有 getCapabilities 或读取任一属性抛错时，同样归还已拿到的临时相机。
+      releaseUnusedTracks(stream);
     }
   }
 
@@ -1201,49 +1210,8 @@ export class VideoCapture {
    * @returns {Promise<boolean>} - 返回是否切换成功
    */
   async switchMicrophone(deviceId) {
-    const selected = captureGuard.select(this);
-    let replacing = false;
-    try {
-      // 枚举期间仍保留原设备，目标不存在时不停止正在使用的音视频。
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      if (!selected()) return false;
-      const audioDevices = devices.filter((d) => d.kind === 'audioinput');
-      const deviceExists = audioDevices.some((d) => d.deviceId === deviceId);
-
-      if (!deviceExists) {
-        console.error('未找到指定的音频设备:', deviceId);
-        return false;
-      }
-
-      const currentVideoConstraints = previousVideoConstraints(this);
-      replacing = true;
-      stopSelectedInput(this);
-      if (!selected()) return false;
-
-      // 保留原选麦的精确设备约束、回声消除和降噪配置。
-      const constraints = {
-        audio: {
-          deviceId: { exact: deviceId },
-          echoCancellation: true,
-          noiseSuppression: true,
-        },
-        video: currentVideoConstraints,
-      };
-
-      // 换麦或挂断时由 accept 关闭迟到的音轨，不覆盖新请求。
-      const incoming = await navigator.mediaDevices.getUserMedia(constraints);
-      if (!captureGuard.accept(this, selected, incoming)) return false;
-      this.mediaStream = incoming;
-      this._bindMediaTrackGuard(this.mediaStream);
-
-      mountCaptureInput(this);
-      if (!selected()) return false;
-      await this.processAudioStream();
-      return selected();
-    } catch (err) {
-      if (replacing && selected()) rollbackMicrophone(this);
-      console.error('切换麦克风失败:', err);
-      return false;
-    }
+    const standard =
+      this.audioSourceType === 'mic' && this.processAudioStream === VideoCapture.prototype.processAudioStream;
+    return switchInput(this, deviceId, standard);
   }
 }

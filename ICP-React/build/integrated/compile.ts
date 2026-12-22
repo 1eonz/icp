@@ -99,7 +99,7 @@ function checkInlineWasm(source: string, expected: string) {
     throw new Error('播放器内联 WASM 数量或摘要不符');
 }
 
-/** 保留消息声明与收发能力的两端检查。与锁定版分开验证，131、132 不得误接到 UMP 或历史候选。 */
+/** 保留消息声明与收发能力的两端检查。与锁定版分开验证，131 的新增发送端和 132、133 不得误接到 UMP 或历史候选。 */
 export async function compileIntegrated() {
   const legacy = legacySources();
   const page = [legacy.page, legacy.forwarders, await compileScript('page'), legacy.common].join('\n;\n');
@@ -152,6 +152,8 @@ export async function compileIntegrated() {
       'shared-login-context',
       'frame-ack-130-131',
       'decode-tier-132',
+      // 仅组合版页端与解码线程配对使用，便于按清单核对故障恢复能力。上级不收发此消息。
+      'decoder-recovery-133',
       'worker-rtp-64',
       'page-codec-64-retire',
       'pcm-transfer',

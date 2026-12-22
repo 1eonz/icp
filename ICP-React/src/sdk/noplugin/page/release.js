@@ -38,14 +38,23 @@ function releaseDecodeAcceleration(_mediaWs) {
 const icpClosingLinks = new WeakSet();
 const icpFailedLinks = new WeakSet();
 
+// 等待 open 和播放器登记时，正式媒体表还查不到新路。只在这一段时间按原类型的 cid 占位，
+// 防止旧监控的延迟查询、释放或重建抢在同号新路之前执行。失败和正常开通都按实例移除。
+const icpConnectingMedia = new Map();
+function finishMediaOpening(link) {
+  if (icpConnectingMedia.get(link.cid) === link) icpConnectingMedia.delete(link.cid);
+}
+
 /** 连接取消和挂断的公共出口。只停止专用线程及预览，不能影响同一登录下其它窗口或共享线程。 */
 function releaseMediaSdkServerWs(_mediaWs) {
   _mediaWs?.cancelVoiceOpening?.();
 
   if (!_mediaWs) return;
+  finishMediaOpening(_mediaWs);
 
   // 本次关闭由页面结束业务发起：连接随后真正关闭时不再按"异常断开"处理
   _mediaWs.closedByRelease = true;
+  _mediaWs.mediaSubscription = null;
   const icpStopSignal =
     _mediaWs.busnessType === 'audioAndVideo'
       ? icpMediaLifecycle.createVideoStopSignal(!!_mediaWs.videoDecodeWorker)

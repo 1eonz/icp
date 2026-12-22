@@ -4,7 +4,9 @@
  */
 import { v4 as uuidv4 } from 'uuid';
 import WebglScreen from '../utils/webgl.js';
-import { playerViews, trackControl } from './ownership.js';
+import { bindCanvas2D } from '../../lifecycle/canvas-context.ts';
+import { trackControl } from './ownership.js';
+import { useHostStyle } from './host-style.js';
 
 /** 解析节点或原 ID，记下容器原始身份以支持宿主重建。沿用旧异常文本方便上级定位。 */
 function resolveHost(player, containerBox) {
@@ -30,7 +32,7 @@ function resolveHost(player, containerBox) {
 /** 状态文本和画布分别挂载，提示层不拦截上级的点击操作。 */
 function createStatus(player) {
   // 设置容器为相对定位
-  player.containerBox.style.position = 'relative';
+  useHostStyle(player, player.containerBox, 'position', 'relative');
 
   // 创建状态文本显示层
   player.statusTextDiv = document.createElement('div');
@@ -126,29 +128,7 @@ function createCanvas(player, playerUUIDString) {
 
   // 根据解码方式初始化上下文
   if (player.useWebcodecs) {
-    player.gl = null;
-    player.canvasCtx = player.canvas.getContext('2d', {
-      alpha: false,
-      desynchronized: true,
-      willReadFrequently: false, // 优化性能
-    });
-
-    if (!player.canvasCtx) throw new Error('Failed to create 2D context');
-    player.canvasCtx.imageSmoothingEnabled = true;
-    player.canvasCtx.imageSmoothingQuality = 'high';
-    // 上下文恢复后画布内容与绘图状态（含 DPR 变换）均被重置，需同时恢复
-    // 变换并重建清屏带；_resizeKey 不失效（handleResize 去重会挡住自愈），
-    // 直接在此恢复变换即可（contextrestored 事件部分浏览器不支持，
-    // 不支持时不触发，属尽力保护）
-    playerViews.listen(player, () => {
-      player._clearKey = null;
-      if (player.canvasCtx) {
-        const restoredDpr = player.dpr || window.devicePixelRatio || 1;
-        player.canvasCtx.setTransform(restoredDpr, 0, 0, restoredDpr, 0, 0);
-        player.canvasCtx.imageSmoothingEnabled = true;
-        player.canvasCtx.imageSmoothingQuality = 'high';
-      }
-    });
+    if (!bindCanvas2D(player, canvas)) throw new Error('Failed to create 2D context');
   } else {
     try {
       player.gl = new WebglScreen(player.canvas);

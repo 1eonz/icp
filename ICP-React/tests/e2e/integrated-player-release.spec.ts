@@ -33,7 +33,8 @@ async function exerciseRenderFailure(path: string) {
   const devices: AudioContext[] = [];
   const canvases: HTMLCanvasElement[] = [];
   const box = document.createElement('div');
-  box.style.cssText = 'width:320px;height:180px;position:relative';
+  // 播放期间 SDK 临时设置 relative，失败和挂断均须归还宿主的行内优先级。
+  box.style.cssText = 'width:320px;height:180px;position:absolute !important';
   const host = document.createElement('button');
   box.append(host);
   document.body.append(box);
@@ -128,6 +129,7 @@ async function exerciseRenderFailure(path: string) {
         stops: stops - before,
         resolutions,
         host: box.children.length === 1 && box.firstElementChild === host,
+        position: [box.style.position, box.style.getPropertyPriority('position')],
         bitmaps: canvases.filter((canvas) => canvas.width || canvas.height).length,
         timers: timers.size,
         observers: observers.size,
@@ -177,6 +179,7 @@ if (process.env.ICP_TEST_INTEGRATED === '1') {
         stops: ['stop', 'reopen'].includes(row.stage) ? 1 : 0,
         resolutions: 0,
         host: true,
+        position: ['absolute', 'important'],
         bitmaps: 0,
         timers: 0,
         observers: 0,

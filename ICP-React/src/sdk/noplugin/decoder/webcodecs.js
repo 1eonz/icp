@@ -5,6 +5,25 @@
  */
 const hardware = 'prefer-hardware';
 const software = 'prefer-software';
+/**
+ * 模块独立交付，不引入新的静态 URL。三秒仅约束本机能力查询，不改变媒体连接、WASM 或信令超时。
+ * 浏览器无法取消原查询，超时后即使返回支持也不能再创建本代解码器。
+ */
+async function probeNativeDecoder(config) {
+  let timer;
+  try {
+    const deadline = new Promise((resolve, reject) => {
+      timer = setTimeout(() => {
+        const error = new Error('WebCodecs 能力查询超时');
+        error.name = 'TimeoutError';
+        reject(error);
+      }, 3000);
+    });
+    return await Promise.race([VideoDecoder.isConfigSupported(config), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 const codecs = new Map([
   [102, 'avc1.640028'],
   [104, 'hev1.1.6.L93.B0'],
@@ -98,11 +117,11 @@ export default class VideoStreamDecoder {
         forceAcceleration: forced,
       };
       let preference = forced || hardware;
-      let probe = await VideoDecoder.isConfigSupported({ codec, hardwareAcceleration: preference });
+      let probe = await probeNativeDecoder({ codec, hardwareAcceleration: preference });
       if (generation !== this.generation) return false;
       if (!probe?.supported && !forced) {
         preference = software;
-        probe = await VideoDecoder.isConfigSupported({ codec });
+        probe = await probeNativeDecoder({ codec });
         if (generation !== this.generation) return false;
       }
       if (!probe?.supported) throw new Error('浏览器不支持 ' + codec + ' 的当前解码档位');

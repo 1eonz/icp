@@ -14,6 +14,8 @@ import { observeYuvDecoder, summarizeYuvTiming, yuvGaps } from './yuv-timing';
 import { playbackSample, playbackDelta } from './playback-sample';
 import {
   closeAfterMount,
+  failSourceSwitch,
+  holdVideoContainer,
   trackMediaResources,
   observeBusiness,
   type MediaBusiness,
@@ -966,6 +968,236 @@ async function start(page: Page, mode = 'webcodecs', streams = 1) {
   await expect(page.locator('#btnStop')).toBeEnabled({ timeout: 65000 });
   await expect(page.locator('#stMode')).toContainText(mode);
   await expect(page.locator('.m-first')).toHaveText(Array(streams).fill(/^\d+$/), { timeout: 20000 });
+}
+
+if (integrated && builtBridge) {
+  /** 原解码线程先于 1 号配置自行退出。等正式挂载后恢复，保留收包线程，不伪造页面消息。 */
+  test('@media-bridge 解码线程在等待容器时退出，原收包线程继续送帧', async ({ page }) => {
+    test.setTimeout(105000);
+    await page.addInitScript(installFrameProbe, {
+      ackAfterClose: false,
+      delayMs: 0,
+      checkI420: true,
+      checkYuvUpload: true,
+      revokeOnStop: true,
+    });
+    await open(page, 'wasm');
+    await start(page, 'wasm');
+    await finishWarmup(page);
+    const before = (await metrics(page)).frames;
+    const gate = await page.evaluateHandle(holdVideoContainer);
+    const state = () => gate.evaluate((entry) => entry.status);
+    const created = page.waitForEvent('worker', (worker) => worker.url().includes('video.play.worker.js'));
+    await page.locator('#btnStart').click();
+    const decoder = await created;
+    await expect.poll(state).toMatchObject({ waiting: true, exits: [] });
+    const receiver = page.workers().find((worker) => worker.url().startsWith('blob:'));
+    expect(receiver).toBeTruthy();
+    try {
+      // Firefox 的 worker 创建事件可能先于模块求值，必须等内部错误和消息入口都已装好。
+      await expect
+        .poll(() => decoder.evaluate(() => typeof self.onerror === 'function' && typeof self.onmessage === 'function'))
+        .toBe(true);
+      await decoder.evaluate(() => {
+        setTimeout(() => self.dispatchEvent(new ErrorEvent('error', { message: '配置前退出' })), 0);
+      });
+      await expect.poll(state).toMatchObject({ waiting: true, exits: [133, 'workerShutdownComplete'] });
+      expect((await metrics(page)).frames.decoderWorkers).toBe(before.decoderWorkers + 1);
+    } finally {
+      await gate.evaluate((entry) => entry.resume());
+      await gate.dispose();
+    }
+    await expect
+      .poll(async () => (await metrics(page)).frames.yuvUpload!.planes, { timeout: 20000 })
+      .toBeGreaterThanOrEqual(before.yuvUpload!.planes + 30);
+    expect(page.workers()).toContain(receiver);
+    expect(page.workers()).not.toContain(decoder);
+    expect(page.workers()).toHaveLength(2);
+    await finishWarmup(page);
+    const { frames } = await metrics(page);
+    expect(frames.decoderWorkers).toBe(before.decoderWorkers + 2);
+    expect(frames.yuvAck).toBe(frames.yuvReceived);
+    expect(frames.invalidI420).toBe(0);
+    expect(frames.revokedUrls).toBe(frames.objectUrls);
+  });
+
+  /**
+   * 在模拟器原建链入口拒绝一次同号换源的端口申请。核对旧路仍有三平面上传、没有启动第三套线程，
+   * 最后通过 SDK 自己的本地挂断等待双向确认，避免用模拟器兜底终止冒充正常退出。
+   */
+  test('@media-bridge 刚挂载即同号换源失败，继续用原连接出画和挂断', async ({ page }) => {
+    test.setTimeout(105000);
+    await page.addInitScript(trackMediaResources);
+    await page.addInitScript(installFrameProbe, {
+      ackAfterClose: false,
+      delayMs: 0,
+      checkI420: true,
+      checkYuvUpload: true,
+      revokeOnStop: true,
+    });
+    await open(page, 'wasm');
+    await start(page, 'wasm');
+    await finishWarmup(page);
+    const probe = await page.evaluateHandle(failSourceSwitch);
+    const planes = async () => (await metrics(page)).frames.yuvUpload!.planes;
+    const before = await planes();
+    await start(page, 'wasm');
+    await expect.poll(planes).toBeGreaterThanOrEqual(before + 30);
+    await expect.poll(() => page.workers().length).toBe(2);
+    expect(await probe.evaluate((read) => read())).toMatchObject({
+      rejected: true,
+      reused: true,
+      originalWorkers: true,
+      created: 4,
+      closed: 2,
+      invalidStops: 0,
+    });
+    await finishWarmup(page);
+    expect(await probe.evaluate((read) => read())).toMatchObject({ closed: 4, invalidStops: 0, acknowledged: 2 });
+    await probe.dispose();
+    const { frames } = await metrics(page);
+    expect(frames.yuvAck).toBe(frames.yuvReceived);
+    expect(frames.invalidI420).toBe(0);
+    expect(frames.revokedUrls).toBe(frames.objectUrls);
+  });
+
+  /**
+   * 模块首次请求直接返回 503，连线程内部的错误处理器都无法安装。第二次按原路径返回未修改的构建件，
+   * 必须在原连接内出画，不允许借助上层重新发起监控。启动时序的两条分支另由受控时钟测试覆盖。
+   */
+  test('@media-bridge 解码脚本首次加载失败，原窗口换一次线程后正常出画', async ({ context, page }) => {
+    test.setTimeout(105000);
+    let requests = 0;
+    await context.route('**/js/worker/video.play.worker.js', (route) => {
+      requests++;
+      if (requests === 1) return route.fulfill({ status: 503, body: '' });
+      return route.fallback();
+    });
+    await page.addInitScript(installFrameProbe, {
+      ackAfterClose: false,
+      delayMs: 0,
+      checkI420: true,
+      checkYuvUpload: true,
+      revokeOnStop: true,
+    });
+    await open(page, 'wasm');
+    await start(page, 'wasm');
+    await expect.poll(async () => (await metrics(page)).frames.yuvUpload!.planes).toBeGreaterThanOrEqual(30);
+    expect(requests).toBe(2);
+    expect(page.workers()).toHaveLength(2);
+    const { frames } = await stop(page);
+    expect(frames.decoderWorkers).toBe(2);
+    expect(frames.objectUrls).toBe(1);
+    expect(frames.revokedUrls).toBe(1);
+    expect(frames.yuvAck).toBe(frames.yuvReceived);
+    expect(frames.invalidI420).toBe(0);
+  });
+
+  /**
+   * 只在宿主拒绝 WebGL。原收包、解码线程照常发送 I420，直接从可见画布缩小采样，
+   * 防止把 handleYUVData 调用次数或 130 确认误判为出图。恢复后还要看到原链路上传三平面。
+   */
+  test('@media-bridge 缺少 WebGL 时连续显示软件帧，恢复后切回三平面并归还资源', async ({ page }) => {
+    test.setTimeout(105000);
+    await page.addInitScript(installFrameProbe, {
+      ackAfterClose: false,
+      delayMs: 0,
+      checkI420: true,
+      checkYuvUpload: true,
+      revokeOnStop: true,
+    });
+    await open(page, 'wasm');
+    const restore = await page.evaluateHandle(() => {
+      const original = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, type: string, ...args: unknown[]) {
+        if (type === 'webgl' || type === 'experimental-webgl') return null;
+        return Reflect.apply(original, this, [type, ...args]);
+      } as typeof original;
+      return () => {
+        HTMLCanvasElement.prototype.getContext = original;
+      };
+    });
+    await start(page, 'wasm');
+    const output = page.locator('[id^="pkg-box-"] canvas').first();
+    await expect(output).toBeVisible();
+    // 只统计缩略图的亮度与颜色变化，测试报告中不保存实际视频内容。
+    const sample = () =>
+      output.evaluate((canvas: HTMLCanvasElement) => {
+        const preview = document.createElement('canvas');
+        preview.width = 32;
+        preview.height = 18;
+        const context = preview.getContext('2d')!;
+        context.drawImage(canvas, 0, 0, 32, 18);
+        const pixels = context.getImageData(0, 0, 32, 18).data;
+        let bright = 0;
+        let total = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          const sum = pixels[i]! + pixels[i + 1]! + pixels[i + 2]!;
+          if (sum > 150) bright++;
+          total += sum;
+        }
+        return { bright, total };
+      });
+    await expect.poll(async () => (await sample()).bright).toBeGreaterThan(50);
+    const first = await sample();
+    await expect.poll(async () => (await sample()).total).not.toBe(first.total);
+    expect((await metrics(page)).frames.yuvUpload!.planes).toBe(0);
+    const workers = page.workers();
+    await restore.evaluate((reset) => reset());
+    await restore.dispose();
+    await expect
+      .poll(async () => (await metrics(page)).frames.yuvUpload!.planes, { timeout: 12000 })
+      .toBeGreaterThanOrEqual(30);
+    expect(page.workers()).toHaveLength(2);
+    for (const worker of workers) expect(page.workers()).toContain(worker);
+    const { frames } = await stop(page);
+    expect(frames.yuvReceived).toBeGreaterThan(10);
+    expect(frames.yuvAck).toBe(frames.yuvReceived);
+    expect(frames.invalidI420).toBe(0);
+    expect(frames.revokedUrls).toBe(frames.objectUrls);
+  });
+
+  /**
+   * 在已出画的真实解码线程内派发错误事件，不改组合产物，也不在宿主伪造 133 或新帧。
+   * 同一线程前三次都要重新出画，第四次才换线程。核对原收包端身份、实际三平面上传及挂断后的退出。
+   */
+  test('@media-bridge 连续故障三次自愈，耗尽后保留收包线程并重新出画', async ({ page }) => {
+    test.setTimeout(120000);
+    await page.addInitScript(installFrameProbe, {
+      ackAfterClose: false,
+      delayMs: 0,
+      checkI420: true,
+      checkYuvUpload: true,
+      revokeOnStop: true,
+    });
+    await open(page, 'wasm');
+    await start(page, 'wasm');
+    const decoder = () => page.workers().find((item) => item.url().includes('video.play.worker.js'));
+    const rtp = page.workers().find((item) => item.url().startsWith('blob:'));
+    const first = decoder()!;
+    expect(first).toBeTruthy();
+    expect(rtp).toBeTruthy();
+    const planes = async () => (await metrics(page)).frames.yuvUpload!.planes;
+    for (let fault = 1; fault <= 4; fault++) {
+      await first.evaluate(() => {
+        // 让 evaluate 的同步返回先离开，第四次故障可能在同一轮微任务中直接关闭线程。
+        setTimeout(() => self.dispatchEvent(new ErrorEvent('error', { message: '合成解码故障' })), 0);
+      });
+      if (fault === 4) {
+        await expect.poll(() => Boolean(decoder() && decoder() !== first), { timeout: 10000 }).toBe(true);
+      }
+      // 换代之后重新取基数，至少十帧已实际传给 WebGL，不能把故障前排队的一帧当成恢复。
+      const before = await planes();
+      await expect.poll(planes, { timeout: 15000 }).toBeGreaterThanOrEqual(before + 30);
+      if (fault < 4) expect(decoder()).toBe(first);
+      expect(page.workers()).toContain(rtp);
+      expect(page.workers()).toHaveLength(2);
+    }
+    const { frames } = await stop(page);
+    expect(frames.invalidI420).toBe(0);
+    expect(frames.yuvAck).toBe(frames.yuvReceived);
+    expect(frames.revokedUrls).toBe(frames.objectUrls);
+  });
 }
 
 /** 直接请求已构建的两个候选。测试只计时，不替换 112 或补发 130，真实转移列表由 Worker 自身创建。 */

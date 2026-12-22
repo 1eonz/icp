@@ -17,6 +17,11 @@ function getMonitorReconnectConfig() {
 // 处理：监控类呼叫先只重建媒体连接（呼叫编号不变，页面无感知，见 rebuildMonitorMedia）；
 // 重建没有恢复画面时，再按标准挂断流程结束该呼叫（平台侧释放、清理呼叫记录、页面收到 OnCallRelease），
 // 并按配置用原来的参数自动重新发起监控（此时呼叫编号会变）。
+/** 挂载前后的同号连接都属于新业务，旧监控不能向平台释放或重新抢占。 */
+function hasNewMediaConnection(cid) {
+  return _mediaWssMap.has(cid) || icpConnectingMedia.has(cid);
+}
+
 // 非监控类音视频连接只做挂断，保持原有行为之外不自动重新发起业务。
 function handleAbnormalMediaClose(connect, event) {
   const cid = event['cid'];
@@ -31,6 +36,8 @@ function handleAbnormalMediaClose(connect, event) {
     console.warn('[abnormal media close] cid:', cid, logMsg);
   };
   const releaseAndReconnect = () => {
+    // 上一通断开到状态查询返回之间，上级可能已经用同号重建。旧流程不得再向平台发 release。
+    if (hasNewMediaConnection(cid) || connect.releasedByPage) return;
     const video = cloudICP.dispatch && cloudICP.dispatch.video;
     if (!video || typeof video.release !== 'function') {
       logWarn('release interface is unavailable, skip release and reconnect.');
@@ -64,7 +71,7 @@ function handleAbnormalMediaClose(connect, event) {
         return;
       }
       const cfg = getMonitorReconnectConfig();
-      if (!request || !cfg.enabled) return;
+      if (!request || !cfg.enabled || hasNewMediaConnection(cid)) return;
 
       let retries = _monitorReconnectCounts.get(request.to) || 0;
       if (Date.now() - connect.openedAt > MONITOR_RECONNECT_STABLE_MS) {
@@ -90,7 +97,7 @@ function handleAbnormalMediaClose(connect, event) {
       );
       setTimeout(() => {
         // 页面在等待期间已经移除或替换了播放容器：不再重新发起
-        if (document.getElementById(request.playerContainerID) !== containerEl) {
+        if (hasNewMediaConnection(cid) || document.getElementById(request.playerContainerID) !== containerEl) {
           logWarn('player container is gone, skip reconnect, camera: ' + request.to + '.');
           return;
         }
@@ -123,7 +130,12 @@ function handleAbnormalMediaClose(connect, event) {
   // 稍等片刻再确认：如果这路呼叫已经被释放（页面或对端刚结束了业务，释放通知先于关闭事件到达），不再处理
   setTimeout(() => {
     getCallRecord(cid).then((record) => {
-      if (!record || record.callState != SDK_CALL_STATE_IN_CALL) {
+      if (
+        hasNewMediaConnection(cid) ||
+        connect.releasedByPage ||
+        !record ||
+        record.callState != SDK_CALL_STATE_IN_CALL
+      ) {
         logWarn('call is not in progress any more, skip release and reconnect.');
         return;
       }
@@ -196,6 +208,10 @@ function rebuildMonitorMedia(connect, cfg, logWarn) {
     };
     const tryOnce = () => {
       if (done) return;
+      if (hasNewMediaConnection(cid) || connect.releasedByPage) {
+        finish('cancel');
+        return;
+      }
       attempt++;
       let rebuilt = null;
       try {
@@ -216,6 +232,9 @@ function rebuildMonitorMedia(connect, cfg, logWarn) {
       const probe = {
         closed: (byRelease) => {
           if (current && current.mediaRebuildProbe === probe) {
+            probe.cancelQuery?.();
+            current.mediaRebuildProbe = null;
+            clearTimeout(timer);
             current = null;
             if (byRelease) {
               logWarn('media rebuild was released, stop rebuild.');
@@ -227,21 +246,32 @@ function rebuildMonitorMedia(connect, cfg, logWarn) {
           }
         },
         firstFrame: () => {
-          if (done || !current || current.mediaRebuildProbe !== probe) return;
-          // 建连期间这路呼叫可能已经被页面结束：恢复出图后再确认一次呼叫仍在通话中
-          current.mediaRebuildProbe = null;
-          getCallRecord(cid).then((record) => {
-            if (done) return;
-            if (!record || record.callState != SDK_CALL_STATE_IN_CALL) {
+          if (done || !current || current.mediaRebuildProbe !== probe || probe.checking) return;
+          // 有窗口完成绘制后停止 15 秒出图计时，但仍保留关闭观察，查询期间挂断可立即撤销回调。
+          probe.checking = true;
+          clearTimeout(timer);
+          const verifyCall = (record) => {
+            if (done || current !== rebuilt || current.mediaRebuildProbe !== probe) return;
+            if (current.closedByRelease || _mediaWssMap.get(cid)?.connect !== current) {
+              finish('cancel');
+              return;
+            }
+            if (record === undefined && !probe.retried) {
+              // 沿用 5 秒上限，仅补查一次本地共享线程。两次未知仍保留已经出画的连接。
+              probe.retried = true;
+              getCallRecord(cid, probe).then(verifyCall);
+              return;
+            }
+            if (record === null || (record?.callState != null && record.callState != SDK_CALL_STATE_IN_CALL)) {
               dropCurrent();
               finish('cancel');
               return;
             }
-            clearTimeout(timer);
-            current = null;
-            logWarn('media rebuilt and video recovered on attempt ' + attempt + ', call id unchanged.');
+            if (record === undefined) logWarn('call status unavailable after retry, keep recovered media.');
+            else logWarn('media rebuilt and video recovered on attempt ' + attempt + ', call id unchanged.');
             finish('ok');
-          });
+          };
+          getCallRecord(cid, probe).then(verifyCall);
         },
       };
       current.mediaRebuildProbe = probe;
@@ -261,41 +291,48 @@ function rebuildMonitorMedia(connect, cfg, logWarn) {
         finish('fail');
         return;
       }
-      setTimeout(tryOnce, cfg.delayMs);
+      timer = setTimeout(tryOnce, cfg.delayMs);
     };
     tryOnce();
   });
 }
 
-// 读取 SDK 里的呼叫记录。多窗口模式下记录保存在工作线程里，单窗口模式下直接在本页面的 cloudICP.util 中
-function getCallRecord(cid) {
+/**
+ * 读取一次呼叫记录。undefined 仅表示查询失败或超时，null 表示已收到有效的全表且其中无该通话。
+ * 共享线程不变，迟到回包仍使用旧字符串编号，不能复用到新一轮查询。主动关闭也可提前回收定时器。
+ */
+function getCallRecord(cid, probe) {
   return new Promise((resolve) => {
-    const manager = cloudICP.util && cloudICP.util.callStatusMgr;
-    if (manager && manager.allCalls) {
-      resolve(manager.allCalls[cid]);
+    const manager = cloudICP.util?.callStatusMgr;
+    if (manager?.allCalls) {
+      resolve(manager.allCalls[cid] ?? null);
       return;
     }
-    const noplugin = cloudICP.dispatch && cloudICP.dispatch.noplugin;
-    if (!noplugin || typeof noplugin.callCloudICP !== 'function' || typeof cid === 'undefined') {
-      resolve(null);
+    const noplugin = cloudICP.dispatch?.noplugin;
+    if (typeof noplugin?.callCloudICP !== 'function' || cid === undefined) {
+      resolve(undefined);
       return;
     }
     let settled = false;
-    const timer = setTimeout(() => {
-      settled = true;
-      resolve(null);
-    }, 5000);
-    try {
-      noplugin.callCloudICP('util.callStatusMgr.allCalls', [], (data) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(data && data.data ? data.data[cid] : null);
-      });
-    } catch (e) {
+    const finish = (record) => {
+      if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve(null);
+      cloudResponseRelease.get(receive)?.();
+      if (probe) probe.cancelQuery = null;
+      resolve(record);
+    };
+    const receive = (reply) => {
+      const calls = reply?.data;
+      finish(calls && typeof calls === 'object' ? (calls[cid] ?? null) : undefined);
+    };
+    const cancel = () => finish(undefined);
+    const timer = setTimeout(cancel, 5000);
+    if (probe) probe.cancelQuery = cancel;
+    try {
+      noplugin.callCloudICP('util.callStatusMgr.allCalls', [], receive);
+    } catch {
+      cancel();
     }
   });
 }

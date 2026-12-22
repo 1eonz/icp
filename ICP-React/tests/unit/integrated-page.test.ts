@@ -184,8 +184,12 @@ test.each(['waiting', 'decoder', 'capture', 'mount', 'released', 'normal'])('开
     closedByRelease: false,
   };
   const entry = { cid: 27, connect: owner, player, capture };
+  // 挂载前要看该解码线程是否报告了加载失败。按整包顺序引入真实的 WeakSet，不另造兼容分支。
   const { mountOpenedMedia, registerOpeningVideo } = runInNewContext(
-    fragment('connection-setup') + '\n;({ mountOpenedMedia, registerOpeningVideo })',
+    fragment('decoder-fallback') +
+      '\n;' +
+      fragment('connection-setup') +
+      '\n;({ mountOpenedMedia, registerOpeningVideo })',
     {
       _mediaWssMap: sessions,
       cloudICP: { config: { mode: 'explore_more' }, util: { log: vi.fn() } },

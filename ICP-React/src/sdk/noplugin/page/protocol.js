@@ -68,6 +68,7 @@ var ACTION_MSG_TYPE = {
     YUV_DATA_ACK: 130, // 主线程已消费一帧 YUV，通知解码 worker 解除在途帧限流
     DEMUX_DATA_ACK: 131, // 主线程已渲染一帧 webcodecs 解码帧，通知解码 worker 解除在途帧背压
     DECODE_TIER_CHANGED: 132, // 解码档位变化（重建/降档）：主线程需把渲染通道切到 WebGL，禁止软解帧走 2D 上传
+    DECODER_RECOVERY_EXHAUSTED: 133, // 同线程恢复耗尽，不是业务挂断或正常停止确认
   },
   ACTION_TYPE: {
     STOP_WASM: 'STOP_WASM',

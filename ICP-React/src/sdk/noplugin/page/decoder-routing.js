@@ -13,6 +13,16 @@ const routeDecoderMessage = (link, event, pageId) => {
   }
   if (!link || link.closedByRelease || link.videoDecodeWorker !== event.target) return;
   switch (data.type) {
+    case ACTION_MSG_TYPE.DATA_TYPE.DECODER_RECOVERY_EXHAUSTED:
+    case 'workerShutdownComplete': {
+      // 仅兼容旧故障退出标志。主动停止由独立端口确认，退出后的消息还会被上面的发送者身份拦截。
+      // 1 号配置尚未发出时，线程内的 cid 仍为初始数字 0。只在此时接受当前线程的未赋号通知。
+      const unassigned = !link.mspPlayConfig && data.cid === 0;
+      if (unassigned || data.cid === undefined || data.cid === link.cid) {
+        recoverFailedDecoder(link, event.target, pageId);
+      }
+      break;
+    }
     case ACTION_MSG_TYPE.DATA_TYPE.DECODE_TIER_CHANGED:
       applyDecodeTier(link, event.target, data.tier);
       break;

@@ -5,7 +5,7 @@
 import { afterEach, expect, test, vi } from 'vitest';
 
 const captureModule = '../../src/sdk/noplugin/player/capture/device-input.js';
-const { deviceConstraints, keepSilentVideo, previousVideoConstraints, stopSelectedInput } = await import(captureModule);
+const { deviceConstraints, keepSilentVideo } = await import(captureModule);
 const cameraModule = '../../src/sdk/noplugin/player/capture/camera-input.js';
 const { cameraEncoderConfig, selectCameraFormat, useCameraFallback, pipeCamera } = await import(cameraModule);
 const canvasModule = '../../src/sdk/noplugin/player/capture/canvas-input.js';
@@ -33,45 +33,6 @@ test('设备申请保留原覆盖顺序，静默保活仅在同尺寸和本次�
   expect(keepSilentVideo(owner, true, requested)).toBe(true);
   expect(keepSilentVideo(owner, false, requested)).toBe(false);
   expect(keepSilentVideo(owner, true, { ...requested, width: { ideal: 960 } })).toBe(false);
-  expect(previousVideoConstraints(owner)).toBe(false);
-  const track = { getSettings: () => ({ width: 640, frameRate: 15 }) };
-  const mediaStream = { getVideoTracks: () => [track] };
-  expect(previousVideoConstraints({ mediaStream })).toEqual({
-    width: 640,
-    height: { ideal: 720 },
-    frameRate: 15,
-    facingMode: 'user',
-  });
-});
-
-test('换麦即使一条轨道无法停止，也继续释放同流其他轨道、预览引用与旧录音器', () => {
-  const failure = new Error('旧轨道停止异常');
-  const stop = vi.fn();
-  const close = vi.fn();
-  const tracks = [
-    {
-      stop() {
-        throw failure;
-      },
-    },
-    { stop },
-  ];
-  const stream = { getTracks: () => tracks };
-  const owner = {
-    mediaStream: stream,
-    videoElement: { srcObject: stream },
-    recorder: { stop, close },
-    _pcmRemainder: new Int16Array(159),
-  };
-  expect(() => stopSelectedInput(owner)).toThrow(failure);
-  expect(stop).toHaveBeenCalledTimes(2);
-  expect(close).toHaveBeenCalledOnce();
-  expect(owner.videoElement.srcObject).toBeNull();
-  expect(owner.mediaStream).toBeNull();
-  expect(owner.recorder).toBeNull();
-  expect(owner._pcmRemainder).toBeUndefined();
-  stopSelectedInput(owner);
-  expect(close).toHaveBeenCalledOnce();
 });
 
 test('编码探测保留原字符串数值和帧率，显式不支持才使用 640×480 上限的兼容档', () => {

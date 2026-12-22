@@ -5,6 +5,7 @@
 import { finishPlayerStop } from '../../../bridge/retire-link.ts';
 import { createPlayerViews } from '../../../bridge/player-view.ts';
 import { releaseSurface } from './canvas.js';
+import { releaseHostStyles } from './host-style.js';
 
 // 只有初始化完成的播放器才登记容器。挂载失败不会让仍在显示的窗口失去自己的归属。
 export const mountedPlayers = new WeakMap();
@@ -41,6 +42,8 @@ export function releasePlayerRender(player, clearResize) {
       player.__glRecoverTimer = null;
     },
     () => player.__removeGLListener?.(),
+    // 二维画布也可能在 GL 丢失后才创建。按播放器当前持有的监听解绑，避免每次切换都追加一个清理任务。
+    () => player.__removeCanvasRestore?.(),
     () => {
       if (nv12Render) nv12Render.dispose();
       else gl?.destroy();
@@ -53,6 +56,7 @@ export function releasePlayerRender(player, clearResize) {
       canvas.height = 0;
     },
     () => releaseSurface(player),
+    () => releaseHostStyles(player),
     () => {
       if (!video) return;
       video.src = '';

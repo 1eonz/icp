@@ -38,13 +38,14 @@ export function openCanvasInput(capture, input, wasm) {
   const context = canvas.getContext('2d', { willReadFrequently: true });
   if (!context) throw new Error('无法创建摄像头采集画布');
 
-  const pointer = camera.attach(input, wasm, (start, length) => {
+  const pointer = camera.attachVideo(capture, input, wasm, (start, length) => {
     if (!input.active) return;
     const bytes = wasm.HEAP8.subarray(start, start + length);
     capture.onData(new Uint8Array(bytes));
   });
   capture._canvasRtpCbPtr = pointer;
-  wasm._InitEncoder(pointer, width, height, fps);
+  const status = wasm._InitEncoder(pointer, width, height, fps);
+  if (typeof status === 'number' && status !== 0) throw new Error('摄像头画布编码初始化失败');
   // 设备实际分辨率可能大于回退尺寸。拔掉摄像头后，保活帧必须使用编码器已经接受的大小。
   capture._encoderFrameWidth = width;
   capture._encoderFrameHeight = height;
@@ -62,14 +63,14 @@ export function startCanvasInput(capture, input, wasm, source) {
       const pixels = context.getImageData(0, 0, width, height);
       const yuv = capture.rgbToYUV(pixels.data, width, height);
       // 上级可覆盖颜色转换方法，并在内部同步挂断。已停止的输入不得再把一张旧图送进新的编码器。
-      if (yuv && input.active) camera.encode(wasm, yuv, capture.ssrcVideo);
+      if (yuv && input.active) camera.encodeVideo(capture, input, wasm, yuv);
     } catch (error) {
       capture.handleError('[fatal] processVideoStreamByCanvas loop get error:', error);
     }
   }, intervalMs);
 }
 
-/** 解绑回调的模块和编号由 camera.clearCanvas 持有，不能在这里按可能已经复用的旧编号再删除一次。 */
+/** 独立转换器才有临时编号，由 camera.clearCanvas 持有。普通采集仍需保留基础语音回调。 */
 export function stopCanvasInput(capture) {
   camera.clearCanvas(capture);
   const video = capture.fallbackVideoEl;

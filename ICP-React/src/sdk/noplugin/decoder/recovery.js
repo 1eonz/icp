@@ -11,7 +11,8 @@
 // 另有一种 C) 脚本加载卡住（不成功也不报错）：解码线程没启动，wasm 主线程在送第一个完整帧时等它而卡死，
 // 之后本 worker 内任何定时器和消息都不再执行，无法自愈。现行为：线程没全部 loaded 之前先暂存 RTP 包不送解码，
 // 超过 4s 仍未 loaded 则在主线程还没卡死时走恢复（见下方 pthreadHoldTimeout）。
-// 正常播放路径不经过恢复逻辑。每个 worker 生命周期内最多尝试 3 次，仍失败保持旧行为（关闭 worker）；
+// 正常播放路径不经过恢复逻辑。连续故障最多在本线程内恢复 3 次，再失败则先发 133 和旧退出通知再关闭。
+// 页端仅对当前连接额外尝试一次替换，不能把新线程的预算计入旧线程。
 // 例外是 C 的 4s 超时：次数用尽后继续等线程加载（暂存有上限），不放行也不关闭 worker。
 // 解码器稳定运行（距上次恢复超过 60s）后再出故障，重新计数。
 const WORKER_ERROR_RECOVER_MAX = 3;
@@ -240,35 +241,27 @@ function pthreadOnWorkerLoaded() {
   pthreadFlushHold();
 }
 
-// 保持旧行为：关闭解码 worker
-async function closeWorkerLikeBefore(reason) {
-  console.error(
-    '[' + getCurrentDate() + '][W.Decoder] worker can not recover, close it. cid=',
-    g_cid,
-    ', reason=',
-    reason,
-    ', recoverCount:',
-    g_workerErrorRecoverCount,
-  );
-  console.log('[worker] close worker start, cid=', g_cid);
-  if (webVideoCodecsDecoder) {
-    const tmpVideoDecoder = webVideoCodecsDecoder;
-    webVideoCodecsDecoder = null;
-    await tmpVideoDecoder.close();
+/** 用尽本线程预算时先撤销输入、计时器和原生句柄，再报告一次。保留旧字符串供已有诊断监听器识别。 */
+async function finishFailedDecoder() {
+  if (g_decoderRetiring) return;
+  g_decoderRetiring = true;
+  try {
+    await shutdownDecoder({});
+  } finally {
+    try {
+      self.postMessage({ type: ACTION_MSG_TYPE.DATA_TYPE.DECODER_RECOVERY_EXHAUSTED, cid: g_cid });
+      self.postMessage({ type: 'workerShutdownComplete', timestamp: Date.now() });
+    } finally {
+      self.close();
+    }
   }
-  console.log('[worker] close worker end, cid=', g_cid);
-  mspPlayConfig = null;
-  self.postMessage({
-    type: 'workerShutdownComplete',
-    timestamp: Date.now(),
-  });
-  self.close(); // 关闭 Worker
 }
 
 // 复位解码器：复用现有的 CMD_STOP / INIT 消息处理流程，不改动初始化逻辑本身。
 // 注意 worker 里 self.postMessage 是发给主线程的，不是发给自己，所以直接调用自身的消息处理函数
 // （两个 case 内部都有自己的 try/catch，不会产生未处理的 rejection）
 function startWorkerRecovery(reason) {
+  if (g_decoderRetiring) return;
   if (g_workerErrorRecoverPending) {
     // 同一次故障会连发多个 error 事件：恢复进行中只记录不计数
     console.warn(
@@ -281,8 +274,8 @@ function startWorkerRecovery(reason) {
   }
   const savedConfig = mspPlayConfig;
   if (!savedConfig) {
-    // 无可恢复的配置（本路已被上层停止）：保持旧行为，关闭 worker
-    closeWorkerLikeBefore(reason);
+    // 最终挂断已在入口拦截。尚未配置即发生不可恢复的内部错误也要让页面知晓。
+    finishFailedDecoder();
     return;
   }
   // 距上一次恢复已超过 RECOVER_COUNT_RESET_INTERVAL_MS，说明中间解码器一直在稳定运行：这次是新故障，重新计数。
@@ -298,8 +291,7 @@ function startWorkerRecovery(reason) {
   }
   g_lastRecoverAtMs = Date.now();
   if (g_workerErrorRecoverCount >= WORKER_ERROR_RECOVER_MAX) {
-    // 多次恢复失败：保持旧行为，关闭 worker
-    closeWorkerLikeBefore(reason);
+    finishFailedDecoder();
     return;
   }
   g_workerErrorRecoverCount++;
@@ -322,21 +314,19 @@ function startWorkerRecovery(reason) {
       debug: bDebugFlag,
     },
   });
+  // 旧版可将 116/117 送到此线程。与解码共享本代加载器，迟到结果由代号和最新规格共同拦截。
+  if (g_cameraConfig) {
+    self.onmessage({ data: { type: ACTION_MSG_TYPE.DATA_TYPE.INIT_CAMERA_VIDEO_ENCODER, ...g_cameraConfig } });
+  }
   // receiveDecoderPacket 在自愈期间直接忽略过期输入，无需额外的 50 ms 清队列轮询。
 }
 
-// 捕获 Worker 内部的错误。
-// 注意签名是 (message, source, lineno, colno, error)，不是 ErrorEvent；原代码按 event.message 取值永远是 undefined
-self.onerror = function (message, source, lineno, colno, error) {
-  console.error(
-    '[' + getCurrentDate() + '][W.Decoder] Worker error occurred, cid=',
-    g_cid,
-    ', message=',
-    message,
-    ', source:',
-    source + ':' + lineno + ':' + colno,
-    ', error=',
-    error && (error.stack || error.message || error),
-  );
+/**
+ * WorkerGlobalScope.onerror 返回 true 代表本线程已接管，避免同一次错误再冒泡到页端触发额外重建。
+ * 只记发生阶段和本路编号，不记录可能携带业务参数的异常原文、URL 与调用栈。
+ */
+self.onerror = function () {
+  console.error('[W.Decoder] Worker error occurred, cid=', g_cid, 'generation=', g_initGeneration);
   startWorkerRecovery('worker error');
+  return true;
 };

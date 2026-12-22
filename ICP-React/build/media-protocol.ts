@@ -33,7 +33,7 @@ function extensions(entry: Entry, role: Role): MediaMessageName[] {
   if (entry !== 'nested' && role !== 'player') extras.push('YUV_DATA_ACK');
   if (entry === 'sdk' && role === 'decoder') extras.push('DEMUX_DATA_ACK');
   if (entry === 'integrated' && (role === 'page' || role === 'decoder'))
-    extras.push('DEMUX_DATA_ACK', 'DECODE_TIER_CHANGED');
+    extras.push('DEMUX_DATA_ACK', 'DECODE_TIER_CHANGED', 'DECODER_RECOVERY_EXHAUSTED');
   return extras;
 }
 
@@ -140,6 +140,7 @@ export function checkMediaRoutes(
   // 新旧两组不能互换。历史 .090 只有解码器具备 131 的接收能力，组合源码由两端完整消费。
   route(page, decoder, 'DEMUX_DATA_ACK', entry === 'integrated', entry === 'sdk' || entry === 'integrated');
   route(decoder, page, 'DECODE_TIER_CHANGED', entry === 'integrated');
+  route(decoder, page, 'DECODER_RECOVERY_EXHAUSTED', entry === 'integrated');
 }
 
 /** 只接受已登记且摘要一致的文件。版本用于辨认入口，不能替代逐文件字节校验。 */

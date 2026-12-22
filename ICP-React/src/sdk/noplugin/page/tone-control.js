@@ -2,8 +2,9 @@
 ICPSDK_Dispatch_NoPlugin.prototype.stopAllRingingAndCloseConnections_wrequst = function () {
   // 停止所有振铃
   if (Array.isArray(ringingList)) {
-    ringingList.forEach((item) => {
-      if (item && item.cid) {
+    // 关闭会同步从列表移除，遍历快照以免跳过相邻铃声。
+    ringingList.slice().forEach((item) => {
+      if (item?.cid != null) {
         cloudICP.dispatch.noplugin.closeRingtone(item.cid);
         cloudICP.dispatch.util.log(undefined, {
           logLevel: 'info',

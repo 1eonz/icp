@@ -8,8 +8,9 @@ import { expect, test, vi } from 'vitest';
 import { modules } from '../../build/integrated/fragments';
 import { finishPlayerStop, retireMediaLink } from '@/sdk/bridge/retire-link';
 
+// 解码脚本可能在收到开通事件前加载失败。与正式组合保持相同顺序，使用真实的故障记录和监听入口。
 const scripts = modules.page
-  .filter((name) => name === 'protocol' || name === 'release' || name.startsWith('connection'))
+  .filter((name) => ['protocol', 'release', 'decoder-fallback'].includes(name) || name.startsWith('connection'))
   .map((name) => readFileSync('src/sdk/noplugin/page/' + name + '.js', 'utf8'))
   .join('\n;\n');
 

@@ -1,37 +1,53 @@
-/** 多标签页共享会话调用、窗口切换与浏览器能力探测。沿用上级传入的路径和异步回调语义。 */
-ICPSDK_Dispatch_NoPlugin.prototype.callCloudICP = function (path, args = [], callback) {
-  const funcId = `func_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
-  funcMap[funcId] = callback;
+/**
+ * 多标签页共享会话调用。仅这两种读写是单次请求，不能清理其它上级事件或媒体订阅。
+ * 保持 func_时间_数字 形式，避免 16 路同毫秒的请求覆盖或重新占用刚取消的回调号。
+ */
+let cloudRequestTime = -1;
+let cloudRequestIndex = 0;
+const cloudResponseRelease = new WeakMap();
 
-  const message = {
-    type: 'getCloudICP',
-    tabPageId: tabPageId,
-    value: {
-      funcId,
-      path,
-      args,
-    },
+/** 仅清理本次发出的消息，公开方法仍返回 undefined，超时由拥有原时钟的查询方处理。 */
+function sendCloudRequest(type, payload, callback) {
+  const now = Date.now();
+  if (now !== cloudRequestTime) {
+    cloudRequestTime = now;
+    cloudRequestIndex = Math.floor(Math.random() * 1000);
+  }
+  let funcId;
+  do {
+    funcId = 'func_' + now + '_' + cloudRequestIndex++;
+  } while (funcId in funcMap);
+  const release = () => {
+    if (funcMap[funcId] === once) delete funcMap[funcId];
+    if (cloudResponseRelease.get(callback) === release) cloudResponseRelease.delete(callback);
   };
+  function once(...args) {
+    if (funcMap[funcId] !== once) return;
+    // 回调里允许同步再发请求，抛错或重入均不能再次领取本次响应。
+    release();
+    return callback.apply(this, args);
+  }
+  if (typeof callback === 'function') {
+    funcMap[funcId] = once;
+    cloudResponseRelease.set(callback, release);
+  }
+  try {
+    const message = { type, tabPageId, value: { funcId, ...payload } };
+    window.myWorker.port.postMessage([json2String(message)]);
+  } catch (error) {
+    release();
+    throw error;
+  }
+}
 
-  window.myWorker.port.postMessage([json2String(message)]);
+/** 共享线程按原路径、参数和 tabPageId 返回一次读取结果。 */
+ICPSDK_Dispatch_NoPlugin.prototype.callCloudICP = function (path, args = [], callback) {
+  sendCloudRequest('getCloudICP', { path, args }, callback);
 };
 
 /** 将待更新的字段路径与原值交给共享线程，由旧主从页路由决定接收者。 */
 ICPSDK_Dispatch_NoPlugin.prototype.setCloudICP = function (path, newValue, callback) {
-  const funcId = `func_${Date.now()}_${Math.floor(Math.random() * 1000)}`; // 生成唯一的 funcId
-  funcMap[funcId] = callback; // 存储回调函数
-
-  const message = {
-    type: 'setCloudICP', // 设置消息类型
-    tabPageId: tabPageId,
-    value: {
-      funcId,
-      path,
-      newValue, // 需要设置的新值
-    },
-  };
-
-  window.myWorker.port.postMessage([json2String(message)]); // 发送消息
+  sendCloudRequest('setCloudICP', { path, newValue }, callback);
 };
 
 /** 切换本地预览和远端画面的大小位置。只切换原样式类，不重开媒体连接。 */
@@ -122,7 +138,7 @@ ICPSDK_Dispatch_NoPlugin.prototype.probeWebcodecsSupport = async function () {
   // 3. 遍历检测每个 codec
   for (const [name, codecStr] of Object.entries(codecMap)) {
     try {
-      const support = await VideoDecoder.isConfigSupported({ codec: codecStr });
+      const support = await icpMediaLifecycle.browserProbe(VideoDecoder.isConfigSupported({ codec: codecStr }));
       if (!support || !support.supported) {
         unsupportedCodecs.push(name);
       }

@@ -192,6 +192,13 @@ ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_3003_3006 = async function (_medi
   await cloudICP.dispatch.noplugin.checkVideoDecodeSupport(mspPlayConfig);
   if (_mediaSDKServerWs.checkOpening?.(undefined, 'commit') === false) return null;
   const MspPlayer = new window.MspPlayer(mspPlayConfig);
+  // 历史构造器在容器不合规时会返回 Error。检查能力也能识别其它窗口构造的错误对象，
+  // 无需修改公开构造器或禁止 audioAccept 的无画面模式。返回 null 交给开通等待表归还采集和线程。
+  if (typeof MspPlayer.mount !== 'function' || typeof MspPlayer.stop !== 'function') {
+    MspPlayer.stop?.();
+    cloudICP.util.log(undefined, { logLevel: 'error', logMsg: 'video player creation failed before registration.' });
+    return null;
+  }
   // 宿主可以包装构造器并在构造期间同步重开。此时旧结果不再写回同号通话表。
   if (_mediaSDKServerWs.checkOpening?.(undefined, 'commit') === false) {
     MspPlayer.stop();

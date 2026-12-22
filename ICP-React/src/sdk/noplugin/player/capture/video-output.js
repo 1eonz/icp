@@ -66,6 +66,23 @@ function writeUnit(session, unit, lastUnit) {
   }
 }
 
+/**
+ * 原生编码中途降级时，WASM 已经封好 RTP，不能再次按 Annex B 拆包。若本代已发过原生包，
+ * 只续写原 16 位序号和 90 kHz 时钟，同帧多片共用时间戳。SSRC、载荷和帧尾标记原样保留。
+ * 第一帧之前已经降级的通话沿用 WASM 自己的初始时标和序号。
+ */
+function writeFallbackPacket(session, packet) {
+  if (packet.byteLength < rtpHeaderBytes) return;
+  if (session.sequence && (packet[1] & 0x7f) === 102) {
+    const header = new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
+    header.setUint16(2, session.sequence++, false);
+    header.setUint32(4, session.timestamp, false);
+    if (packet[1] & 0x80) session.timestamp += clockStep;
+  }
+  // 原生出口一直交付独占 ArrayBuffer，堆回调已经为本包分配了刚好够用的字节。
+  session.onData(packet.buffer);
+}
+
 /** 由 camera.sinks 在构造和每次换设备时调用，始终保留旧播放器两个写端字段。 */
 export function installVideoOutputs(capture, gate) {
   const session = { gate, sequence: 0, timestamp: clockStep, ssrc: capture.ssrcVideo, onData: capture.onData };
@@ -84,6 +101,7 @@ export function installVideoOutputs(capture, gate) {
     /** 先核对写端仍属于当前摄像头，编码配置对象没有媒体字节，不参与发送。 */
     write(chunk) {
       if (!gate.enabled || !chunk.byteLength) return;
+      if (chunk instanceof Uint8Array) return writeFallbackPacket(session, chunk);
       const units = splitAnnexB(chunk);
       let last = units.length - 1;
       while (last >= 0 && omitted(units[last])) last--;

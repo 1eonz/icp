@@ -7,6 +7,8 @@
 const startMediaTransport = (state, param, type, target, hanndleData) => {
   const { channel, rtpHandleWorker, videoDecodeWorker } = state.link;
   if (channel) {
+    // 加载失败可能早于 WebSocket 打开，此时尚无解码配置，不能依赖线程内部的通知。
+    watchDecoderLoad(state.link, videoDecodeWorker);
     rtpHandleWorker.postMessage({ type: ACTION_MSG_TYPE.DATA_TYPE.INIT_MESSAGE_CHANNEL, port: channel.port1 }, [
       channel.port1,
     ]);
@@ -53,6 +55,7 @@ ICPSDK_Dispatch_NoPlugin.prototype.buildWebsocketCon = function (param, type, ha
     const state = { link, openingPlayer: null, rolledBack: false, lastAudioErrorMs: 0 };
     bindMediaEvents(state);
     startMediaTransport(state, param, type, target, hanndleData);
+    if (cloudICP.config?.mode === 'explore_more' && !link.closedByRelease) icpConnectingMedia.set(param.cid, link);
     return link;
   } catch (error) {
     const { channel, rtpHandleWorker, videoDecodeWorker } = link;

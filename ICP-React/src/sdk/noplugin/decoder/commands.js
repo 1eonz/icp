@@ -72,6 +72,27 @@ self.onmessage = async function MessageHander(event) {
         break;
     }
   } catch (error) {
-    console.error('[' + getCurrentDate() + '][W.Decoder][MessageHander] get error.');
+    // 不打印整条命令、异常正文或堆栈。名称只接受内置类别，避免宿主自定义错误名携带媒体或账号。
+    const type = Number.isInteger(event.data?.type) ? event.data.type : -1;
+    const steps = {
+      1: 'initializeDecoder',
+      2: 'initializeCamera',
+      3: 'attachRtpInput',
+      101: 'shutdownDecoder',
+      116: 'encodeCameraPacket',
+      117: 'encodeCameraPacket',
+      120: 'GetVideoInfo',
+    };
+    const names = [
+      'TypeError',
+      'RangeError',
+      'ReferenceError',
+      'DataError',
+      'InvalidStateError',
+      'NotSupportedError',
+      'RuntimeError',
+    ];
+    const category = names.includes(error?.name) ? error.name : 'Error';
+    console.error('[W.Decoder] ' + (steps[type] || 'handleCommand') + ' type=' + type + ' ' + category);
   }
 };

@@ -139,7 +139,10 @@ test(group + ' 摄像头上行编码、迟到与挂断', async ({ page, baseURL,
     const canvas = mode === 'canvas';
     const normal = hold === 'normal';
     const interrupted = hold === 'interrupt';
-    const callbackCount = hard || hold === 'loader' ? 1 : 2;
+    // 组合版的音视频共用基础函数表编号。软件和画布路径仍配置两次编码器，
+    // 每次 _InitEncoder 都必须使用已登记的指针，测试夹具在 unexpected 中核对。
+    const initCount = hard || hold === 'loader' ? 1 : 2;
+    const callbackCount = process.env.ICP_TEST_INTEGRATED === '1' ? 1 : initCount;
     expect(row, mode + ' ' + hold).toMatchObject({
       calls: 1,
       unexpected: 0,
@@ -149,7 +152,7 @@ test(group + ' 摄像头上行编码、迟到与挂断', async ({ page, baseURL,
       locked: false,
       previewLeft: false,
       added: callbackCount,
-      initialized: callbackCount,
+      initialized: initCount,
       compared: mode === 'soft' ? row.encoded : 0,
       different: 0,
       allocations: row.encoded,

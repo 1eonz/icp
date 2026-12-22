@@ -4,6 +4,8 @@
  */
 import { finishPlayerStop } from '../../../bridge/retire-link.ts';
 import { camera, captureGuard } from './session.js';
+import { cancelMicrophone } from './switch-microphone.js';
+import { releaseHostStyles } from '../render/host-style.js';
 import { captureNalParts, downloadChunks } from '../utils/debug-download.js';
 
 /** 保留采集端原文件名、格式和先后顺序。调试数组只属于本通话，不能在重复 stop 时重复下载。 */
@@ -75,7 +77,9 @@ export function releaseCapture(capture, notify, { openingFailed = false } = {}) 
   capture.debugMountTimer = null;
   finishPlayerStop([
     () => captureGuard.release(capture),
+    () => cancelMicrophone(capture),
     () => camera.release(capture),
+    () => releaseHostStyles(capture),
     () => {
       capture._rtpCbPtr = capture._rtpCbOwner = null;
       capture.mediaStream = capture.videoElement = capture.inputVideoStream = null;

@@ -4,6 +4,37 @@ import { captureGuard } from './session.js';
 import { AudioRecorder } from '../player/audio-recorder.js';
 import { sendCapturePcm } from '../../../audio/capture-pcm.ts';
 
+/**
+ * 普通启动和换麦使用完全相同的 8 kHz 单声道录制参数。只借用音轨，录音器不接管摄像头。
+ * current 由调用者决定何时放行，候选设备在交接完成前不能向同一 SSRC 发第二路声音。
+ */
+export function createInputRecorder(capture, audioTrack, current) {
+  // 调试下载要求保留逐包引用，其它内部采集按音源选择合并或复用完全相同的样本。
+  const compactHistory = !capture.debugH264AndPcm.downloadPCMAndH265;
+  return new AudioRecorder(
+    {
+      sampleRate: 8000,
+      channelCount: 1,
+      sourceStream: new MediaStream([audioTrack]),
+      audioSourceType: capture.audioSourceType,
+      audioSourceContent: capture.audioSourceContent,
+      onProcess: (buffers) => {
+        if (!current()) return;
+        try {
+          const pcm = buffers[0];
+          if (capture.debugH264AndPcm.downloadPCMAndH265) capture.pcmChunks8000.push(pcm);
+          // 每包 160 个样本。跨包不足的部分只属于当前采集，编码时若挂断就不再保留尾部。
+          sendCapturePcm(capture, pcm, current);
+        } catch (error) {
+          console.error('Audio processing error:', error?.name);
+        }
+      },
+      onError: (error) => console.error('AudioRecorder error:', error?.name),
+    },
+    compactHistory,
+  );
+}
+
 /** 将当前麦克风轨道交给录音器，延迟就绪和旧回调按实例淘汰。 */
 export async function processAudioStream(capture) {
   try {
@@ -29,41 +60,7 @@ export async function processAudioStream(capture) {
 
     if (!current()) return;
 
-    // 创建一个只包含音频轨道的新 MediaStream
-    const audioStream = new MediaStream([audioTrack]);
-
-    // 调试下载直接保留了原始数据包。此时不再创建第二份录音副本。
-    const compactMicrophone = capture.audioSourceType === 'mic' && !capture.debugH264AndPcm.downloadPCMAndH265;
-    capture.recorder = new AudioRecorder(
-      {
-        sampleRate: 8000,
-        channelCount: 1,
-        sourceStream: audioStream,
-        audioSourceType: capture.audioSourceType,
-        audioSourceContent: capture.audioSourceContent,
-        onProcess: (buffers, powerLevel, duration, sampleRate, bufferIndex) => {
-          if (!current()) return;
-          try {
-            // 直接处理 PCM 数据
-            const pcmData = buffers[0]; // 获取当前的 PCM 数据
-
-            // 用于调试时下载 PCM 数据
-            if (capture.debugH264AndPcm.downloadPCMAndH265) {
-              capture.pcmChunks8000.push(pcmData);
-            }
-
-            // 每包 160 个样本。跨包不足的部分只属于当前采集，编码时若挂断就不再保留尾部。
-            sendCapturePcm(capture, pcmData, current);
-          } catch (error) {
-            console.error('Audio processing error:', error);
-          }
-        },
-        onError: (error) => {
-          console.error('AudioRecorder error:', error);
-        },
-      },
-      compactMicrophone,
-    );
+    capture.recorder = createInputRecorder(capture, audioTrack, current);
 
     // 打开录音器
     capture.recorder.open(

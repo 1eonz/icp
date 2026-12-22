@@ -90,12 +90,16 @@ const createMediaReceiver = (state, param, hanndleData) =>
       return;
     switch (message.type) {
       case ACTION_MSG_TYPE.DATA_TYPE.WEBSOCKET_TO_BDC_GET_ONPEN: {
+        // 一只收包线程只对应一次开通。重复 open 若重置 videoPlayers 会丢掉已挂载和正在等待的对象。
+        if (state.opened) return;
+        state.opened = true;
         if (!beginOpenedMedia(owner, param, message.cid)) return;
         const config = {};
-        state.openingPlayer = await hanndleData(owner, param, config);
         try {
+          state.openingPlayer = await hanndleData(owner, param, config);
           completeOpenedMedia(state, owner, param, config, state.openingPlayer);
         } finally {
+          finishMediaOpening(owner);
           // 成功后播放器由连接持有。失败、撤销和抛错同样要清掉开通期间的临时引用。
           state.openingPlayer = null;
         }

@@ -67,6 +67,107 @@ export function closeAfterMount({ kind, phase }: { kind: MediaBusiness; phase: '
   return before;
 }
 
+/**
+ * 在下一次真实挂载后的微任务中模拟同号换源。旧路已在正式表中，零延时的登记任务尚未退出。
+ * 只拒绝为新路创建的第一对端口，随后恢复浏览器构造器，确保旧路正常挂断仍可以等待停止确认。
+ * 给测试返回计数和对象比较结果，不保留帧、连接或设备引用。
+ */
+export function failSourceSwitch() {
+  type Link = { closedByRelease?: boolean; rtpHandleWorker?: Worker; videoDecodeWorker?: Worker };
+  type Build = (param: { video_ssrc: number }, type: string, handler: Method) => Link;
+  const host = window as unknown as MediaWindow & {
+    MspPlayer: Constructor;
+    cloudICP: { dispatch: { noplugin: { buildWebsocketCon: Build } } };
+  };
+  const runtime = host.cloudICP.dispatch.noplugin;
+  const build = runtime.buildWebsocketCon;
+  const Player = host.MspPlayer;
+  const before = { ...host.callStats };
+  const result = { rejected: false, reused: false, originalWorkers: false };
+  runtime.buildWebsocketCon = function (param, type, handle) {
+    runtime.buildWebsocketCon = build;
+    const first = build.call(this, param, type, handle);
+    const receiver = first.rtpHandleWorker;
+    const decoder = first.videoDecodeWorker;
+    host.MspPlayer = new Proxy(Player, {
+      construct(original, args) {
+        host.MspPlayer = Player;
+        const player = Reflect.construct(original, args) as Record<string, Method>;
+        const mount = player.mount!;
+        player.mount = function (...values) {
+          const mounted = Reflect.apply(mount, player, values);
+          queueMicrotask(() => {
+            const Channel = window.MessageChannel;
+            window.MessageChannel = new Proxy(Channel, {
+              construct() {
+                window.MessageChannel = Channel;
+                throw new DOMException('模拟同号换源端口申请失败', 'QuotaExceededError');
+              },
+            });
+            try {
+              build.call(runtime, { ...param, video_ssrc: param.video_ssrc + 1 }, type, handle);
+            } catch (error) {
+              result.rejected = error instanceof DOMException && error.name === 'QuotaExceededError';
+            } finally {
+              window.MessageChannel = Channel;
+            }
+            // 失败后同一监控再下发原参数，必须直接取回旧连接，不能另外建立第三套媒体。
+            result.reused = build.call(runtime, { ...param }, type, handle) === first;
+            result.originalWorkers =
+              !first.closedByRelease && first.rtpHandleWorker === receiver && first.videoDecodeWorker === decoder;
+          });
+          return mounted;
+        };
+        return player;
+      },
+    });
+    return first;
+  };
+  return () => ({
+    ...result,
+    created: host.callStats.workersCreated - before.workersCreated,
+    closed: host.callStats.workersClosed - before.workersClosed,
+    invalidStops: host.callStats.invalidStops - before.invalidStops,
+    acknowledged: host.callStats.stopAcknowledged - before.stopAcknowledged,
+  });
+}
+
+/**
+ * 短暂延后真实容器的交付，观察正在建链的原解码线程在收到配置之前发出的退出消息。
+ * 仅本次开通被拦截，重建仍由原 SDK 完成。返回的控制器不持有连接、线程或画布。
+ */
+export function holdVideoContainer() {
+  type Runtime = {
+    waitForDom: (id: string) => Promise<Element | null>;
+    buildWebsocketCon: (...args: unknown[]) => { videoDecodeWorker: Worker };
+  };
+  const host = window as unknown as { cloudICP: { dispatch: { noplugin: Runtime } } };
+  const runtime = host.cloudICP.dispatch.noplugin;
+  const build = runtime.buildWebsocketCon;
+  const wait = runtime.waitForDom;
+  const status = { waiting: false, exits: [] as (string | number)[] };
+  let resume!: () => void;
+  const blocked = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  runtime.buildWebsocketCon = function (...args) {
+    runtime.buildWebsocketCon = build;
+    const link = build.apply(this, args);
+    link.videoDecodeWorker.addEventListener('message', ({ data }) => {
+      if (data.type === 133 || data.type === 'workerShutdownComplete') status.exits.push(data.type);
+    });
+    return link;
+  };
+  runtime.waitForDom = async function (id) {
+    runtime.waitForDom = wait;
+    const container = await wait.call(this, id);
+    status.waiting = true;
+    await blocked;
+    return container;
+  };
+  return { status, resume };
+}
+
 /** 先于原模拟页加载，统计定时器、线程与音频上下文生命周期。仅保存计数和仍在使用的定时器编号。 */
 export function trackMediaResources() {
   const host = window as unknown as MediaWindow;

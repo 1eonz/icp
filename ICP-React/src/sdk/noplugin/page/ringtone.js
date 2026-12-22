@@ -34,69 +34,57 @@ ICPSDK_Dispatch_NoPlugin.prototype.playRingtone = function (param) {
   }
   audioElement.volume = cloudICP.ringVolume / 100;
 
-  // 连接声源
-  const source = audioContext.createMediaElementSource(audioElement);
-  // 连接到扬声器
-  source.connect(audioContext.destination);
-
-  // 播放
-  if (audioContext.state == 'suspended') {
-    audioContext.resume();
-  }
-  audioElement.play();
-  const ringstoneObj = {
-    cid: param.cid,
-    audioElement: audioElement,
-    audioContext: audioContext,
-  };
-  ringingList.push(ringstoneObj);
-
-  // 非振铃音和回铃音，循环播放两遍后挂断
-  if (param.stoneType != 'In' && param.stoneType != 'ringback') {
-    const loopCount = 2;
-    let duration = null;
-    audioElement.addEventListener('loadedmetadata', () => {
-      duration = audioElement.duration;
-      let timeoutId = setTimeout(
-        () => {
-          cloudICP.dispatch.noplugin.closeRingtone(param.cid.toString());
-          clearTimeout(timeoutId);
-        },
-        duration * loopCount * 1000,
-      );
-    });
+  const item = { cid: param.cid, audioElement, audioContext };
+  ringingList.push(item);
+  try {
+    item.source = audioContext.createMediaElementSource(audioElement);
+    item.source.connect(audioContext.destination);
+    if (param.stoneType != 'In' && param.stoneType != 'ringback') {
+      // 音频时长单位为秒。保留两遍播完的旧时长，旧元数据和已排队的定时器只允许关闭原对象。
+      item.loaded = () => {
+        if (!ringingList.includes(item) || item.timer != null) return;
+        item.timer = setTimeout(() => stopRingtone(item), audioElement.duration * 2 * 1000);
+      };
+      audioElement.addEventListener('loadedmetadata', item.loaded, { once: true });
+    }
+    const failed = () => stopRingtone(item);
+    if (audioContext.state === 'suspended') audioContext.resume()?.catch?.(failed);
+    audioElement.play()?.catch?.(failed);
+  } catch (error) {
+    stopRingtone(item);
+    throw error;
   }
 };
 
-// 删除提示音
+/** 先从活动列表摘除，再断开该次播放的定时器、监听和声卡。close 尚未完成时也可以安全重拨。 */
+function stopRingtone(item) {
+  const index = ringingList.indexOf(item);
+  if (index < 0) return;
+  ringingList.splice(index, 1);
+  clearTimeout(item.timer);
+  const failed = () => cloudICP.util.log({ logLevel: 'error', closeRingtone: 'Failed to stop ringing' });
+  try {
+    icpMediaLifecycle.finishMediaCleanup([
+      () => {
+        if (item.loaded) item.audioElement.removeEventListener('loadedmetadata', item.loaded);
+      },
+      () => item.audioElement.pause(),
+      () => item.source?.disconnect?.(),
+      () => item.audioContext.close()?.catch?.(failed),
+      () => item.audioElement.remove(),
+    ]);
+  } catch {
+    failed();
+  }
+}
+
+/** 按旧规则同时支持数字及字符串通话号。快照避免清理回调里同号重开后误关新铃声。 */
 ICPSDK_Dispatch_NoPlugin.prototype.closeRingtone = function (cid) {
-  if (undefined == cid || null == cid) {
+  if (cid == null) {
     cloudICP.util.log({ logLevel: 'error', closeRingtone: 'cid is invalid' });
     return;
   }
-  // 停止并清理该 cid 的所有条目（先同步收集再逐个关闭，避免异步清理导致的死循环）
-  const targets = ringingList.filter((e) => e.cid == cid);
-  targets.forEach((item) => {
-    // 暂停播放，销毁音频上下文
-    item.audioElement.pause();
-    item.audioContext
-      .close()
-      .then(() => {
-        item.audioElement.remove();
-        const index = ringingList.indexOf(item);
-        if (index > -1) {
-          ringingList.splice(index, 1);
-        }
-      })
-      .catch((err) => {
-        item.audioElement.remove();
-        const index = ringingList.indexOf(item);
-        if (index > -1) {
-          ringingList.splice(index, 1);
-        }
-        cloudICP.util.log({ logLevel: 'error', closeRingtone: 'Failed to stop ringing' });
-      });
-  });
+  ringingList.filter((item) => item.cid == cid).forEach(stopRingtone);
 };
 
 /**

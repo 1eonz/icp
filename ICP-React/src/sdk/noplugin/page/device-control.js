@@ -1,8 +1,9 @@
 /** 停止指定采集、相机能力查询和旧回调路由。回调表仍由公共 SDK 持有。 */
 ICPSDK_Dispatch_NoPlugin.prototype.stopAllRingtones_wrequst = function () {
   if (Array.isArray(ringingList)) {
-    ringingList.forEach((item) => {
-      if (item && item.cid) {
+    // 关闭会同步从列表移除，遍历快照以免跳过相邻铃声。
+    ringingList.slice().forEach((item) => {
+      if (item?.cid != null) {
         cloudICP.dispatch.noplugin.closeRingtone(item.cid);
         console.log('[stopAllRingtones] 已停止振铃:', item.cid);
       } else {
@@ -52,7 +53,13 @@ ICPSDK_Dispatch_NoPlugin.prototype.queryCameraAbility_wrequst = async function (
     5: { width: 2560, height: 1440, ability: 32 },
     6: { width: 4096, height: 2160, ability: 64 },
   };
-  const supportedConstraints = await window.VideoCapture.getSupportedConstraints();
+  let supportedConstraints;
+  try {
+    supportedConstraints = await window.VideoCapture.getSupportedConstraints();
+  } catch (error) {
+    // 老设备查询不到能力时 camera_ability 是空串，不能将权限失败误写为支持档位 0。
+    console.warn('[queryCameraAbility] 读取能力失败', error?.name);
+  }
   if (supportedConstraints && supportedConstraints.width && supportedConstraints.height) {
     const maxWidth = supportedConstraints.width.max;
     const minWidth = supportedConstraints.width.min;

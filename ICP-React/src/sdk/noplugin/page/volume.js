@@ -504,8 +504,9 @@ ICPSDK_Dispatch_NoPlugin.prototype.muteMic_wrequst = function (param) {
       value.capture?.pauseAudio(0);
     }
   } else {
-    if (_mediaWssMap.has(param['cid']) && _mediaWssMap.get(param['cid'])['player'])
-      _mediaWssMap.get(param['cid'])['capture'].pauseAudio(0);
+    // 单向上行可以没有播放器，只有下行时也不能解引用缺失的采集器。
+    const capture = _mediaWssMap.get(param.cid)?.capture;
+    if (capture) capture.pauseAudio(0);
     else rsp = -1;
   }
 
@@ -537,8 +538,8 @@ ICPSDK_Dispatch_NoPlugin.prototype.unmuteMic_wrequst = function (param) {
       value.capture?.pauseAudio(1);
     }
   } else {
-    if (_mediaWssMap.has(param['cid']) && _mediaWssMap.get(param['cid'])['player'])
-      _mediaWssMap.get(param['cid'])['capture'].pauseAudio(1);
+    const capture = _mediaWssMap.get(param.cid)?.capture;
+    if (capture) capture.pauseAudio(1);
     else rsp = -1;
   }
 

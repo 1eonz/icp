@@ -9,6 +9,10 @@ let g_encodeWasmInstance = null;
 let webVideoCodecsDecoder = null;
 let mspPlayConfig = null;
 let g_cameraEncoderIsInit = false;
+// 只保存旧版 2 号消息的尺寸和帧率，不保留摄像头帧、设备或上一代 WASM 堆。
+let g_cameraConfig = null;
+// 最终停止和故障退出都会取消恢复资格。内部复位不设置此标记。
+let g_decoderRetiring = false;
 let g_rtpDecoderIsInit = false;
 
 // 日志节流：多路并发时 worker 内逐帧 console 的字符串拼接与控制台 I/O 开销明显（音频包/关键帧均逐条打印）。
@@ -50,7 +54,8 @@ let g_isKeyFrameExtracted = false;
 // 按 decodeQueueSize 度量：超阈值丢P帧等关键帧跳到实时点，队列排空后恢复正常解码。
 const REALTIME_DROP_QUEUE_FRAMES = 50; // 待解码队列超过50帧(约2s@25fps)开始丢P帧
 const REALTIME_RESUME_QUEUE_FRAMES = 25; // 队列排空到25帧以内时恢复正常解码
-let g_realtimeDropping = false; // 丢帧状态：丢P帧直到队列排空后的关键帧
+let g_realtimeDropping = false; // 仅代表队列高水位，回落和参考帧是否完整分别判断
+let g_missingReference = false; // 过载确实跳过了参考帧，须等关键帧重新建立依赖链
 let g_realtimeDropCount = 0; // 累计丢弃P帧数
 
 // rtp.handle.worker 丢弃过旧帧后，队列从 GOP 中间开始：等到关键帧再送解码（否则 webcodecs 参考不完整会花屏）

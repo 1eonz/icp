@@ -10,6 +10,7 @@ const canvasLoad = createCanvasLoad();
 /** 清除本路的中间画布，尺寸为零时浏览器可释放底层位图。 */
 export function releaseSurface(player) {
   surfaces.release(player);
+  player.__releaseCanvasSurface = null;
 }
 
 /**
@@ -127,10 +128,12 @@ export function drawVideoFrame(player, videoFrame) {
 
     // 保持旧版大于两倍缩小时的质量设置。RGB 已经完成颜色转换，符合条件时只在最终尺寸上缩放一次。
     if (needsSurface) {
+      // 页端可在两帧之间换回 GL。只登记本模块的归还函数，不能由另一份打包入口单独创建表面池。
+      player.__releaseCanvasSurface = releaseSurface;
       surfaces.draw(player, drawingContext, drawSource, videoWidth, videoHeight, drawX, drawY, drawWidth, drawHeight);
     } else {
       // 切换格式时归还上次借用的原尺寸表面，不能让新画面继续占用旧分辨率的像素。
-      surfaces.release(player);
+      if (player.__releaseCanvasSurface) releaseSurface(player);
       drawingContext.drawImage(drawSource, drawX, drawY, drawWidth, drawHeight);
     }
     if (shrinking) canvasLoad.afterDraw(player, drawingContext, videoWidth, videoHeight);

@@ -1,5 +1,5 @@
 /**
- * 只为 SDK 内部麦克风合并录音。采样回调由浏览器决定块长，编码器另按 160 样本封装，
+ * 为 SDK 内部麦克风和循环广播保留完整录音。采样回调由浏览器决定块长，编码器另按 160 样本封装，
  * 不能把两者当作同一个边界。旧 getRecordData() 仍可随时同步取回全部有符号 16 位样本。
  * 每个块最多保存约两秒的 8 kHz 单声道声音，所有采样严格为零时只记长度，不按听感丢弃弱声。
  */
@@ -95,5 +95,60 @@ export class MicrophoneRecording {
       }
     }
     return result;
+  }
+}
+
+// 广播每包 4096 个样本。最多索引约 262 秒，不为不重复的长文件持续扩大查找表。
+const maxIndexedPackets = 512;
+
+/** 整包生成查找键，找到候选包后还要逐样本确认。键相同绝不能作为音频相同的证据。 */
+function packetKey(packet: Int16Array) {
+  let key = 0;
+  for (let i = 0; i < packet.length; i++) key = (Math.imul(key, 31) + packet[i]!) | 0;
+  return key;
+}
+
+/** 只合并完全相同的波形，单个量化单位的差异和边界零填充也保留。 */
+function sameSamples(previous: Int16Array, packet: Int16Array) {
+  for (let i = 0; i < packet.length; i++) if (previous[i] !== packet[i]) return false;
+  return true;
+}
+
+/**
+ * WAV 和 AMR 每轮都从浏览器采样节点重新交付。每段广播独立保存有序包引用，内部副本不对外借出。
+ * 文件或分包偏移变化时按真实样本增加存储，不能按文件名、轮次或总时长推测内容相同。
+ */
+export class BroadcastRecording {
+  private readonly packets: Int16Array[] = [];
+  private readonly recent = new Map<number, Int16Array>();
+
+  /** 广播节点固定输出 4096 样本，外部改用其它包长时由录音器展开原数组接管。 */
+  get samples() {
+    return this.packets.length * maxInputSamples;
+  }
+
+  /** 返回原包下标。索引淘汰仅影响后续查重，已保存的录音仍可完整同步读取。 */
+  append(packet: Int16Array) {
+    if (packet.length !== maxInputSamples) return -1;
+    const key = packetKey(packet);
+    const candidate = this.recent.get(key);
+    if (candidate && sameSamples(candidate, packet)) return this.packets.push(candidate) - 1;
+    if (!candidate && this.recent.size >= maxIndexedPackets) this.recent.delete(this.recent.keys().next().value!);
+    const copy = packet.slice();
+    this.recent.set(key, copy);
+    return this.packets.push(copy) - 1;
+  }
+
+  /** 每次同步读取都构造一份完整的独立采样序列。 */
+  exportSamples() {
+    if (!this.samples) return null;
+    const output = new Int16Array(this.samples);
+    this.packets.forEach((packet, index) => output.set(packet, index * maxInputSamples));
+    return output;
+  }
+
+  /** 还原外部可独立转移、原地修改的逐包数组。 */
+  expand() {
+    return this.packets.map((packet) => packet.slice());
   }
 }

@@ -1,8 +1,28 @@
 /**
- * 128 只更换解码 Worker 和两端的数据端口。保留页面播放器、收包线程及原 WebSocket。
- * 先准备新解码端，再把收包方切到新端口。同步失败时原会话仍能收发音频，不另发挂断或重连业务消息。
+ * 解码线程加载失败、128 主动降档和 133 自愈耗尽共用一次本地交接。
+ * 保留页面播放器、收包线程及原 WebSocket，绝不以解码失败伪造服务器断线或挂断事件。
  */
-const rebuildDecoderToWasm = (link, sender, reason, pageId) => {
+// 模块下载失败和收到初始配置前线程自行退出，可能都早于 WebSocket 打开。按线程对象去重，
+// 不把临时状态挂在通话号上，避免同号重开时本应正常启动的新线程被错误跳过。
+const unavailableDecoders = new WeakSet();
+
+/**
+ * 模块在执行前被浏览器拒绝时发不出 133。若媒体尚未开通，只记录原线程；
+ * 挂载成功后再从当前连接读取完整配置，避免绕过开通回执或为已经取消的连接启动新线程。
+ * 线程内部已接手的运行错误会阻止冒泡。正常停止会替换 onerror，不与本入口争抢。
+ */
+const watchDecoderLoad = (link, worker) => {
+  worker.onerror = (event) => {
+    if (link.closedByRelease || link.videoDecodeWorker !== worker || unavailableDecoders.has(worker)) return;
+    unavailableDecoders.add(worker);
+    event.preventDefault?.();
+    cloudICP.util.log(undefined, { logLevel: 'error', logMsg: '[W.Decoder] worker unavailable, cid=' + link.cid });
+    if (link.mspPlayConfig) recoverFailedDecoder(link, worker, undefined);
+  };
+};
+
+/** 先准备新解码端，再把收包方切到新端口。同步失败时保留原收包端，未交接的临时资源在此归还。 */
+const rebuildDecoderToWasm = (link, sender, reason, pageId, exhausted = false) => {
   const cid = link.cid;
   const entry = _mediaWssMap.get(cid);
   if (
@@ -10,7 +30,7 @@ const rebuildDecoderToWasm = (link, sender, reason, pageId) => {
     !sender ||
     link.videoDecodeWorker !== sender ||
     (entry && entry.connect !== link) ||
-    link.mspPlayConfig?.decodeMode === 0
+    (!exhausted && link.mspPlayConfig?.decodeMode === 0)
   )
     return;
 
@@ -30,6 +50,7 @@ const rebuildDecoderToWasm = (link, sender, reason, pageId) => {
     decoder = new Worker('js/worker/video.play.worker.js', { type: 'module' });
     channel = new MessageChannel();
     decoder.onmessage = sender.onmessage;
+    watchDecoderLoad(link, decoder);
     decoder.firstDemuxdata = true;
     decoder.firstYuvdata = true;
     decoder.postMessage({ type: ACTION_MSG_TYPE.DATA_TYPE.INIT_MESSAGE_CHANNEL, port: channel.port2 }, [channel.port2]);
@@ -44,6 +65,7 @@ const rebuildDecoderToWasm = (link, sender, reason, pageId) => {
       debug,
     });
     initialized = true;
+    if (link.mediaSubscription) decoder.postMessage(link.mediaSubscription);
     // 自定义采集器可在绑定时同步挂断或重开。此时不再把已废弃的通道交给 RTP 线程。
     if (link.closedByRelease || sender !== link.videoDecodeWorker || entry !== _mediaWssMap.get(cid))
       throw new Error('媒体连接已换代');
@@ -53,7 +75,9 @@ const rebuildDecoderToWasm = (link, sender, reason, pageId) => {
   } catch (error) {
     if (bound && !link.closedByRelease && _mediaWssMap.get(cid) === entry && capture === entry.capture) {
       try {
-        capture.setVideoWorker(sender);
+        // 自愈失败时原线程已退出，临时线程也即将关闭。正常降档失败则继续使用旧线程。
+        if (!exhausted) capture.setVideoWorker(sender);
+        else if (capture.videoWorker === decoder) capture.setVideoWorker(null);
       } catch {
         // 旧采集器也可能已关闭。只清理临时线程，不重新获取设备。
       }
@@ -75,9 +99,53 @@ const rebuildDecoderToWasm = (link, sender, reason, pageId) => {
   link.videoDecodeWorker = decoder;
   link.channel = channel;
   link.mspPlayConfig = config;
-  if (entry) entry.videoDecodeWorker = decoder;
+  replaceDecoderIndexes(link, sender, decoder);
   releaseDecodeAcceleration(link);
-  icpMediaLifecycle.stopMediaWorker(sender, { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP });
+  icpMediaLifecycle.stopMediaWorker(sender, { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP }, 500, undefined, exhausted);
   icpMediaLifecycle.discardUnpublishedVideo(null, null, previousChannel);
   applyDecodeTier(link, decoder, 2);
+};
+
+/** 共享监控也可能通过从窗查询码流。仅替换仍引用原线程的索引，保留同号重开后的对象。 */
+const replaceDecoderIndexes = (link, previous, next) => {
+  for (const item of _mediaWssMap.values()) {
+    if (item.connect === link && item.videoDecodeWorker === previous) item.videoDecodeWorker = next;
+  }
+};
+
+/**
+ * 当前线程已用尽三次内部恢复。每条连接另允许一次原位换线程，沿用原收包线程、上行、播放器和共享窗口。
+ * 连续失败或同步创建失败时撤销已失效的解码引用；后续仍可由原业务正常关闭或重新开通。
+ */
+const recoverFailedDecoder = (link, sender, pageId) => {
+  if (link.closedByRelease || link.videoDecodeWorker !== sender || link.skipDecoderStart) return;
+  // 脚本已接管 onerror 时，浏览器不再把错误冒泡到页端。即使本路尚未登记，也要记住退出通知。
+  // 挂载流程负责跳过死线程，再依据当时的播放器配置决定是否换代；此前挂断不会触发额外建链。
+  if (!link.mspPlayConfig) {
+    unavailableDecoders.add(sender);
+    return;
+  }
+  const entry = _mediaWssMap.get(link.cid);
+  if (link.readyState !== 1 || entry?.connect !== link || !link.rtpHandleWorker) return;
+  if (!link.decoderRestarted) {
+    link.decoderRestarted = true;
+    const reason = unavailableDecoders.has(sender) ? 'worker-unavailable' : 'recovery-exhausted';
+    rebuildDecoderToWasm(link, sender, reason, pageId, true);
+  }
+  if (link.closedByRelease || link.videoDecodeWorker !== sender || entry !== _mediaWssMap.get(link.cid)) return;
+  link.videoDecodeWorker = null;
+  replaceDecoderIndexes(link, sender, null);
+  releaseDecodeAcceleration(link);
+  icpMediaLifecycle.stopMediaWorker(sender, { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP }, 500, undefined, true);
+  icpMediaLifecycle.discardUnpublishedVideo(null, null, link.channel);
+  link.channel = null;
+  // 仅解除仍指向已退出线程的采集端引用，上行的设备、回调与收包线程继续由当前通话持有。
+  if (entry.capture?.videoWorker === sender) {
+    try {
+      entry.capture.setVideoWorker(null);
+    } catch (error) {
+      console.warn('[W.Decoder] 清理解码线程绑定失败', error?.name);
+    }
+  }
+  cloudICP.util.log(pageId, { logLevel: 'error', logMsg: '[W.Decoder] decoder recovery exhausted, cid=' + link.cid });
 };

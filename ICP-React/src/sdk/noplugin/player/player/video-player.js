@@ -2,6 +2,8 @@
 import log from '../utils/log.js';
 import { pageCodecs } from '../../lifecycle/page-codec.ts';
 import { createPlayerRender } from '../render/create.js';
+import { drawPlanarOnCanvas, ensureLocalYuvOutput } from '../render/software-output.js';
+import { releaseHostStyles, useHostStyle } from '../render/host-style.js';
 import { mountedPlayers, playerViews, releasePlayerRender, trackControl } from '../render/ownership.js';
 import { finishPlayerStop } from '../../../bridge/retire-link.ts';
 import { readPcmSamples, pcmBytes } from '../../lifecycle/pcm-input.ts';
@@ -16,6 +18,7 @@ import wasm from 'icp:page-codec';
 import binary from 'icp:page-binary';
 import { instantiatePageCodec } from '../../lifecycle/instantiate-page.ts';
 import PCMPlayer from '../decoder/PCMPlayer.js';
+import { cancelSpeaker, switchOutput } from '../decoder/speaker.js';
 import VideoStreamDecoder from '../decoder/webcodecs.js';
 import { MSP_GLOBAL } from './constants.js';
 import { onceRunner } from '../utils/common.js';
@@ -215,7 +218,8 @@ export class MspPlayer {
     // 全局能力记忆：本浏览器曾对某 codec 熔断（isConfigSupported 误报），
     // 后续呼叫直接 wasm 软解，跳过试错风暴
     const brokenCodecs = (window[MSP_GLOBAL.brokenCodecs] = window[MSP_GLOBAL.brokenCodecs] || []);
-    if (this.useWebcodecs && brokenCodecs.includes(this.videoFormat)) {
+    const formatKey = VideoStreamDecoder.formatKey;
+    if (this.useWebcodecs && brokenCodecs.some((codec) => formatKey(codec) === formatKey(this.videoFormat))) {
       console.warn(
         `[MspPlayer] codec ${this.videoFormat} was circuit-broken before in this browser, using wasm decode directly.`,
       );
@@ -233,8 +237,8 @@ export class MspPlayer {
     }
     if (this.useWebcodecs && !this.audioDecodedInWorker) {
       // 真实浏览器可能在支持查询成功后仍拒绝 configure。保留原有 WASM 回退，已停止的播放器无需重试。
-      this.#initWebCodecsDecoder().catch(() => {
-        if (!this.stopStatus) this.#fallbackToWasmDecode(this.videoFormat);
+      this.#initWebCodecsDecoder().catch((error) => {
+        if (!this.stopStatus) this.#fallbackToWasmDecode(this.videoFormat, error);
       });
     }
     this.rotationAngle = 0;
@@ -450,8 +454,10 @@ export class MspPlayer {
     this.#clearResizeState();
     if (mountedPlayers.get(this.containerBox) === this) mountedPlayers.delete(this.containerBox);
     mountedPlayers.set(containerBox, this);
+    // 同名容器重建时先归还旧节点，不能等最终 stop 才让旧页签恢复原布局。
+    releaseHostStyles(this);
     this.containerBox = containerBox;
-    containerBox.style.position = 'relative';
+    useHostStyle(this, containerBox, 'position', 'relative');
     if (this.statusTextDiv && this.statusTextDiv.parentElement !== containerBox) {
       containerBox.appendChild(this.statusTextDiv);
     }
@@ -584,8 +590,8 @@ export class MspPlayer {
       },
       // 熔断回调：浏览器实际不支持该 codec（isConfigSupported 误报），
       // 切换到 wasm 软解码，避免错误风暴死循环
-      onCircuitBreak: (codec) => {
-        this.#fallbackToWasmDecode(codec);
+      onCircuitBreak: (codec, error) => {
+        this.#fallbackToWasmDecode(codec, error);
       },
     };
     this.webVideoCodecsDecoder = new VideoStreamDecoder(config);
@@ -601,14 +607,16 @@ export class MspPlayer {
    * 切换方式：decodeMode 1→0 后重新 _InitDecoder，wasm 改为内部软解输出 YUV，
    * RTP 数据流不变（仍经 _PushAvcStream 入 wasm），无需重建媒体通道。
    */
-  #fallbackToWasmDecode(codec) {
+  #fallbackToWasmDecode(codec, failure) {
+    if (this.stopStatus || !this.useWebcodecs) return;
     console.warn(
       `[MspPlayer] WebCodecs decoder circuit broken (codec=${codec}), falling back to wasm software decode.`,
     );
     // 全局能力记忆：同一浏览器会话内后续呼叫直接 wasm 软解，跳过试错风暴
     const brokenCodecs = (window[MSP_GLOBAL.brokenCodecs] = window[MSP_GLOBAL.brokenCodecs] || []);
-    if (!brokenCodecs.includes(codec)) {
-      brokenCodecs.push(codec);
+    const key = VideoStreamDecoder.formatKey(codec);
+    if (failure?.name !== 'TimeoutError' && !brokenCodecs.some((item) => VideoStreamDecoder.formatKey(item) === key)) {
+      brokenCodecs.push(key);
     }
     this.showPlayerStatusText(MspPlayer.i18n[this.lang].videoDecodeReadying, 2000);
     try {
@@ -622,6 +630,8 @@ export class MspPlayer {
       }
       this.useWebcodecs = false;
       this.decodeMode = 0;
+      // 浏览器已给旧画布分配 2D 上下文。先尝试换成可接收三平面数据的画布，临时失败仍继续下行。
+      ensureLocalYuvOutput(this);
       if (this.wasmInstance) {
         this.#registerDecoderCallbacks();
       } else {
@@ -733,6 +743,13 @@ export class MspPlayer {
     if (this.stopStatus || (!this.wasmInstance && (0 === type || !this.audioDecodedInWorker))) return; // 同一共享堆可服务多次通话，已退出的播放器拒绝在途回调。
 
     this.#ensureMounted();
+    // 构造成功的 WebglScreen 也可能没有上下文。先确认有实际输出通道，避免在整帧复制或旋转后才丢弃。
+    if (!this.audioDecodedInWorker && !this.useWebcodecs && !ensureLocalYuvOutput(this) && !this.canvasCtx) return;
+    // 仅在 GL 不可用且已取得二维画布时使用临时 VideoFrame。原路径仍按三平面同步上传。
+    if (!this.gl) {
+      if (this.canvasCtx) drawPlanarOnCanvas(this, start, size, width, height, type);
+      return;
+    }
     this.glWidth = width;
     this.glHeight = height;
     let u8s;
@@ -768,7 +785,8 @@ export class MspPlayer {
       const data = finalOutput === start || finalOutput.buffer === start ? finalOutput.slice() : finalOutput;
       this._keptYuv = { data, width: this.glWidth, height: this.glHeight };
     }
-    this.gl.renderImg(this.glWidth, this.glHeight, finalOutput, this.playConfig.videoFitMode);
+    // 旧自定义输出可能返回 undefined。仅在内建 GL 明确拒绝时跳过首帧通知。
+    if (this.gl.renderImg(this.glWidth, this.glHeight, finalOutput, this.playConfig.videoFitMode) === false) return;
     if (this.playerDebug.isSavedReceivedPCM) this.addFrame(output);
     if (false == this.drawFirstImageOver) {
       this.drawFirstImageOver = true;
@@ -850,7 +868,7 @@ export class MspPlayer {
       return;
     }
     try {
-      this.#drawFrame2D(videoFrame);
+      if (!this.canvasCtx.isContextLost?.()) this.#drawFrame2D(videoFrame);
     } finally {
       if (closeFlag) videoFrame?.close();
     }
@@ -1008,6 +1026,7 @@ export class MspPlayer {
   #stopResources(pending) {
     this.stopStatus = true;
     finishPlayerStop([
+      () => cancelSpeaker(this),
       () => this.#saveVideoDebug(),
       () => {
         if (this.playerDebug.isSavedReceivedPCM) this.savePcmChunks();
@@ -1147,29 +1166,7 @@ export class MspPlayer {
    * @param {string} deviceId - 目标设备的ID
    */
   async switchSpeaker(deviceId) {
-    if (!this.pcmPlayer) {
-      console.error('Audio player not initialized.');
-      return;
-    }
-    this.pcmPlayer.destroy();
-    this.pcmPlayer = null;
-
-    try {
-      this.pcmPlayer = new PCMPlayer({
-        inputCodec: this.audioConfig.inputCodec,
-        channels: this.audioConfig.channels,
-        sampleRate: this.audioConfig.sampleRate,
-        flushTime: this.audioConfig.flushTime,
-        deviceId: deviceId,
-        maxDelay: this.audioConfig.maxDelay,
-      });
-
-      if (typeof this.audioConfig.audioVolume === 'number' && this.audioConfig.audioVolume >= 0) {
-        this.pcmPlayer.volume(this.audioConfig.audioVolume);
-      }
-    } catch (error) {
-      console.error('无法切换扬声器:', error);
-    }
+    return switchOutput(this, deviceId);
   }
 
   /**

@@ -35,6 +35,7 @@ async function failAfterDevice(path: string) {
   const slots = new Set<number>();
   const previews: HTMLVideoElement[] = [];
   const box = document.createElement('div');
+  box.style.setProperty('background-color', 'blue', 'important');
   const button = document.createElement('button');
   box.append(button);
   document.body.append(box);
@@ -66,6 +67,7 @@ async function failAfterDevice(path: string) {
 
   try {
     devices.getUserMedia = async () => {
+      if (stage === 'switch') throw new DOMException('模拟新麦克风被拒绝', 'NotAllowedError');
       const stream = context.createMediaStreamDestination().stream;
       streams.push(stream);
       return stream;
@@ -75,7 +77,7 @@ async function failAfterDevice(path: string) {
       const added = append(node);
       if (node instanceof HTMLVideoElement) {
         previews.push(node);
-        if (['preview', 'reopen', 'switch'].includes(stage)) throw failure;
+        if (['preview', 'reopen'].includes(stage)) throw failure;
       }
       return added;
     };
@@ -99,6 +101,9 @@ async function failAfterDevice(path: string) {
       previewElement: box,
       silentConfig: { enable: false },
       onError(message: string, cause: unknown) {
+        // 失败回调内允许立刻重开。此时上一轮预览的黑底必须已归还。
+        if (box.style.backgroundColor !== 'blue' || box.style.getPropertyPriority('background-color') !== 'important')
+          invalid.push('未还原原有预览背景');
         if (cause !== failure) invalid.push('次生异常覆盖了原始错误');
         errors.push(message);
         cases.push({ stage, ...state() });
@@ -120,7 +125,7 @@ async function failAfterDevice(path: string) {
       }
       const recovered = await retry;
       const reopened = state();
-      // 换麦过程中预览失败，新的音轨应释放。原摄像头编码回调归整通所有，仍留给下次切换或挂断。
+      // 新麦克风被拒绝时，原流、预览和编码回调必须全部保持可用，直到真正挂断。
       stage = 'switch';
       const switched = await owner.switchMicrophone('virtual-input');
       const afterSwitch = state();
@@ -142,6 +147,7 @@ async function failAfterDevice(path: string) {
       const replaced = { first, second, order: order.slice(), recorder: !!owner.recorder };
       // 故障版可能直到兜底 stop 才调用旧录音器。仍保留前面的快照，失败点由针对性的断言单独报告。
       await owner.stop().catch(() => invalid.push('挂断时仍持有上一代录音器'));
+      if (box.style.backgroundColor !== 'blue') invalid.push('停止后预览背景未恢复');
       return { cases, errors, invalid, success, recovered, reopened, switched, afterSwitch, replaced, ended: state() };
     } finally {
       await owner.stop();
@@ -229,7 +235,7 @@ if (process.env.ICP_TEST_INTEGRATED === '1') {
       host: true,
     });
     expect(result.switched).toBe(false);
-    expect.soft(result.afterSwitch).toEqual({ ...idle, slots: 1, pointer: true });
+    expect.soft(result.afterSwitch).toEqual(result.reopened);
     expect.soft(result.replaced).toEqual({ first: true, second: true, order: ['stop', 'close'], recorder: false });
     expect(result.success).toBe(3);
     expect(result.ended).toEqual(idle);

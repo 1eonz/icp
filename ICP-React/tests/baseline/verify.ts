@@ -62,7 +62,14 @@ const files = new Map([
   // 只替换解码依赖，使软解、硬解偏好和初始化失败可重现。Worker 消息分发仍执行原文件。
   [
     '/wasm/sdk.js',
-    'export default async () => ({ addFunction(){return 1}, _InitDecoder(){}, _SetWasmLogFlag(){postMessage({testEnd:true})} });',
+    `
+    // 与页端观察同一消息通道，显式记录线程向 WASM 传入的解码方式。标志仅存在于本测试替身。
+    export default async () => ({
+      addFunction() { return 1; },
+      _InitDecoder(native) { postMessage({ testInit: true, native }); },
+      _SetWasmLogFlag() { postMessage({ testEnd: true }); }
+    });
+    `,
   ],
   [
     '/webcodecs.js',
@@ -114,7 +121,7 @@ try {
   await page.goto(origin);
   await page.addScriptTag({ url: '/page.js' });
   assert.deepEqual(errors, []);
-  await checkDecode(page);
+  await checkDecode(page, !!integrated);
   await checkCallbacks(page);
   await checkMedia(page, !!integrated);
   assert.deepEqual(errors, []);
