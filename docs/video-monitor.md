@@ -503,7 +503,7 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 **先分清两只时钟。** [合成源](../ICP-React/vendor/sdk/js/mock-monitor.js#L1032)在页面主线程每次提交一张压缩图，每张图的实时传输协议（RTP）时间戳固定增加 3600。按 90 kHz 换算是 40 ms。如果定时器实际每 45 ms 才执行一次，即使每张都送到了，300 张之后两个时钟仍会相差约 1500 ms。模拟器原起点包含逐路建链时间，严重落后时只重置下一次等待，后面又从老起点计算。
 
-**再看解码器收到的输入。** [realtimeRtpDropDecision](../ICP-React/vendor/sdk/js/worker/video.play.worker.js#L153) 在解码线程中比较实际经过时间和 RTP 进度。原有的保护发现超过 1500 ms 且当前不是关键帧起点时，跳过旧包，等下一个能恢复解码的关键帧。关键帧开始后连同分片透传到帧尾，重新校准起点。等待超时另有原来的退出逻辑。非关键帧可能依赖之前的参考画面，不能任意截一段压缩包当作完整图送进解码器。
+**再看解码器收到的输入。** [realtimeRtpDropDecision](../ICP-React/vendor/sdk/js/worker/video.play.worker.js#L153) 在解码线程中比较实际经过时间和 RTP 进度。原有的保护发现超过 1500 ms 且当前不是关键帧起点时，跳过旧包，等下一个能恢复解码的关键帧。关键帧开始后连同分片透传到帧尾，重新校准起点。等待超过五秒会退出本地跳帧或关键帧续片状态并重置计时锚点，不会在该分支结束 Worker。非关键帧可能依赖之前的参考画面，不能任意截一段压缩包当作完整图送进解码器。
 
 **观察哪里停了。** [连续计时](../ICP-React/tests/e2e/yuv-timing.ts)依次看模拟器送帧、解码线程发出 112、页面收到 112、第三个颜色平面交给 WebGL、页面回 130。比较各阶段相邻两次事件的最大间隔。原 RTP 告警用线程与页面各自的 `performance.timeOrigin` 对齐，可能早于上一张已解码图的提交。切换测试条件的间隙也要看，不能只看稳定段的平均绘制用时。
 
@@ -551,7 +551,9 @@ Chrome [这轮对照](validation.md#软解上传与合成源的两种时钟)里�
 1. 专用收包线程拥有从媒体连接取得的整包。按时标分组，收到 marker 或下一时标时交付上一帧。最后一帧没有 marker 时，从首片收到起等到 33 ms 再尝试交付。浏览器繁忙时定时器可能晚于该值。就绪前不定时轮询，收到当前端口的 11 后先送仍在 200 ms 内的最近 10 包音频，再安排视频。纯语音仍走原 125。
 2. 每个任务最多交付四帧。包数超过 400 时还要看是否已达八帧，或队首停留达到 200 ms。确有积压，或者超过 2,000 包、4 MiB 硬限制时，按整帧丢旧数据，尽量回到 60 包内并保留最新完整分组。单帧自己已超限则不保留残片，等新时标恢复。下一次交付前先发 127，浏览器解码要等关键帧，避免用失效的参考帧拼出花屏。
 3. 发送端通过 `postMessage` 转移独占缓冲，不能再读已经分离的数组。解码线程用 [withCodecInput](../ICP-React/src/sdk/noplugin/lifecycle/worker-codec.ts) 将有效区间写入本代 WASM 堆，同步调用后在 `finally` 归还输入。时标跨过 32 位边界时按短时有符号差计算，`0xfffffff0 → 20` 只有 36 个刻度，即 0.4 ms。
-4. [realtimeRtpDropDecision](../ICP-React/src/sdk/noplugin/decoder/backlog.js) 在墙钟落后超过 1,500 ms 时跳过过时的非关键帧。关键帧从首包放行到 marker。单包帧在同一次调用内就校准墙钟，避免把下一帧错当成前一帧的结尾。丢失 marker 或一直无法识别关键帧时，保留原 5 秒超时判断。
+4. [realtimeRtpDropDecision](../ICP-React/src/sdk/noplugin/decoder/backlog.js) 在解码线程按首片到达收包线程后实际等待是否超过 1,500 ms 及已有解码积压判断是否追赶。墙钟与 RTP 进度差只用于诊断。关键帧从起点放行到 marker，缺 marker 时新时标也会结束上一帧的透传。
+
+**为什么五秒到了还要看时标？** [输入测试](../ICP-React/tests/unit/integrated-video-clock.test.ts)让一张预测帧的首片在开始跳帧后恰好 5,000 ms 到达，尾片在 5,001 ms 到达。首片已丢，尾片不能独自恢复图像。[realtimeRtpInputGuard](../ICP-React/src/sdk/noplugin/decoder/backlog.js)比较相邻 RTP 时标，只在新时标允许超时退出跳帧。没有额外定时器，静默时不会主动关闭线程。参数集和可独立恢复的起点仍单独判断，音频不经过这条视频判断。观察标签 4 是否进入 WASM 输入替身即可验证，放行新时标也不保证立刻解出画面。
 
 可在 `ICP-React` 运行 `npm test -- tests/unit/integrated-transport.test.ts`。其中 430 个分片和下一张预测帧立即到达时仍全部交付，模拟等待超过 200 ms 再到达时才走 127。这里量的是队列与时标，不能用这个实验估算网络延迟。
 

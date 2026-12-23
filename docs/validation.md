@@ -6,6 +6,18 @@
 
 ## 本轮音视频验收
 
+### 预测帧分片跨过五秒
+
+2026-12-24 本机，基线 `2ec1a39`。在 `ICP-React/` 运行 `npm test -- tests/unit/integrated-video-clock.test.ts tests/unit/integrated-transport.test.ts`。新增两例在修改前均失败，PT 102 和 104 送入原生函数替身的包标签均为 `[1, 4, 5]`，4 是缺首片的尾片。修改后均为 `[1, 5]`，跳过 3 包，PCMA 标签 253 交付一次。两文件 36 项通过。这里用可控时钟复现输入边界，未用真实设备制造丢片。
+
+- `npm run check` 通过，含 83 文件 596 项单测、91 份输入和 3 套 15 份历史消息表。`npm run build`、`npm run verify:demo` 核对 3 个页面、70 个锁定文件和 80 项整站回执。
+- `npm run build:integrated`、`npm run verify:integrated` 得到 `integrated-ba84505971e9629f6e40`。相对原锁仍为 37 项中的 8 项不同。对比观察版 `4955704626d69d41bef3` 的两份 sdk.json，只有 `sdk/multi/js/worker/video.play.worker.js` 不同。回退时整套切回观察版。
+- `npm run verify:wasm-sessions` 与 `npm run test:wasm-sessions` 通过。页端、线程每组 48 个音频和 15 个视频输出。51,000 包对照中输入区申请次数为 51,000 和 1，属于已有优化。
+- Chrome 159.0.8154.113、Firefox 162.0 串行，各启用 `$env:ICP_HEVC_LONG_GOP = '1'` 并设置 `$env:ICP_BROWSER` 为 `chrome` 或 `firefox`，执行 `npm run test:integrated -- --grep 'H.265 长关键帧间隔|多路语音独立送包|降级'`，各通过 7 项。含两种上行回退、三种语音负载和两组 [H.265 软解](media-review.md#h265-长关键帧间隔的软解对照)。每组 25 fps、536 张、539 包，90 kHz 步进 3600 或 3000，耗时 21,441～21,450 ms，均收到 535 张，灰度异常 0，停止确认完成。最后一张没有后继时标。这些用例未注入上述跨时限尾片。
+- Chrome 另在独立进程设置 `$env:ICP_BROWSER = 'chrome'` 后执行常规 `npm run test:integrated -- --trace=off`，50 项通过、16 路 1080p 独立显示因可提交余量 5,485 MiB 低于 6,656 MiB 跳过。专项与常规有重叠。机器物理内存 16,347 MiB，`npm run test:wall16 -- --integrated --preflight` 报可提交余量 5,679 MiB，低于 10,240 MiB，退出码 2。未运行完整 16 路、真实平台、设备或八小时长稳。
+
+### 第一阶段观察版
+
 **组合版 `integrated-4955704626d69d41bef3`。** [音视频评审与验证](media-review.md)集中列出 14 项处理结果、原生编解码复编、语音归属、积压误判、换代交接、窗口绘制、逐路复测与限制。监控恢复和并发启动的设计对照见下节。旧版记录保留当时的清单与环境，各次试验不跨版本拼接为一次验收。
 
 ## 监控断线与多路启动

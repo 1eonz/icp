@@ -81,7 +81,7 @@ function passKeyFramePacket(packet, complete, nowMs) {
 
 /**
  * waitMs 来自首片进入 RTP 线程至解码端收包的实际等待。单帧各片共用一次决策，避免送了一半才截断。
- * 已丢过预测帧时即使等待回落也要等独立画面。五秒超时沿用既有的强制退出，不要求上级重新呼叫。
+ * 已丢过预测帧时即使等待回落也要等独立画面。五秒兜底只在新时标退出本地跳帧并重置计时锚点，不关闭 Worker。
  */
 function realtimeRtpDropDecision(
   packet,
@@ -89,6 +89,7 @@ function realtimeRtpDropDecision(
   role = videoPacketRole(packet),
   nowMs = performance.now(),
   overloaded = false,
+  firstInFrame = true,
 ) {
   const complete = !!(packet[1] & 128);
   if (g_realtimePassKeyFrame) {
@@ -102,7 +103,9 @@ function realtimeRtpDropDecision(
     passKeyFramePacket(packet, complete, nowMs);
     return false;
   }
-  if (g_realtimeSkipToKey && nowMs - g_realtimeSkipStartMs > RTP_PROCESS_SKIP_TIMEOUT_MS) {
+  // 暂停或调度延迟可能让同一帧的分片跨过期限。首片已丢时放行尾片会把残缺数据送入 WASM。
+  // 仅限制超时放行，仍允许同一时标的参数集和真正的随机访问起点按各自规则通过。
+  if (firstInFrame && g_realtimeSkipToKey && nowMs - g_realtimeSkipStartMs > RTP_PROCESS_SKIP_TIMEOUT_MS) {
     g_realtimeSkipToKey = false;
     g_wallAnchorMs = 0;
     return false;
@@ -163,7 +166,7 @@ function realtimeRtpInputGuard(packet, receivedAtMs) {
     }
     overloaded = adaptiveFrameSampleCalculate(timestamp, role);
   }
-  return realtimeRtpDropDecision(packet, waitMs, role, nowMs, overloaded);
+  return realtimeRtpDropDecision(packet, waitMs, role, nowMs, overloaded, first);
 }
 
 /**

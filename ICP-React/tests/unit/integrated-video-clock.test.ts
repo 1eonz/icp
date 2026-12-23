@@ -142,6 +142,23 @@ test.each([102, 104] as const)('PT %i 排队超过 1.5 秒按整帧丢弃，参�
   expect(stream.read()).toEqual({ skips: 3, waiting: false, passed: false });
 });
 
+/** 已丢首片后，即使线程在尾片到达前暂停，也只能从下一张图恢复。用包标签直接核对送入 WASM 的内容。 */
+test.each([102, 104] as const)('PT %i 等待恰满五秒仍跳过预测帧，跨过期限的同帧尾片不能单独入堆', (pt) => {
+  const stream = makeStream(pt);
+  const { key, predicted } = pictures[pt];
+  stream.send(0, key, 1);
+  stream.send(3600, predicted, 2, 40, 1501);
+  // 分片单元的开始位和结束位分别放在两包中。两种编码都使用预测图像类型 1。
+  stream.send(7200, pt === 102 ? [0x7c, 0x81] : [98, 1, 0x81], 3, 5000, 1, false);
+  expect(stream.read().waiting).toBe(true);
+  stream.audio();
+  stream.send(7200, pt === 102 ? [0x7c, 0x41] : [98, 1, 0x41], 4, 1, null);
+  stream.send(10800, predicted, 5);
+  expect(stream.frames).toEqual([1, 5]);
+  expect(stream.sound).toEqual([253]);
+  expect(stream.read()).toEqual({ skips: 3, waiting: false, passed: false });
+});
+
 test.each([102, 104] as const)('PT %i 同一帧排到一半慢下来不能从中间截断，参考缺失超时仍按旧时限退出', (pt) => {
   const stream = makeStream(pt);
   const { key, predicted } = pictures[pt];
