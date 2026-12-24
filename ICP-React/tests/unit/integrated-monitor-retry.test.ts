@@ -109,6 +109,36 @@ test('16 路中一路三次重建均失败只释放原 cid，另外 15 路继续
   await drained();
 });
 
+/** 重建中尚未出图仍按原计时器判断。出图后的呼叫表查询可以持续数秒，此时解码耗尽也必须可见。 */
+test.each([false, true])('监控重建已出首帧 %s，解码失败区分重试与已交付的画面', async (shown) => {
+  const { request, open, workers, interrupt, callbacks, sdk, links, context, release } = monitorWall();
+  const cid = '008';
+  const notify = vi.fn();
+  callbacks[4] = notify;
+  await open(request(cid));
+  await interrupt(cid);
+  await workers[2]!.send({ type: 5, cid });
+  await vi.advanceTimersByTimeAsync(0);
+  // 首画后故意推迟呼叫表查询，检验等待上级回包时解码器失败不会被当成尚未出图。
+  context.cloudICP.util.callStatusMgr = {};
+  if (shown) {
+    await workers[3]!.send({ type: 112, seq: 1, data: new Uint8Array(6), size: 6, width: 2, height: 2 });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  const current = links.get(cid)!;
+  expect(current.connect.mediaRebuildProbe).toBeTruthy();
+  await current.connect.videoDecodeWorker.send({ type: 133, cid });
+  await current.connect.videoDecodeWorker.send({ type: 133, cid });
+  expect(notify).toHaveBeenCalledTimes(shown ? 1 : 0);
+  expect(release).not.toHaveBeenCalled();
+  expect(links.get(cid)).toBe(current);
+  sdk.closeMspPlayerAndDom(cid);
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(release).not.toHaveBeenCalled();
+  expect(links.size).toBe(0);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 /** 开通后异常与开通前握手失败都已收到 3003。只要共享线程确认仍在通话，就使用原 SSRC 和 cid。 */
 const interruptedPhases = ['已开通', '握手失败', '收包脚本加载失败', '收包线程运行异常'];
 test.each(interruptedPhases)('同号媒体恢复后上级仍按初始编号关闭，断在%s', async (phase) => {

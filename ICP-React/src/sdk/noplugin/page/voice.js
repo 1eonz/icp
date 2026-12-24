@@ -1,5 +1,57 @@
 /** 语音点呼、组呼、换权与复用采集器。任何异步开麦先记录本代，迟到的上行数据不得交给同号新通话。 */
 (() => {
+  // 相同的采集器可能被 2045 再次初始化。错误回调早于 init 结算，只暂存可公开的原因；
+  // 是否还属于当前通话必须等原开通或换权检查完成后判断，不能直接在 onError 里通知上级。
+  const voiceInitReasons = new WeakMap();
+
+  /** 只使用已知设备错误类别和 SDK 原有的固定提示。设备名、地址及宿主异常正文均不进入上级事件。 */
+  function voiceErrorReason(error, message) {
+    switch (error?.name) {
+      case 'NotAllowedError':
+        return '用户拒绝访问媒体设备';
+      case 'NotFoundError':
+        return '未找到指定的媒体设备';
+      case 'OverconstrainedError':
+      case 'ConstraintNotSatisfiedError':
+        return '无法满足指定的媒体约束';
+    }
+    if (message === '资源文件加载失败') return message;
+    return '语音采集初始化失败';
+  }
+
+  /** 采集器构造时也可能报告环境错误，此时实例尚未交付，后续通过 ifEnvironmentOk 确认。 */
+  function recordVoiceError(capture, message, error) {
+    const reason = voiceErrorReason(error, message);
+    if (capture && voiceInitReasons.has(capture)) voiceInitReasons.set(capture, reason);
+    console.error('[voice] 语音采集错误', reason);
+  }
+
+  /** 各路仍在原 await 处等待同一个初始化结果，保持设备约束、采样率和旧宿主的同步调用顺序。 */
+  function initializeVoiceInput(capture) {
+    voiceInitReasons.set(capture, undefined);
+    return capture.init({
+      video: false,
+      audio: getMicAudioConstraintsSafe(
+        cloudICP.dispatch.device.audioDevices.length > 0 ? { sampleRate: 8000, channels: 1 } : false,
+      ),
+      videoConstraints: {
+        width: { ideal: cloudICP.dispatch.device.width || 1280 },
+        height: { ideal: (cloudICP.dispatch.device.width * 9) / 16 || 720 },
+        frameRate: { ideal: cloudICP.dispatch.device.frameRate || 30 },
+      },
+      facingMode: 'user',
+    });
+  }
+
+  /** 仅由通过代次检查的请求领取原因。旧包装成功可无返回值，实际浏览器环境不支持时也会提前返回。 */
+  function finishVoiceInput(capture, initialized, error) {
+    const reason = voiceInitReasons.get(capture);
+    voiceInitReasons.delete(capture);
+    if (capture.ifEnvironmentOk === false) return '浏览器不支持 getUserMedia API';
+    if (initialized === false) return reason || voiceErrorReason(error);
+    return null;
+  }
+
   /** 组呼接通。讲话人只创建上行采集时可合法返回空播放器，连接必须继续保留给后续换权。 */
   ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_1006 = async function (_mediaSDKServerWs, value, mspPlayConfig) {
     let MspPlayer = null;
@@ -21,7 +73,7 @@
         },
         // 处理错误
         onError: (message, error) => {
-          console.error('采集错误:', message, error);
+          recordVoiceError(VideoCapture, message, error);
         },
         // 处理成功
         onSuccess: (message) => {
@@ -40,25 +92,21 @@
       });
       // 初始化并开始采集
       if (_mediaSDKServerWs.checkOpening?.(VideoCapture) === false) return null;
-      await VideoCapture.init({
-        video: false,
-        audio: getMicAudioConstraintsSafe(
-          cloudICP.dispatch.device.audioDevices.length > 0
-            ? {
-                sampleRate: 8000,
-                channels: 1,
-              }
-            : false,
-        ),
-        videoConstraints: {
-          width: { ideal: cloudICP.dispatch.device.width || 1280 },
-          height: { ideal: (cloudICP.dispatch.device.width * 9) / 16 || 720 },
-          frameRate: { ideal: cloudICP.dispatch.device.frameRate || 30 },
-        },
-        facingMode: 'user', // 使用前置摄像头
-      });
+      let initialized = false;
+      let failure;
+      try {
+        initialized = await initializeVoiceInput(VideoCapture);
+      } catch (error) {
+        failure = error;
+      }
 
       if (_mediaSDKServerWs.checkOpening?.() === false) return null;
+      const desc = finishVoiceInput(VideoCapture, initialized, failure);
+      if (desc) {
+        // 1006 只有上行，原等待表要求登记采集器才保留连接。通知同步挂断时不能再写回旧对象。
+        notifyLocalMediaFailure({ cid: value.cid, desc });
+        if (_mediaSDKServerWs.checkOpening?.() === false || _mediaSDKServerWs.closedByRelease) return null;
+      }
       const wssObj = {
         cid: value['cid'],
         grpid: value['grpid'],
@@ -74,7 +122,7 @@
       _mediaWssMap.set(value['cid'], wssObj);
       // 静默生产端门控 + 入 map 后再启动：通道不可发时不编码、断连时 onclose 可停止计时器
       icpMediaLifecycle.bindCaptureSendGate(VideoCapture, value['cid'], _mediaWssMap);
-      VideoCapture.start();
+      if (!desc) VideoCapture.start();
     } else {
       // 初始化 MspPlayer
       MspPlayer = new window.MspPlayer({
@@ -166,7 +214,7 @@
         },
         // 处理错误
         onError: (message, error) => {
-          console.error('采集错误:', message, error);
+          recordVoiceError(VideoCapture, message, error);
         },
         // 处理成功
         onSuccess: (message) => {
@@ -185,29 +233,23 @@
       });
       // 初始化并开始采集
       const finishOpening = icpMediaLifecycle.observeVoiceOpening(voiceEntry, VideoCapture, true);
+      let initialized = false;
+      let failure;
       try {
-        await VideoCapture.init({
-          video: false,
-          audio: getMicAudioConstraintsSafe(
-            cloudICP.dispatch.device.audioDevices.length > 0
-              ? {
-                  sampleRate: 8000,
-                  channels: 1,
-                }
-              : false,
-          ),
-          videoConstraints: {
-            width: { ideal: cloudICP.dispatch.device.width || 1280 },
-            height: { ideal: (cloudICP.dispatch.device.width * 9) / 16 || 720 },
-            frameRate: { ideal: cloudICP.dispatch.device.frameRate || 30 },
-          },
-          facingMode: 'user', // 使用前置摄像头
-        });
+        initialized = await initializeVoiceInput(VideoCapture);
       } catch (error) {
-        finishOpening(undefined);
-        throw error;
+        failure = error;
       }
       if (!finishOpening(_mediaWssMap.get(value.cid))) return;
+      const desc = finishVoiceInput(VideoCapture, initialized, failure);
+      if (desc) {
+        // 临时采集器尚未接管话权。失败时保留原来的下行和已有上行，不停用仍能工作的播放器。
+        VideoCapture.stop();
+        if (_mediaWssMap.get(value.cid) === voiceEntry && !voiceEntry.connect.closedByRelease) {
+          notifyLocalMediaFailure({ cid: value.cid, desc });
+        }
+        return;
+      }
       if (_mediaWssMap.has(value['cid'])) {
         let obj = _mediaWssMap.get(value['cid']);
         obj['capture']?.stop();
@@ -290,7 +332,7 @@
       },
       // 处理错误
       onError: (message, error) => {
-        console.error('采集错误:', message, error);
+        recordVoiceError(VideoCapture, message, error);
       },
       // 处理成功
       onSuccess: (message) => {
@@ -360,32 +402,23 @@
     (async () => {
       try {
         const finishOpening = icpMediaLifecycle.observeVoiceOpening(wssObj, VideoCapture, false);
+        let initialized = false;
+        let failure;
         try {
-          await VideoCapture.init({
-            video: false,
-            audio: getMicAudioConstraintsSafe(
-              cloudICP.dispatch.device.audioDevices.length > 0
-                ? {
-                    sampleRate: 8000,
-                    channels: 1,
-                  }
-                : false,
-            ),
-            videoConstraints: {
-              width: { ideal: cloudICP.dispatch.device.width || 1280 },
-              height: { ideal: (cloudICP.dispatch.device.width * 9) / 16 || 720 },
-              frameRate: { ideal: cloudICP.dispatch.device.frameRate || 30 },
-            },
-            facingMode: 'user', // 使用前置摄像头
-          });
+          initialized = await initializeVoiceInput(VideoCapture);
         } catch (error) {
-          finishOpening(undefined);
-          throw error;
+          failure = error;
         }
         if (!finishOpening(_mediaWssMap.get(value.cid))) return;
+        const desc = finishVoiceInput(VideoCapture, initialized, failure);
+        // 下行已交给连接，只阻止失败的上行启动。保留同一采集器供下一次 2045 显式重试。
+        if (desc) {
+          notifyLocalMediaFailure({ cid: value.cid, desc });
+          return;
+        }
         VideoCapture.start();
       } catch (e) {
-        console.error('[hanndleData_2003_2007] VideoCapture.init failed:', e);
+        console.error('[hanndleData_2003_2007] 语音采集启动异常', e?.name);
       }
     })();
 
@@ -401,31 +434,20 @@
 
       // 重新初始化采集器
       const finishOpening = icpMediaLifecycle.observeVoiceOpening(voiceEntry, VideoCapture, false);
+      let initialized = false;
+      let failure;
       try {
-        await VideoCapture.init({
-          video: false,
-          audio: getMicAudioConstraintsSafe(
-            cloudICP.dispatch.device.audioDevices.length > 0
-              ? {
-                  sampleRate: 8000,
-                  channels: 1,
-                }
-              : false,
-          ),
-          videoConstraints: {
-            width: { ideal: cloudICP.dispatch.device.width || 1280 },
-            height: { ideal: (cloudICP.dispatch.device.width * 9) / 16 || 720 },
-            frameRate: { ideal: cloudICP.dispatch.device.frameRate || 30 },
-          },
-          facingMode: 'user',
-        });
-
-        // 再启动采集
+        initialized = await initializeVoiceInput(VideoCapture);
       } catch (error) {
-        finishOpening(undefined);
-        throw error;
+        failure = error;
       }
       if (!finishOpening(_mediaWssMap.get(value.cid))) return;
+      const desc = finishVoiceInput(VideoCapture, initialized, failure);
+      // 2045 在原采集器上操作，失败后的轨道和编码回滚由 init 自己负责，不能关掉下一次重开的资源。
+      if (desc) {
+        notifyLocalMediaFailure({ cid: value.cid, desc });
+        return;
+      }
       VideoCapture.start();
     }
   };

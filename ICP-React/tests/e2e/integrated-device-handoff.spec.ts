@@ -56,6 +56,7 @@ async function switchInput(path: string) {
   const first = inputs[0]!.audio;
   const second = inputs[1]!.audio;
   const requestedVideo: boolean[] = [];
+  const requestedAudio: (ConstrainDOMString | undefined)[] = [];
   let picture = 0;
   let audio = 0;
   let voiced = 0;
@@ -68,6 +69,7 @@ async function switchInput(path: string) {
     showToast: false,
     ssrcVideo: 801,
     ssrcAudio: 802,
+    microphoneDeviceId: 'previous',
     audioOutputFormat: 0,
     silentConfig: { enable: false },
     onError() {
@@ -119,8 +121,11 @@ async function switchInput(path: string) {
       ['denied', 'next'].map((deviceId) => ({ kind: 'audioinput', deviceId }) as MediaDeviceInfo);
     devices.getUserMedia = async (options) => {
       requestedVideo.push(!!options?.video);
+      requestedAudio.push(typeof options?.audio === 'object' ? options.audio.deviceId : undefined);
       if (options?.video) return new MediaStream([first, video]);
       if (requestedVideo.length === 2) throw new DOMException('模拟换麦未授权', 'NotAllowedError');
+      // 挂断后的重新申请使用新合成轨，不能把已经结束的第二条轨道交还给采集器。
+      if (requestedVideo.length > 3) return clock.createMediaStreamDestination().stream;
       return new MediaStream([second]);
     };
     await clock.resume();
@@ -156,9 +161,15 @@ async function switchInput(path: string) {
     await sending;
     const stopped = { audio, markers };
     await new Promise((resolve) => setTimeout(resolve, 200));
+    // 从浏览器收到的约束检查同一实例重开。临时指定设备只覆盖本次申请，之后仍沿用换麦结果。
+    for (const choice of [true, { deviceId: { exact: 'override' } }, true]) {
+      if (!(await capture.init({ video: false, audio: choice }))) throw new Error('换麦后重新初始化失败');
+      await capture.stop();
+    }
     return {
       connected,
       requestedVideo,
+      requestedAudio,
       errors,
       stopped: {
         quiet: stopped.audio === audio && stopped.markers === markers,
@@ -306,7 +317,8 @@ if (process.env.ICP_TEST_INTEGRATED === '1') {
         paused: true,
         originalClosed: true,
       },
-      requestedVideo: [true, false, false],
+      requestedVideo: [true, false, false, false, false, false],
+      requestedAudio: ['previous', 'denied', 'next', 'next', 'override', 'next'].map((exact) => ({ exact })),
       errors: [],
       stopped: { quiet: true, tracks: ['ended', 'ended', 'ended'], closed: true, attached: 0, pointer: null },
     });
@@ -324,5 +336,383 @@ if (process.env.ICP_TEST_INTEGRATED === '1') {
       count: 4,
       live: false,
     });
+  });
+}
+
+/**
+ * P3-4 的独立复测。加载组合件的真实采集和编码逻辑，仅替换浏览器设备提供者。
+ * 每次申请返回新的合成轨，用非零常量区分麦克风样本和零样本占位，不向声卡或网络输出。
+ */
+async function observeMutedHandoff({ path, wrapped }: { path: string; wrapped: boolean }) {
+  type Input = Capture & { processAudioStream(): Promise<void> };
+  const { VideoCapture } = (await import(path)) as { VideoCapture: new (options: object) => Input };
+  const devices = navigator.mediaDevices;
+  const request = devices.getUserMedia;
+  const enumerate = devices.enumerateDevices;
+  const clock = new AudioContext();
+  const inputs: { marker: ConstantSourceNode; output: MediaStreamAudioDestinationNode }[] = [];
+  let packets = 0;
+  let voiced = 0;
+  let invalid = 0;
+  let calls = 0;
+  const capture = new VideoCapture({
+    showToast: false,
+    audioOutputFormat: 0,
+    ssrcAudio: 123,
+    silentConfig: { enable: false },
+    /** 固定 12 字节 RTP 头和 160 字节 PCMU。只统计本路音频，格式异常单计，不能当作静音通过。 */
+    onData(data: Uint8Array | ArrayBuffer) {
+      const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+      if (
+        bytes.length !== 172 ||
+        bytes[0] !== 0x80 ||
+        (bytes[1]! & 127) !== 0 ||
+        new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(8) !== 123
+      ) {
+        invalid++;
+        return;
+      }
+      packets++;
+      // PCMU 存在正零和负零，任一样本去掉符号位后不等于 127 就表示该包含信号。
+      if (bytes.subarray(12).some((byte) => (byte & 127) !== 127)) voiced++;
+    },
+  });
+
+  /** 给异步录音节点留出初始化时间。未建立有效信号或换麦后始终没有就绪都应单独报错。 */
+  async function waitForInput(ready: () => boolean, stage: string) {
+    const deadline = performance.now() + 6000;
+    while (!ready()) {
+      if (performance.now() >= deadline)
+        throw new Error(stage + '超时 ' + JSON.stringify({ packets, voiced, invalid }));
+      await new Promise((done) => setTimeout(done, 20));
+    }
+  }
+
+  try {
+    devices.enumerateDevices = async () => [{ kind: 'audioinput', deviceId: 'next' } as MediaDeviceInfo];
+    devices.getUserMedia = async () => {
+      const output = clock.createMediaStreamDestination();
+      const marker = clock.createConstantSource();
+      inputs.push({ marker, output });
+      marker.offset.value = 0.25;
+      marker.connect(output);
+      marker.start();
+      return output.stream;
+    };
+    if (wrapped) {
+      // 宿主只记录调用并转调 SDK，绝不自行启动录音或恢复采集。两组唯一差异是入口函数身份。
+      const original = capture.processAudioStream.bind(capture);
+      capture.processAudioStream = async () => {
+        calls++;
+        return original();
+      };
+    }
+    await clock.resume();
+    if (!(await capture.init({ video: false, audio: true }))) throw new Error('合成麦克风初始化失败');
+    await capture.start();
+    await waitForInput(() => capture.recorder?.status === 'recording' && voiced >= 2, '初始信号');
+    capture.pauseAudio(0);
+    const before = capture.recorder?.status;
+    const atPause = voiced;
+    const switched = await capture.switchMicrophone('next');
+    await waitForInput(() => ['paused', 'recording'].includes(capture.recorder?.status ?? ''), '换麦后录音器');
+    // 从发出暂停起就检查非静音包，另要求交接完成后持续有占位包，避免采集彻底中断时误通过。
+    const atReady = packets;
+    await new Promise((done) => setTimeout(done, 1200));
+    const during = { packets: packets - atReady, voiced: voiced - atPause, status: capture.recorder?.status };
+    const atResume = voiced;
+    capture.pauseAudio(1);
+    await waitForInput(() => voiced >= atResume + 2, '恢复信号');
+    const resumed = capture.recorder?.status;
+    await capture.stop();
+    const stopped = packets;
+    await new Promise((done) => setTimeout(done, 100));
+    const ended = inputs.map(({ output }) => output.stream.getAudioTracks()[0]?.readyState);
+    return { before, switched, calls, during, resumed, ended, late: packets - stopped, invalid };
+  } finally {
+    devices.getUserMedia = request;
+    devices.enumerateDevices = enumerate;
+    try {
+      await capture.stop();
+    } finally {
+      for (const { marker, output } of inputs) {
+        marker.stop();
+        marker.disconnect();
+        for (const track of output.stream.getTracks()) track.stop();
+      }
+      await clock.close();
+    }
+  }
+}
+
+/** P2-8 通过原方法观察同步异常。分别执行读写，避免第一处抛错后漏测另一处。 */
+async function observeStoppedVolume(path: string) {
+  const { MspPlayer } = (await import(path)) as { MspPlayer: new (options: object) => Player };
+  const player = new MspPlayer({
+    audioDecodedInWorker: true,
+    playerConfig: { mediaMode: { audio: true, video: false } },
+  });
+  /** 区分返回错误对象和同步抛出，测试只回传类型，不将本地异常原文写入报告。 */
+  function observe(call: () => unknown) {
+    try {
+      const result = call();
+      return { threw: false, type: result instanceof Error ? 'Error' : typeof result };
+    } catch (error) {
+      return { threw: true, type: error instanceof Error ? error.name : 'unknown' };
+    }
+  }
+  const inspect = () => [observe(() => player.volume(0.5)), observe(() => player.getVolume())];
+  const active = inspect();
+  player.stop();
+  return { active, stopped: inspect(), released: player.pcmPlayer === null };
+}
+
+/**
+ * 在合成摄像头已送出一帧之后令逐帧读取失败。先从真实原生写端送入可辨识的测试包，
+ * 再由真实画布、页端 WASM 和同一视频轨接管。这里只读取 RTP 头及交付对象类型，不向外发送。
+ */
+async function recoverCameraPipe(path: string) {
+  type Camera = Capture & {
+    processVideoStream(): Promise<void>;
+    HardEncodeVideoStream: () => TransformStream;
+    fallbackVideoEl: HTMLVideoElement | null;
+    fallbackTimerId: number | null;
+  };
+  const { VideoCapture } = (await import(path)) as { VideoCapture: new (options: object) => Camera };
+  const source = document.createElement('canvas');
+  source.width = 160;
+  source.height = 96;
+  const brush = source.getContext('2d')!;
+  const track = source.captureStream(25).getVideoTracks()[0]!;
+  const originalProcessor = Object.getOwnPropertyDescriptor(window, 'MediaStreamTrackProcessor');
+  const originalEncoder = Object.getOwnPropertyDescriptor(window, 'VideoEncoder');
+  const request = navigator.mediaDevices.getUserMedia;
+  const packets: { sequence: number; timestamp: number; last: boolean; buffer: boolean; video: boolean }[] = [];
+  let requests = 0;
+  let opened = 0;
+  let errors = 0;
+  let paints = 0;
+  const timer = setInterval(() => {
+    brush.fillStyle = paints++ % 2 ? '#123456' : '#f2cd89';
+    brush.fillRect(0, 0, source.width, source.height);
+  }, 40);
+  const capture = new VideoCapture({
+    showToast: false,
+    ssrcVideo: 89,
+    dataFormat: 'H264',
+    onError() {
+      errors++;
+    },
+    /** 旧原生写端交付独占 ArrayBuffer，软编码接管不能改变其形态、同步源、帧尾或原时钟。 */
+    onData(packet: ArrayBuffer | Uint8Array) {
+      const view =
+        packet instanceof ArrayBuffer
+          ? new DataView(packet)
+          : new DataView(packet.buffer, packet.byteOffset, packet.byteLength);
+      packets.push({
+        sequence: view.getUint16(2),
+        timestamp: view.getUint32(4),
+        last: !!(view.getUint8(1) & 128),
+        buffer: packet instanceof ArrayBuffer,
+        video: (view.getUint8(1) & 127) === 102 && view.getUint32(8) === 89,
+      });
+    },
+  });
+  try {
+    navigator.mediaDevices.getUserMedia = async () => {
+      requests++;
+      return new MediaStream([track]);
+    };
+    Object.defineProperty(window, 'VideoEncoder', {
+      configurable: true,
+      value: { isConfigSupported: async () => ({ supported: true }) },
+    });
+    // 故障固定发生在第一帧写完之后。提前释放写锁，确保观察到的失败来自读取管道。
+    Object.defineProperty(window, 'MediaStreamTrackProcessor', {
+      configurable: true,
+      value: class {
+        readable = {
+          cancel: async () => {},
+          pipeThrough: () => ({
+            async pipeTo(target: WritableStream) {
+              opened++;
+              const writer = target.getWriter();
+              try {
+                const bytes = new Uint8Array([0, 0, 0, 1, 101, 11, 12]);
+                await writer.write({ byteLength: bytes.length, copyTo: (out: Uint8Array) => out.set(bytes) });
+              } finally {
+                writer.releaseLock();
+              }
+              throw new Error('模拟逐帧读取中断');
+            },
+          }),
+        };
+      },
+    });
+    capture.HardEncodeVideoStream = () => new TransformStream();
+    if (!(await capture.init({ audio: false, video: true }))) throw new Error('合成摄像头初始化失败');
+    await capture.processVideoStream();
+    const deadline = performance.now() + 6000;
+    while (packets.filter((p) => p.last).length < 4 && performance.now() < deadline) {
+      await new Promise((done) => setTimeout(done, 20));
+    }
+    const running = track.readyState === 'live' && capture.fallbackTimerId != null && !!capture.fallbackVideoEl;
+    const times = packets.filter((p) => p.last).map((p) => p.timestamp);
+    const ordered = packets.every((p, index) => p.sequence === index && p.buffer && p.video);
+    await capture.stop();
+    const count = packets.length;
+    await new Promise((done) => setTimeout(done, 120));
+    return {
+      requests,
+      opened,
+      running,
+      errors,
+      ordered,
+      times: times.slice(0, 4),
+      stopped: track.readyState === 'ended' && !capture.fallbackVideoEl && capture.fallbackTimerId == null,
+      late: packets.length - count,
+    };
+  } finally {
+    clearInterval(timer);
+    navigator.mediaDevices.getUserMedia = request;
+    if (originalProcessor) Object.defineProperty(window, 'MediaStreamTrackProcessor', originalProcessor);
+    else Reflect.deleteProperty(window, 'MediaStreamTrackProcessor');
+    if (originalEncoder) Object.defineProperty(window, 'VideoEncoder', originalEncoder);
+    else Reflect.deleteProperty(window, 'VideoEncoder');
+    await capture.stop();
+    track.stop();
+  }
+}
+
+/**
+ * 模拟已经授权的麦克风在创建音频上下文时故障。用真实 WASM 观察零样本占位，
+ * 恢复浏览器构造器后复用原轨重新打开，不能重申请设备或在成功后继续发送双路。
+ */
+async function recoverMicNode(path: string) {
+  type Input = Capture & {
+    processAudioStream(): Promise<void>;
+    silentAudioTimerId: number | null;
+    _audioSilentActive: boolean;
+  };
+  const { VideoCapture } = (await import(path)) as { VideoCapture: new (options: object) => Input };
+  const Native = window.AudioContext;
+  const clock = new Native();
+  const output = clock.createMediaStreamDestination();
+  const source = clock.createConstantSource();
+  source.offset.value = 0.25;
+  source.connect(output);
+  source.start();
+  const track = output.stream.getAudioTracks()[0]!;
+  const request = navigator.mediaDevices.getUserMedia;
+  let requests = 0;
+  let total = 0;
+  let voiced = 0;
+  let invalid = 0;
+  const capture = new VideoCapture({
+    audioSourceType: 'mic',
+    showToast: false,
+    ssrcAudio: 67,
+    audioOutputFormat: 0,
+    silentConfig: { enable: true },
+    /** 短包、错误载荷类型或错误话路都不得算作正常占位。 */
+    onData(data: Uint8Array) {
+      if (
+        data.byteLength !== 172 ||
+        (data[1]! & 127) !== 0 ||
+        new DataView(data.buffer, data.byteOffset).getUint32(8) !== 67
+      ) {
+        invalid++;
+        return;
+      }
+      total++;
+      if (data.subarray(12).some((byte) => (byte & 127) !== 127)) voiced++;
+    },
+  });
+  try {
+    navigator.mediaDevices.getUserMedia = async () => {
+      requests++;
+      return output.stream;
+    };
+    await clock.resume();
+    if (!(await capture.init({ video: false, audio: true }))) throw new Error('合成音频初始化失败');
+    window.AudioContext = new Proxy(Native, {
+      construct() {
+        throw new DOMException('模拟录音图不可用', 'NotSupportedError');
+      },
+    });
+    await capture.start();
+    await new Promise((done) => setTimeout(done, 200));
+    const fallback = capture.recorder === null && capture.silentAudioTimerId != null && total >= 3 && voiced === 0;
+    window.AudioContext = Native;
+    await capture.processAudioStream();
+    const deadline = performance.now() + 6000;
+    while (voiced < 3 && performance.now() < deadline) await new Promise((done) => setTimeout(done, 20));
+    const resumed = capture.recorder?.status === 'recording' && !capture._audioSilentActive && voiced >= 3;
+    await capture.stop();
+    const count = total;
+    await new Promise((done) => setTimeout(done, 100));
+    return { fallback, resumed, requests, invalid, late: total - count, ended: track.readyState === 'ended' };
+  } finally {
+    window.AudioContext = Native;
+    navigator.mediaDevices.getUserMedia = request;
+    await capture.stop();
+    source.stop();
+    source.disconnect();
+    track.stop();
+    await clock.close();
+  }
+}
+
+// 两种静音路径和停止后音量调用均加入组合件常规回归，仍可用问题编号单独筛选。
+if (process.env.ICP_TEST_INTEGRATED === '1') {
+  test('@media-sdk P1-1 麦克风节点故障后用零样本保活，原轨重试后恢复采集', async ({ page, baseURL }) => {
+    const result = await page.evaluate(recoverMicNode, await openPlayer(page, baseURL));
+    expect(result).toEqual({ fallback: true, resumed: true, requests: 1, invalid: 0, late: 0, ended: true });
+  });
+
+  test('@media-sdk P1-2 逐帧管道故障转画布，沿用原生上行格式与时钟', async ({ page, baseURL }) => {
+    const result = await page.evaluate(recoverCameraPipe, await openPlayer(page, baseURL));
+    expect(result).toEqual({
+      requests: 1,
+      opened: 1,
+      running: true,
+      errors: 0,
+      ordered: true,
+      times: [3000, 6000, 9000, 12000],
+      stopped: true,
+      late: 0,
+    });
+  });
+
+  for (const wrapped of [false, true]) {
+    const label = wrapped ? '宿主转调' : '内置处理器';
+    test('@media-sdk P3-4 ' + label + '静音换麦持续发送占位包且恢复后有信号', async ({ page, baseURL }) => {
+      const result = await page.evaluate(observeMutedHandoff, { path: await openPlayer(page, baseURL), wrapped });
+      expect(result).toMatchObject({
+        before: 'paused',
+        switched: true,
+        calls: wrapped ? 2 : 0,
+        resumed: 'recording',
+        ended: ['ended', 'ended'],
+        late: 0,
+        invalid: 0,
+      });
+      expect(result.during.packets).toBeGreaterThan(2);
+      expect(result.during).toMatchObject({ voiced: 0, status: 'paused' });
+    });
+  }
+
+  test('@media-sdk P2-8 停止后读写音量均不抛出同步异常', async ({ page, baseURL }) => {
+    const result = await page.evaluate(observeStoppedVolume, await openPlayer(page, baseURL));
+    expect(result.released).toBe(true);
+    expect(result.active).toEqual([
+      { threw: false, type: 'undefined' },
+      { threw: false, type: 'number' },
+    ]);
+    // 返回同步错误对象，不再访问已回收的语言字段。页面对错误值的处理另由设备单测检查。
+    expect(result.stopped).toEqual([
+      { threw: false, type: 'Error' },
+      { threw: false, type: 'Error' },
+    ]);
   });
 }

@@ -4,7 +4,7 @@
  */
 import { browserProbe } from '../../lifecycle/browser-wait.ts';
 import { releaseInputRecorder } from './audio-input.js';
-import { createInputRecorder } from './microphone.js';
+import { createInputRecorder, isMicrophonePaused } from './microphone.js';
 import { captureGuard } from './session.js';
 
 const opening = new WeakMap();
@@ -83,7 +83,8 @@ export async function switchInput(capture, deviceId, useBuiltInRecorder) {
     if (!selected() || audio.readyState !== 'live') return false;
 
     const previous = { stream: capture.mediaStream, recorder: capture.recorder };
-    const paused = capture._audioSilentReason === 'paused' || previous.recorder?.status === 'paused';
+    // 暂停可能早于录音器就绪，零样本缓冲也可能申请失败，两种情况都应保留用户的静音选择。
+    const paused = isMicrophonePaused(capture) || previous.recorder?.status === 'paused';
     if (paused) next.recorder?.pause();
     const videoTracks = previous.stream?.getVideoTracks() || [];
     // 新的流对象只借原视频轨。旧 video.srcObject 继续渲染同一轨道，避免闪屏及重新触发播放权限判断。
@@ -113,7 +114,11 @@ export async function switchInput(capture, deviceId, useBuiltInRecorder) {
     if (!selected()) return false;
     // 宿主自有处理器和文件广播沿用原入口，不能等待只在真实麦克风模式才触发的 ready 回调。
     if (!useBuiltInRecorder) await capture.processAudioStream();
-    return selected();
+    // 宿主等待期间可能挂断或再次换麦。仅成功的当前请求更新本实例的首选项，
+    // 使下次 init 沿用新设备，调用方显式传入的 audio.deviceId 仍由 deviceConstraints 优先采用。
+    if (!selected()) return false;
+    capture.microphoneDeviceId = deviceId;
+    return true;
   } catch (error) {
     console.warn('[VideoCapture] 切换麦克风失败', error?.name);
     return false;

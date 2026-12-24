@@ -26,32 +26,12 @@ ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_3003_3006 = async function (_medi
         logMsg:
           'cid=' + value['cid'] + ' playerContainerID dom not found in 3000ms, playerContainerID=' + playerContainerID,
       });
-      const retEvent = {
-        eventName: 'onMediaNotify',
-        rsp: '-1',
-        value: {
-          cid: value['cid'],
-          playerContainerID: playerContainerID,
-          desc: 'playerContainerID dom not found in 3000ms',
-        },
-      };
-      try {
-        if (-1 !== cloudICP.config['mode'].indexOf('explore_more') && typeof funcMap[mediadataFuncId] === 'function') {
-          funcMap[mediadataFuncId](retEvent);
-        } else {
-          // EVENT_LIST 只在 SharedWorker 内存在，页面未注册媒体数据回调时不能直接取其属性，否则通知会因抛异常而丢失
-          const onMediaNotify = cloudICP.dispatch.event?.EVENT_LIST?.['MSPNotify']?.['onMediaNotify'];
-          if (typeof onMediaNotify === 'function') {
-            onMediaNotify(retEvent);
-          } else {
-            console.error(
-              '[hanndleData_3003_3006] no onMediaNotify handler registered, notify dropped, cid=' + value['cid'],
-            );
-          }
-        }
-      } catch (error) {
-        console.error('[hanndleData_3003_3006] onMediaNotify callback error:', error);
-      }
+      // 和语音采集、解码耗尽共用同一页面出口，保留原失败说明、窗口字段及同步调用时机。
+      notifyLocalMediaFailure({
+        cid: value['cid'],
+        playerContainerID,
+        desc: 'playerContainerID dom not found in 3000ms',
+      });
       return null;
     }
     // 等待容器期间媒体 websocket 可能已断开（onclose/onerror 会把 readyState 置 0）：不再创建采集和播放器

@@ -71,6 +71,8 @@ export function releaseCapture(capture, notify, { openingFailed = false } = {}) 
   } = capture;
   capture.recorder = capture.mymspPlayer = capture.videoEncoder = capture.audioContext = null;
   capture._deviceChangeHandler = capture.gl = capture.canvas = null;
+  // 同一通话换设备保留暂停，整通退出才清掉用户意图，避免同一采集器下次开通仍然静音。
+  if (!openingFailed) capture._audioPausedByUser = false;
   capture._pcmRemainder = undefined;
   if (!openingFailed) capture.videoWorker = null;
   clearTimeout(capture.debugMountTimer);

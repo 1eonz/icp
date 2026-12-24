@@ -36,13 +36,18 @@ export function _canSendSilent(capture) {
  */
 export function startSilentAudio(capture, reason) {
   const cfg = capture.silentConfig;
+  // 授权等待、重试或麦克风掉线时也可能已被主动静音。即使没有录音节点，也不能改播文件保活。
+  if (capture._audioPausedByUser && capture.audioSourceType === 'mic') reason = 'paused';
   // 主动静音（paused）属于既有能力，不受静默保活开关控制；静默保活仅用于无设备/掉线
   if (reason !== 'paused' && (!cfg || !cfg.enable)) {
     capture._silentLog('info', 'disabled, skip start (' + reason + ')');
     return;
   }
   if (capture._audioSilentActive) {
-    return;
+    // 主动暂停优先于无设备时的文件保活。旧文件由自己的代次撤销，不能继续作为静音内容发送。
+    if (reason !== 'paused' || capture._audioSilentReason === 'paused') return;
+    capture.stopSilentAudio('paused');
+    if (capture._audioSilentActive) return;
   }
   if (!capture.wasmInstance || typeof capture.wasmInstance._EncodePcm !== 'function') {
     capture._silentLog('warn', 'wasm encoder not ready, skip start (' + reason + ')');
@@ -65,7 +70,8 @@ export function startSilentAudio(capture, reason) {
   capture._audioSilentReason = reason;
   // 主动静音固定使用内置零PCM，避免把保活音源（file）发给对端
   const audioCfg = cfg && cfg.audio ? cfg.audio : {};
-  const type = reason === 'paused' ? 'silence' : audioCfg.type;
+  // 录音节点失败时真实轨道可能仍然存活，不能把用户为设备掉线配置的文件当作真实采样。
+  const type = reason === 'paused' || reason === 'input-failed' ? 'silence' : audioCfg.type;
   if (type === 'file' && audioCfg.content) {
     capture._silentLog('info', 'start (' + reason + '), source=' + type);
     capture._startSilentAudioFromSource(reason);
@@ -149,15 +155,30 @@ export function _startSilentAudioZeroPcm(capture, reason) {
   const active = captureGuard.beginSilent(capture);
   const byteLen = SILENT_AUDIO_FRAME_SAMPLES * 2;
   if (capture._silentAudioPcmPtr == null) {
-    capture._silentAudioPcmPtr = capture.wasmInstance._malloc(byteLen);
-    if (!capture._silentAudioPcmPtr) {
-      // _malloc 失败返回 0，继续 HEAP8.fill 会写坏 wasm 堆首地址；置回 null 以便后续重试
-      capture._silentLog('warn', 'malloc silent audio pcm buffer failed, skip (' + reason + ')');
-      capture._silentAudioPcmPtr = null;
-      capture._audioSilentActive = false;
+    const module = capture.wasmInstance;
+    let pointer;
+    try {
+      pointer = module._malloc(byteLen);
+    } catch {
+      // 有的宿主包装在分配失败时抛错，与返回空指针使用同一套撤销处理。
+      pointer = 0;
+    }
+    // 分配入口也可被包装并同步触发停止。旧代只能退还自己取得的地址，不能覆盖重开后的字段。
+    if (!active()) {
+      if (pointer) module._free(pointer);
       return;
     }
-    capture.wasmInstance.HEAP8.fill(0, capture._silentAudioPcmPtr, capture._silentAudioPcmPtr + byteLen);
+    if (!pointer) {
+      // 当前占位失败仅撤销发送权和分配状态。主动暂停独立保存，不能因此恢复真实麦克风。
+      captureGuard.endSilent(capture);
+      capture._silentAudioPcmPtr = null;
+      capture._audioSilentActive = false;
+      capture._audioSilentReason = null;
+      capture._silentLog('warn', 'malloc silent audio pcm buffer failed, skip (' + reason + ')');
+      return;
+    }
+    module.HEAP8.fill(0, pointer, pointer + byteLen);
+    capture._silentAudioPcmPtr = pointer;
   }
   const tick = () => {
     if (!capture._audioSilentActive) return;

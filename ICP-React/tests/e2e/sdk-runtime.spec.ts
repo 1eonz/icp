@@ -5,6 +5,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { sha256, targets } from '../../build/runtime';
 import { installPort, type TestWindow } from './legacy-port';
+import { exerciseVoiceDenial, verifyDecoderFailureNotice } from './sdk-media-failure';
 import { exercisePendingWall } from './sdk-pending';
 import { exerciseOpeningWall } from './sdk-opening-wall';
 import { verifyMonitorRecovery, verifyMonitorStartup } from './sdk-monitor';
@@ -251,6 +252,21 @@ const pagePath = 'sdk/multi/js/huaweiSDK/ICPSDK_ALL.js';
 const hashes = JSON.parse(process.env.ICP_TEST_FILES ?? '{}') as Record<string, string>;
 const integrated = process.env.ICP_TEST_INTEGRATED === '1';
 if (integrated) {
+  /** 公开事件注册使用真实多窗口路由，不能用测试直接填充函数表代替。 */
+  test('@media-sdk P1-3 拒绝麦克风后通过公开订阅收到两次独立失败', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const result = await page.evaluate(exerciseVoiceDenial);
+    const notice = { eventName: 'onMediaNotify', rsp: '-1', value: { cid: '0016', desc: '用户拒绝访问媒体设备' } };
+    expect(result).toEqual({ requests: 2, starts: 0, connected: true, retired: 1, notices: [notice, notice] });
+    expect(errors).toEqual([]);
+  });
+
+  test('@media-sdk P1-4 两代解码线程退出只通知一次并等待上级原号关闭', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    await verifyDecoderFailureNotice(page);
+    expect(errors).toEqual([]);
+  });
+
   // 共享请求超时与单路实例化超时走不同的降级路径，均使用浏览器实际计时与相同的初始呼叫编号。
   for (const scenario of [
     '首次 503',

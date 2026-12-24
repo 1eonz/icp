@@ -54,14 +54,24 @@ export function startSilentVideo(capture, reason) {
       capture._rtpCbPtr = rtpCbPtr;
       capture._rtpCbOwner = capture.wasmInstance;
     }
-    capture.wasmInstance._InitEncoder(capture._rtpCbPtr, width, height, capture.encodeFrameRate || DEFAULT_ENCODE_FPS);
-    // 静默接管后撤掉失效的真实输入，防止能力查询迟到又覆盖保活。
+    const status = capture.wasmInstance._InitEncoder(
+      capture._rtpCbPtr,
+      width,
+      height,
+      capture.encodeFrameRate || DEFAULT_ENCODE_FPS,
+    );
+    // 宿主预热模块可在同步调用中停止或重开。旧结果不能撤销后来者的输入或重置其保活状态。
+    if (session !== capture._silentVideoSession) return;
+    // 与画布和软件编码路径一致，兼容无返回值的包装。明确失败时保留原输入与语音共用的回调，
+    // 只有编码器接管成功后才撤掉旧管道，避免迟到的能力探测覆盖保活。
+    if (typeof status === 'number' && status !== 0) throw new Error('静默视频编码器初始化失败');
     camera.finish(capture);
   } catch (e) {
-    // 编码器初始化失败需回滚 active，否则本通话内 startSilentVideo 会一直被幂等判断拦住
-    capture._silentLogV('warn', 'init silent video encoder failed, skip (' + reason + '): ' + (e && (e.message || e)));
+    if (session !== capture._silentVideoSession) return;
+    // 先复位再记录失败，确保同一通话可以重新尝试，日志回调也能看到正确状态。
     capture._videoSilentActive = false;
     capture._videoSilentReason = null;
+    capture._silentLogV('warn', 'init silent video encoder failed, skip (' + reason + '): ' + (e && (e.message || e)));
     return;
   }
   capture._silentLogV(
@@ -79,6 +89,8 @@ export function startSilentVideo(capture, reason) {
  * 停止视频静默帧并释放资源（幂等）。
  */
 export function stopSilentVideo(capture, reason) {
+  // 图片尚在加载时还没有周期编码器。立即摘下事件和三秒超时，避免停止后再记录回退或占用采集器。
+  pendingSilentImages.get(capture)?.();
   if (capture.silentVideoTimerId != null) {
     clearInterval(capture.silentVideoTimerId);
     capture.silentVideoTimerId = null;
@@ -129,8 +141,8 @@ export function _fallbackToSilentVideo(capture, reason) {
       capture._silentLogV('warn', 'stop video track failed: ' + (e && (e.message || e)));
     }
   });
-  // canvas 抓帧回退不在此处清理：静默帧可能因 wasm 未就绪/编码器异常/内存分配失败而未真正启动，
-  // 提前清理会让摄像头掉线后视频 RTP 完全中断；改由 _beginSilentVideoLoop 在静默循环真正启动时清理
+  // 编码器尚未就绪或初始化失败时保留原画布。初始化成功后 startSilentVideo 会通过 camera.finish
+  // 撤销已登记的旧输入，此后的图片等待和 YUV 分配失败都不能保证旧画布仍在发送。
   capture.startSilentVideo(reason || 'device-lost');
 }
 
@@ -139,46 +151,76 @@ export function _buildBlackYUV(capture, width, height) {
   return capture.rgbToYUV(new Uint8Array(width * height * 4), width, height);
 }
 
-/** 加载配置的静默图片并转 YUV，失败/超时回退黑屏。 */
+/**
+ * 等待期间只有当前采集器的最新请求可以交出图片。停止、同代重新选图和正常完成共用同一释放入口，
+ * 已经排队的回调按请求身份丢弃，不得取消下一代的超时。这里只撤销页面等待，不要求浏览器中止网络传输。
+ */
+const pendingSilentImages = new WeakMap();
+
+/** 仅在本次会话仍需要保活时加载静态图。三秒内未能读到像素则沿用黑帧，所有出口只提交一次。 */
 export function _loadSilentImageYUV(capture, src, width, height, session) {
-  const guard = () => session === capture._silentVideoSession && capture._videoSilentActive;
-  const black = () => capture._beginSilentVideoLoop(capture._buildBlackYUV(width, height), width, height, session);
-  let settled = false;
-  const timer = setTimeout(() => {
-    if (settled) return;
-    settled = true;
-    capture._silentLogV('warn', 'image load timeout, fallback black');
-    if (guard()) black();
-  }, 3000);
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.onload = () => {
-    if (settled) return;
-    settled = true;
+  const active = () => session === capture._silentVideoSession && capture._videoSilentActive;
+  if (!active()) return;
+  pendingSilentImages.get(capture)?.();
+  let img;
+  let timer;
+
+  /** 先撤销所有权再解绑浏览器事件，防止已经入队的超时、加载或错误回调重复提交。 */
+  function finish() {
+    if (pendingSilentImages.get(capture) !== finish) return false;
+    pendingSilentImages.delete(capture);
     clearTimeout(timer);
-    if (!guard()) return;
+    if (img) {
+      img.onload = null;
+      img.onerror = null;
+    }
+    return active();
+  }
+
+  /** 日志可能同步触发停止或重开，只有原会话可以继续分配黑帧。 */
+  function useBlackFrame(message) {
+    capture._silentLogV('warn', message);
+    if (active()) capture._beginSilentVideoLoop(capture._buildBlackYUV(width, height), width, height, session);
+  }
+
+  /** 绘图失败包括画布不可用和跨域像素不可读。转换完成后由原循环复核代次并持有 YUV 缓冲。 */
+  function load() {
+    if (!finish()) return;
+    let yuv;
     try {
       const canvas =
         typeof OffscreenCanvas !== 'undefined'
           ? new OffscreenCanvas(width, height)
-          : Object.assign(document.createElement('canvas'), { width: width, height: height });
+          : Object.assign(document.createElement('canvas'), { width, height });
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       ctx.drawImage(img, 0, 0, width, height);
       const data = ctx.getImageData(0, 0, width, height).data;
-      capture._beginSilentVideoLoop(capture.rgbToYUV(data, width, height), width, height, session);
-    } catch (e) {
-      capture._silentLogV('warn', 'image draw failed, fallback black: ' + e);
-      black();
+      yuv = capture.rgbToYUV(data, width, height);
+    } catch {
+      useBlackFrame('image draw failed, fallback black');
+      return;
     }
-  };
-  img.onerror = () => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    capture._silentLogV('warn', 'image load failed, fallback black');
-    if (guard()) black();
-  };
-  img.src = src;
+    capture._beginSilentVideoLoop(yuv, width, height, session);
+  }
+
+  /** 构造图片或设置地址同步失败，与异步加载失败共用相同的黑帧出口。 */
+  function fail() {
+    if (finish()) useBlackFrame('image load failed, fallback black');
+  }
+
+  pendingSilentImages.set(capture, finish);
+  timer = setTimeout(() => {
+    if (finish()) useBlackFrame('image load timeout, fallback black');
+  }, 3000);
+  try {
+    img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = load;
+    img.onerror = fail;
+    img.src = src;
+  } catch {
+    fail();
+  }
 }
 
 /**
@@ -201,8 +243,8 @@ export function _beginSilentVideoLoop(capture, yuvData, width, height, session) 
   }
   capture.wasmInstance.HEAP8.set(yuvData, ptr);
   capture._silentVideoYuvPtr = ptr;
-  // 静默循环即将启动发送，此时才停掉 canvas 抓帧回退：否则冻结帧仍会经 _YUVToRTP 上送，与静默帧形成双路视频 RTP。
-  // 放在分配成功之后，保证启动失败（如 malloc 失败）时保留回退继续送冻结帧。
+  // 已登记的画布输入可能在编码器初始化成功时就已退出。发送前仍幂等清理残余画布任务，
+  // 避免冻结帧和静态帧同时通过 _YUVToRTP 送出。
   capture._stopCanvasFallbackCapture();
   const fps = capture.silentConfig.video.fps;
   const interval = Math.max(MIN_CAPTURE_INTERVAL_MS, Math.round(1000 / fps));

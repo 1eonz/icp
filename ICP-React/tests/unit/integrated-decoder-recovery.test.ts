@@ -14,7 +14,7 @@ afterEach(resetMediaPage);
 /** 正式模块的两个 import 由本地替身注入。适配器使用实际代码，未加载任何远端脚本或设备。 */
 function decoderThread() {
   vi.useFakeTimers();
-  const messages: { type: string | number; cid?: number; format?: string }[] = [];
+  const messages: { type: string | number; cid?: number; format?: string; msg?: string }[] = [];
   const close = vi.fn();
   const error = vi.fn();
   const initEncoder = vi.fn();
@@ -94,6 +94,37 @@ function decoderThread() {
     configure,
   };
 }
+
+/** 真实的 129 消息会把各参数以空格连接。对照有值、零队列和缺少查询接口时的标签及原降级请求。 */
+test.each([
+  { reason: 'first-frame-timeout', label: 'no first frame', queue: 7 },
+  { reason: 'first-frame-timeout', label: 'no first frame', queue: -1 },
+  { reason: 'frame-stall', label: 'output stall', queue: 0 },
+  { reason: 'frame-stall', label: 'output stall', queue: -1 },
+])('降级诊断 $reason 在队列为 $queue 时仍标出 cid', ({ reason, label, queue }) => {
+  const { read, messages } = decoderThread();
+  // 从 WebCodecs 软件档触发，分别越过 4 秒首帧和 2 秒停滞阈值。最近一次输入保持在当前时刻。
+  vi.advanceTimersByTime(5001);
+  read(`
+    g_cid = 42;
+    g_decodeTier = 1;
+    g_firstDemuxMs = g_firstKeyFrameFedMs = g_lastOutputMs = 1;
+    g_lastDemuxMs = performance.now();
+    g_firstFrameOut = ${reason === 'frame-stall'};
+    webVideoCodecsDecoder = { readyFlag: true };
+    if (${queue} >= 0) webVideoCodecsDecoder.getDecodeQueueSize = () => ${queue};
+    checkDecodeHealth();
+    checkDecodeHealth();
+  `);
+  const diagnostic = messages.filter((m) => m.type === 129 && m.msg?.includes('check fail: ' + label));
+  expect(diagnostic).toHaveLength(1);
+  expect(diagnostic[0]?.cid).toBe(42);
+  expect(diagnostic[0]?.msg).toMatch(new RegExp('queue: ' + queue + ' *, cid: 42$'));
+  expect(messages.filter((m) => m.type === 132 || m.type === 128)).toEqual([
+    { type: 132, cid: 42, tier: 2 },
+    { type: 128, cid: 42, reason },
+  ]);
+});
 
 test('自愈耗尽只发送一次内部故障与旧退出通知，保留初次加三次上限', async () => {
   const { wasm, send, config, close, messages, read, port } = decoderThread();
@@ -186,6 +217,89 @@ test.each(['正常', '主动挂断', '旧端口无响应', '归还后无确认',
   },
 );
 
+/**
+ * 只在当前连接的最后一次解码恢复失败后报告。自愈、换线程、过期回包和主动关闭
+ * 都不代表平台通话结束，通知中保留原 cid 类型和显示容器，不把故障交给服务器释放。
+ */
+test.each([133, 'workerShutdownComplete', 'error'])(
+  '解码 %s 耗尽时先撤销退出线程，再按旧媒体失败入口通知一次',
+  async (type) => {
+    const { open, callbacks, workers, sdk, links, restfulRequest, read } = mediaPage();
+    const cid = '0042';
+    const entry = await open({ cid });
+    const link = entry.connect;
+    const receiver = link.rtpHandleWorker;
+    const notify = vi.fn(() => {
+      // 记录上级同步回调可见的归属，避免异常隔离吞掉断言。
+      return [
+        link.videoDecodeWorker,
+        entry.videoDecodeWorker,
+        entry.capture!.videoWorker,
+        read('g_hardwareDecodeSessionCount'),
+      ];
+    });
+    callbacks[4] = notify;
+    const original = link.videoDecodeWorker;
+    const prior = original.onmessage;
+    await original.send({ type: 133, cid });
+    const current = link.videoDecodeWorker;
+    const deliver = current.onmessage;
+    const fail = current.onerror!;
+    await prior({ target: original, data: { type, cid } });
+    await current.send({ type: 133, cid: 42 });
+    expect(notify).not.toHaveBeenCalled();
+    if (type === 'error') fail(new Event('error'));
+    else await current.send({ type, cid });
+    await deliver({ target: current, data: { type: 133, cid } });
+    fail(new Event('error'));
+    expect(notify.mock.calls).toEqual([
+      [
+        {
+          eventName: 'onMediaNotify',
+          rsp: '-1',
+          value: { cid, playerContainerID: 'box', desc: '解码线程恢复失败' },
+        },
+      ],
+    ]);
+    expect(notify.mock.results[0]!.value).toEqual([null, null, null, 0]);
+    expect(link.rtpHandleWorker).toBe(receiver);
+    expect(entry.capture!.stop).not.toHaveBeenCalled();
+    expect(links.get(cid)).toBe(entry);
+    expect(restfulRequest).not.toHaveBeenCalled();
+    expect(workers).toHaveLength(3);
+    sdk.closeMspPlayerAndDom(cid);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(notify).toHaveBeenCalledOnce();
+    expect(links.size).toBe(0);
+    for (const worker of workers) expect(worker.terminate).toHaveBeenCalledOnce();
+  },
+);
+
+test('解码交接同步失败时兼容旧页面事件表，宿主回调挂断并抛错不影响同号新路', async () => {
+  const { open, context, sdk, workers, links } = mediaPage();
+  const entry = await open();
+  const notify = vi.fn(() => {
+    sdk.closeMspPlayerAndDom(42);
+    throw new Error('宿主退出');
+  });
+  context.cloudICP.dispatch.event = { EVENT_LIST: { MSPNotify: { onMediaNotify: notify } } };
+  const original = entry.connect.videoDecodeWorker;
+  const late = original.onmessage;
+  entry.connect.rtpHandleWorker.postMessage.mockImplementationOnce(() => {
+    throw new Error('端口交接失败');
+  });
+  await original.send({ type: 133, cid: 42 });
+  expect(notify).toHaveBeenCalledOnce();
+  expect(links.size).toBe(0);
+  const next = await open();
+  await late({ target: original, data: { type: 133, cid: 42 } });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(links.get(42)).toBe(next);
+  expect(next.connect.videoDecodeWorker).toBe(workers.at(-1));
+  expect(next.capture!.stop).not.toHaveBeenCalled();
+  expect(notify).toHaveBeenCalledOnce();
+});
+
 /** 距上次恢复满 60 秒才开始新一轮计数。连续故障与跨过恢复周期的故障不可合并。 */
 test('解码恢复间隔满一分钟重新计数，后续连续失败仍限制三次', async () => {
   const { send, config, read, close, initDecoder } = decoderThread();
@@ -204,6 +318,56 @@ test('解码恢复间隔满一分钟重新计数，后续连续失败仍限制�
   read("startWorkerRecovery('test')");
   await vi.advanceTimersByTimeAsync(0);
   expect(close).toHaveBeenCalledOnce();
+});
+
+/** 摄像头初始化失败不能把包送向未准备好的 WASM。再次下发同规格时要重新绑定，成功后才允许复用。 */
+test.each(['非零', '抛错', '回调无效'])('命令 2 初始化%s时不提交实例，归还本次回调并允许重试', async (kind) => {
+  const { send, config, camera, initEncoder, read, error } = decoderThread();
+  await send(config());
+  read(`
+    const removed = [];
+    let slot = 16;
+    wasmInstance.addFunction = () => ++slot;
+    wasmInstance.removeFunction = pointer => removed.push(pointer);
+  `);
+  if (kind === '非零') initEncoder.mockReturnValueOnce(-1);
+  if (kind === '抛错')
+    initEncoder.mockImplementationOnce(() => {
+      throw new TypeError('测试');
+    });
+  if (kind === '回调无效') read('slot = -1');
+  await send(camera);
+  expect(read('[g_cameraEncoderIsInit, g_encodeWasmInstance, removed]')).toEqual([
+    false,
+    null,
+    kind === '回调无效' ? [] : [17],
+  ]);
+  expect(error).toHaveBeenCalledTimes(1);
+  initEncoder.mockReturnValue(0);
+  await send(camera);
+  await send(camera);
+  expect(read('[g_cameraEncoderIsInit, g_encodeWasmInstance === wasmInstance]')).toEqual([true, true]);
+  expect(initEncoder).toHaveBeenCalledTimes(kind === '回调无效' ? 1 : 2);
+  await send({ type: 101 });
+});
+
+/** 旧调用在原生初始化栈内遇到停止或新规格，返回成功也只能撤销自己的回调。 */
+test.each(['停止', '新规格'])('命令 2 同步遇到%s，旧结果不得重新取得摄像头发送资格', async (stage) => {
+  const { send, config, camera, initEncoder, read } = decoderThread();
+  await send(config());
+  read(`
+    const removed = [];
+    wasmInstance.addFunction = () => 31;
+    wasmInstance.removeFunction = pointer => removed.push(pointer);
+  `);
+  initEncoder.mockImplementationOnce(() => {
+    if (stage === '停止') read('g_decoderRetiring = true; g_initGeneration++');
+    else read('g_cameraConfig = { frameWidth: 320, frameHeight: 240, encodeFrameRate: 25 }');
+    return 0;
+  });
+  await send(camera);
+  expect(read('[g_cameraEncoderIsInit, g_encodeWasmInstance, removed]')).toEqual([false, null, [31]]);
+  await send({ type: 101 });
 });
 
 test('同线程复位后恢复 114、124 与摄像头参数，最终停止不再重启', async () => {

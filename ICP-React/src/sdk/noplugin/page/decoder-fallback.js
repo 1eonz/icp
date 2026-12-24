@@ -150,4 +150,21 @@ const recoverFailedDecoder = (link, sender, pageId) => {
     }
   }
   cloudICP.util.log(pageId, { logLevel: 'error', logMsg: '[W.Decoder] decoder recovery exhausted, cid=' + link.cid });
+  // 解绑采集器和宿主日志均可能同步重开。仅当前仍无解码器的连接能通知一次，旧线程的迟到事件
+  // 会被发送者身份检查挡住。监控断线重建期间仍由原首画探测决定成败，不能把每次尝试当成最终故障。
+  if (
+    link.closedByRelease ||
+    link.releasedByPage ||
+    link.readyState !== 1 ||
+    // 首画后可能仍在查询呼叫状态。此时重试计时器已经撤销，解码失败必须交给上级。
+    (link.mediaRebuildProbe && !link.mediaRebuildProbe.checking) ||
+    link.videoDecodeWorker ||
+    _mediaWssMap.get(link.cid) !== entry ||
+    entry.connect !== link
+  )
+    return;
+  const playerContainerID = link.startParam?.windowInfos?.playerContainerID;
+  const value = { cid: link.cid, desc: '解码线程恢复失败' };
+  if (playerContainerID !== undefined) value.playerContainerID = playerContainerID;
+  notifyLocalMediaFailure(value);
 };

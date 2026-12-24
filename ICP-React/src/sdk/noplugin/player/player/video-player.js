@@ -69,6 +69,12 @@ if (typeof window !== 'undefined' && window.requestIdleCallback) {
 // 只在本模块自己的 WebGL 实例中借用上传数据，第三方播放器仍取得独立副本。
 const readYuv = createYuvUpload(WebglScreen.prototype);
 
+/** 停止会清空 lang，未知语言也沿用播放器缺省的中文提示，避免在返回错误之前再次抛错。 */
+function volumeUnavailable(lang) {
+  const text = MspPlayer.i18n[lang]?.pcmPlayerNotInit ?? MspPlayer.i18n['zh-CN'].pcmPlayerNotInit;
+  return new Error(text);
+}
+
 export class MspPlayer {
   // 只有本地独立播放的 WebCodecs 才需要缓存分时标参数。常用的 Worker 模式不额外创建该对象。
   #previewAccess;
@@ -996,22 +1002,21 @@ export class MspPlayer {
   }
 
   /**
-   * 设置音量
-   * @param {Number} audioVolume 音量值
+   * 设置音量。停止后语言和播放节点均已回收，沿用原来返回错误对象的同步约定。
+   * @param {Number} audioVolume 非负音量值
+   * @returns {Error|undefined} 缺少输出节点时返回错误，其余情况沿用无返回值的行为。
    */
   volume(audioVolume) {
-    if (!this.pcmPlayer) return Error(MspPlayer.i18n[this.lang].audioPlayerNotInit);
-    if (this.pcmPlayer && typeof audioVolume === 'number' && audioVolume >= 0) {
-      this.pcmPlayer.volume(audioVolume);
-    }
+    if (!this.pcmPlayer) return volumeUnavailable(this.lang);
+    if (typeof audioVolume === 'number' && audioVolume >= 0) this.pcmPlayer.volume(audioVolume);
   }
 
   /**
-   * 查询音量
-   * @returns
+   * 查询当前输出节点的音量，挂断后不重新创建设备。
+   * @returns {Number|Error} 当前音量，或无可用播放节点的错误对象。
    */
   getVolume() {
-    if (!this.pcmPlayer) return Error(MspPlayer.i18n[this.lang].audioPlayerNotInit);
+    if (!this.pcmPlayer) return volumeUnavailable(this.lang);
     return this.pcmPlayer.getVolume();
   }
   /**

@@ -79,8 +79,11 @@ export function commitCaptureInput(capture, selected, stream, requested) {
   const pointer = camera.bind(capture, module, capture.handleRtpData);
   capture._rtpCbPtr = pointer;
   capture._rtpCbOwner = module;
-  module._InitEncoder(pointer, capture.frameWidth, capture.frameHeight, capture.encodeFrameRate);
+  // 页端原生模块用非零值报告失败，宿主旧包装可能不返回状态。明确失败时由外层 init
+  // 统一撤销本次轨道与回调，不能把未被接受的尺寸交给保活或继续通知初始化成功。
+  const status = module._InitEncoder(pointer, capture.frameWidth, capture.frameHeight, capture.encodeFrameRate);
   if (!selected()) return false;
+  if (typeof status === 'number' && status !== 0) throw new Error('采集编码器初始化失败');
   capture._encoderFrameWidth = capture.frameWidth;
   capture._encoderFrameHeight = capture.frameHeight;
   if (capture.ifShowConverterYUVBox) {

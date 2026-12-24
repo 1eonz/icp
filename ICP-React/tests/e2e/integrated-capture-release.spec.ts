@@ -16,7 +16,7 @@ interface Capture {
   recorder: { stop(): void; close(): void } | null;
 }
 
-type Phase = 'bind' | 'encoder' | 'preview' | 'callback' | 'reopen' | 'switch' | 'ok';
+type Phase = 'bind' | 'encoder' | 'status' | 'preview' | 'callback' | 'reopen' | 'switch' | 'ok';
 
 /** 所有替身都局限于同一空白测试文档，结束后恢复预热过的真实模块。 */
 async function failAfterDevice(path: string) {
@@ -93,6 +93,8 @@ async function failAfterDevice(path: string) {
       _InitEncoder(pointer: number) {
         if (!slots.has(pointer)) invalid.push('用无效回调启动编码');
         if (stage === 'encoder') throw failure;
+        // 原生模块用非零整数报告失败。其它阶段故意无返回值，兼容宿主提供的旧包装。
+        if (stage === 'status') return -1;
       },
     };
     owner = new VideoCapture({
@@ -104,7 +106,9 @@ async function failAfterDevice(path: string) {
         // 失败回调内允许立刻重开。此时上一轮预览的黑底必须已归还。
         if (box.style.backgroundColor !== 'blue' || box.style.getPropertyPriority('background-color') !== 'important')
           invalid.push('未还原原有预览背景');
-        if (cause !== failure) invalid.push('次生异常覆盖了原始错误');
+        if (stage === 'status') {
+          if (!(cause instanceof Error)) invalid.push('初始化错误码未按原失败通道返回');
+        } else if (cause !== failure) invalid.push('次生异常覆盖了原始错误');
         errors.push(message);
         cases.push({ stage, ...state() });
         if (stage === 'reopen') {
@@ -118,7 +122,7 @@ async function failAfterDevice(path: string) {
       },
     });
     try {
-      for (const item of ['bind', 'encoder', 'preview', 'callback', 'reopen'] as const) {
+      for (const item of ['bind', 'encoder', 'status', 'preview', 'callback', 'reopen'] as const) {
         stage = item;
         if ((await owner.init(settings)) !== false) invalid.push('故障没有返回 false');
         if (item !== 'reopen') await owner.stop();
@@ -219,10 +223,10 @@ if (process.env.ICP_TEST_INTEGRATED === '1') {
       host: true,
     };
     expect.soft(result.invalid).toEqual([]);
-    expect(result.errors).toEqual(Array(5).fill('发生未知错误'));
+    expect(result.errors).toEqual(Array(6).fill('发生未知错误'));
     expect
       .soft(result.cases)
-      .toEqual(['bind', 'encoder', 'preview', 'callback', 'reopen'].map((stage) => ({ stage, ...idle })));
+      .toEqual(['bind', 'encoder', 'status', 'preview', 'callback', 'reopen'].map((stage) => ({ stage, ...idle })));
     expect(result.recovered).toBe(true);
     expect(result.reopened).toEqual({
       live: 1,

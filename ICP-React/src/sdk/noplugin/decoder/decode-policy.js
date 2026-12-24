@@ -147,16 +147,18 @@ const requestWasmFallback = (reason) => {
   self.postMessage({ type: ACTION_MSG_TYPE.DATA_TYPE.REQUEST_WASM_FALLBACK, cid: g_cid, reason: reason });
 };
 
+/** 降级诊断共用同一队列读数规则。0 表示队列已空，缺少查询接口才用 -1，cid 标签单独传给日志。 */
+const diagnosticQueueSize = () =>
+  null != webVideoCodecsDecoder && webVideoCodecsDecoder.getDecodeQueueSize
+    ? webVideoCodecsDecoder.getDecodeQueueSize()
+    : -1;
+
 // 逐级降级：当前档位失败后先尝试 webcodecs 软解，软解也失败再请求 wasm
 const triggerDegrade = async (reason) => {
   if (g_degradeTriggered || g_decodeTier >= 2 || g_wasmFallbackRequested) return;
   g_degradeTriggered = true;
   const startMs = performance.now();
   const generation = g_initGeneration;
-  const queueSize =
-    null != webVideoCodecsDecoder && webVideoCodecsDecoder.getDecodeQueueSize
-      ? webVideoCodecsDecoder.getDecodeQueueSize()
-      : -1;
   degradeLog(
     '[' + getCurrentDate() + '][W.Decoder][degrade] tier',
     g_decodeTier,
@@ -167,7 +169,7 @@ const triggerDegrade = async (reason) => {
     ', cid:',
     g_cid,
     ', queue:',
-    queueSize,
+    diagnosticQueueSize(),
   );
   if (0 == g_decodeTier) {
     try {
@@ -269,9 +271,8 @@ const checkDecodeHealth = () => {
           '[' + getCurrentDate() + '][W.Decoder][degrade] check fail: no first frame, sinceFirstKeyFrameFed:',
           (nowMs - g_firstKeyFrameFedMs).toFixed(0) + 'ms, sinceFirstDemux:',
           (nowMs - g_firstDemuxMs).toFixed(0) + 'ms, queue:',
-          null != webVideoCodecsDecoder && webVideoCodecsDecoder.getDecodeQueueSize
-            ? webVideoCodecsDecoder.getDecodeQueueSize()
-            : -1 + ', cid:',
+          diagnosticQueueSize(),
+          ', cid:',
           g_cid,
         );
         triggerDegrade('first-frame-timeout');
@@ -284,9 +285,8 @@ const checkDecodeHealth = () => {
         '[' + getCurrentDate() + '][W.Decoder][degrade] check fail: output stall, sinceLastOutput:',
         (nowMs - g_lastOutputMs).toFixed(0) + 'ms, sinceLastDemux:',
         (nowMs - g_lastDemuxMs).toFixed(0) + 'ms, queue:',
-        null != webVideoCodecsDecoder && webVideoCodecsDecoder.getDecodeQueueSize
-          ? webVideoCodecsDecoder.getDecodeQueueSize()
-          : -1 + ', cid:',
+        diagnosticQueueSize(),
+        ', cid:',
         g_cid,
       );
       triggerDegrade('frame-stall');

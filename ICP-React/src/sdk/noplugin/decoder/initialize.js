@@ -91,8 +91,21 @@ async function initializeCamera(data) {
   )
     return;
   quietCodec(instance);
-  g_encodeWasmInstance = instance;
+  // 命令 2 可先于解码器初始化。先在本实例上准备回调和编码器，失败时保留再次下发规格的机会，
+  // 不能让 116、117 在原生入口尚未就绪时拿到发送资格。
   const onPacket = instance.addFunction(handleSendRtpData, 'vii');
-  instance._InitEncoder(onPacket, data.frameWidth, data.frameHeight, data.encodeFrameRate);
-  g_cameraEncoderIsInit = true;
+  if (!Number.isInteger(onPacket) || onPacket <= 0) throw new Error('摄像头回调登记失败');
+  let committed = false;
+  try {
+    const status = instance._InitEncoder(onPacket, config.frameWidth, config.frameHeight, config.encodeFrameRate);
+    // 与页端一样兼容不返回状态的旧包装。原生非零数值失败交给命令入口统一做脱敏记录。
+    if (typeof status === 'number' && status !== 0) throw new Error('摄像头编码器初始化失败');
+    if (generation !== g_initGeneration || g_cameraConfig !== config || g_decoderRetiring) return;
+    g_encodeWasmInstance = instance;
+    g_cameraEncoderIsInit = true;
+    committed = true;
+  } finally {
+    // 只撤销本次未交接的函数表槽位。Worker 模块不调用页端的 RetireCameraEncoder。
+    if (!committed) instance.removeFunction?.(onPacket);
+  }
 }

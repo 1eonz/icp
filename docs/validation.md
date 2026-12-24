@@ -1,10 +1,207 @@
 # ICP React 验证记录
 
-2026-12-23 · 本地还原样本 · [交接与计划](handoff.md) · [使用说明](../ICP-React/README.md) · [构建与交付规范](build-contract.md) · [视频学习笔记](video-monitor.md)
+2026-12-24 · 本地还原样本 · [交接与计划](handoff.md) · [使用说明](../ICP-React/README.md) · [构建与交付规范](build-contract.md) · [视频学习笔记](video-monitor.md)
 
 **已在本机复现多处停流时序问题，尚未定位现场崩溃根因。** 已验证离线登录、查询、监控、视频电话、入会、提前释放和重开。原版页端、Worker 传输与媒体分开验证。多窗口候选仅在隔离站点和本地空白宿主使用，轻量组帧等单项对照只在独立 Playwright 响应中生效，未接生产服务器、真实 MSP、摄像头或上级应用，未发布旧包。
 
 ## 本轮音视频验收
+
+### 语音和解码失败通知与全量静音
+
+2026-12-24 · 多窗口 SDK `026.100.090` · [本批范围](stage-one-review.md#第三批失败处理) · [首画与线程归属](video-monitor.md#81-为什么解码失败时收包线程还在)
+
+**第三批本地候选 `integrated-1bbbe711062a9ffcba31`。** 基于第二批 `integrated-4f958d3abb3cddd291b4`。Windows 10.0.26200 x64、i7-7700K、16,347 MiB，Node v26.8.1、npm 11.19.0、Playwright 1.66.0。仅在本机隔离页面使用合成数据、受控设备错误和协议替身。
+
+**修复前后**
+
+| 入口 | 复现 | 处理和验证 |
+| --- | --- | --- |
+| P1-3 语音 | 1006、1011、2003/2007 和 2045 在明确失败时仍调用 `start`，拒绝也可能只有本地日志。 | [语音测试](../ICP-React/tests/unit/integrated-voice-failure.test.ts)检查权限、拒绝、旧包装无返回值、同号换代、停止及同步挂断。两次独立拒绝各收到一次失败，启动次数为 0，未替上级结束通话。 |
+| P1-4 解码 | 两代解码器均退出，收包仍在，上级未收到失败。 | [真实线程测试](../ICP-React/tests/e2e/sdk-media-failure.ts)从本地 301 启动并确认出图，向页面依次注入两次内部 133，第一次原位替换，第二次收到一次失败。上级按原号 `'0001'` 发起 305 后专用线程清零。线程内三次自愈预算、旧退出标记及端口交接异常另用单测验证。 |
+| P2-1 全量扬声器 | 静音和解除静音在第二路状态未变时都只处理前两路。 | [设备测试](../ICP-React/tests/unit/integrated-devices.test.ts)同时注入状态不变、同步异常和无输出，确认仍处理最后一路。操作回执数字 `-1` 在前，结果事件字符串 `'-1'` 在后。单路和成功返回保持原约定。异步声卡完成不在同步汇总内。 |
+| P3-3 图片 | 停止后仍有 1 个三秒定时器，完成后图片事件未解绑。 | [可控时钟](../ICP-React/tests/unit/integrated-camera-input.test.ts)确认停止后立即清零。旧回调、同代换图和两路并行不串用。三秒超时、加载和绘制失败只回退一次黑帧。 |
+
+另在 Chrome 与 Firefox 用打包版播放器加载两张本地延迟图片。停止时第一张立即解绑，手动触发之前保存的错误回调仍无输出。第二张等待 3 秒后只产生一次超时和一份 4×4、24 字节的黑帧。测试在交付编码循环前观察数据，未使用真实摄像头。
+
+首轮在四份测试中复现 18 项失败，随后补测监控首画后的状态查询、同号重开和公开登记。中间版 `3922be93ede70ea13184` 只按数字编号或旧事件表查找，Chrome 空白上级页通过 `dispatch.event.register` 注册后两项实际通知均为空。现同时识别 `MSPNotifyonMediaNotify` 字符串登记，保持旧数字编号优先，回调抛错不再转发。未新增协议消息、业务错误码或自动重拨。仅订阅了 `onMediaNotify` 的上级可以接收，按 `rsp` 区分媒体数据和失败说明。
+
+**复测**
+
+在 `ICP-React/` 下执行 `npm run check`，84 份测试文件、679 项单测、类型、ESLint、格式、91 份输入以及 3 套 15 份消息表通过。下列 159 项定向测试已包含在总数中。Demo 构建及校验通过 3 页、70 份锁定文件、80 份整站条目。独立构建、WASM 供件校验和页端、线程回环通过，两个回环各音频 48、视频 15、尾包 49,152。页端同号开停计数 795。既有 51,000 包堆分配对照为 51,000 次和 1 次，输出 2,999 次、60,480,833 字节、校验值 2,391,697,660，未据此推导性能变化。
+
+```powershell
+# 在业务工程中复测本批所有定向单测，随后验证隔离输出及两端编解码供件。
+npm test -- tests/unit/integrated-voice-failure.test.ts tests/unit/integrated-decoder-recovery.test.ts tests/unit/integrated-devices.test.ts tests/unit/integrated-camera-input.test.ts tests/unit/integrated-monitor-retry.test.ts tests/unit/opening-release.test.ts tests/unit/voice-session.test.ts tests/unit/integrated-session.test.ts
+npm run check
+npm run build
+npm run verify:demo
+npm run build:integrated
+npm run verify:integrated
+npm run verify:wasm-sessions
+npm run test:wasm-sessions
+```
+
+**浏览器回归**
+
+先后设置 `$env:ICP_BROWSER = 'chrome'` 和 `$env:ICP_BROWSER = 'firefox'`，使用 `--trace=off --workers=1` 串行执行。公开订阅的两项用例另在各浏览器使用 `--repeat-each=3` 重复，分别 6 项通过，不重复计入常规回归。Firefox 会在立即终止线程时中断测试工具返回，故在测试线程下一任务中投递 133。仍以实际线程、通知和业务回执作为断言依据。
+
+两端各通过 112 项，另各跳过 1 项。
+
+| 套件 | Chrome 159.0.8154.113 | Firefox 162.0 |
+| --- | --- | --- |
+| `npm run test:integrated` | 57 通过，1 跳过 | 57 通过，1 跳过 |
+| `npm run test:integrated-bridge -- capture-race.spec.ts` | 8 通过 | 8 通过 |
+| `npm run test:integrated-bridge -- integrated-worker-recovery.spec.ts` | 2 通过 | 2 通过 |
+| `npm run test:integrated-ui` | 40 通过 | 40 通过 |
+| `media-flow.spec.ts` 语音换权、挂载、容器及主动关闭专项 | 5 通过 | 5 通过 |
+
+```powershell
+# 使用当前 ICP_BROWSER 复跑公开订阅及与本批相关的媒体生命周期回归。
+npm run test:integrated -- sdk-runtime.spec.ts --grep 'P1-3|P1-4' --trace=off --workers=1 --repeat-each=3
+npm run test:integrated-bridge -- media-flow.spec.ts --grep '纯语音组呼|建链失败保留旧通知|等待容器|登记后初始化或挂载失败|主动挂断不等容器' --trace=off --workers=1
+```
+
+16 路独立 1080p 显示因可提交余量低于 6,656 MiB 跳过。Chrome / Firefox 启动前可提交余量为 4697 / 4485 MiB，物理可用为 7035 / 6834 MiB，未绕过保护。
+
+`npm run verify:original` 因工作区根目录缺少 `restore-eSDK_JS.txt` 报 `ENOENT`。未完成整个还原工程的索引比对。另按该脚本末尾相同的 `resources`、`samples` 和 `verifyResource` 对照只读 `eSDK_JS/`，非 mock 的入口及相关文件通过 95 / 100。差异文件为 `index.html`、`js/strings_zh.properties.js`、`js/strings_en.properties.js`、`js/script.js`、`js/datasets/video-dataset.js`。另以项目的 `npm run verify:upstream` 核对当前上游对照记录，结果通过。保留原运行锁及上游文件，未将差异写入默认 Demo。未连接真实服务器、MSP、实体设备或实际上级。没有 32 GB 环境，也未执行完整 16 路真机监控和八小时长稳。单窗口配套原件不完整。
+
+**清单与回退**
+
+逐份核对观察版、分片版和三批候选的目录名、清单摘要、37 份文件路径、字节数与 SHA-256。当前 `sdk.json` 摘要为 `1bbbe711062a9ffcba31ec25e4c35497231843f569e8f03ed36f0bc133d50802`。相对原运行锁 8 项变化，和第二批比较仅下列两件不同。独立解码线程、收包线程和 WASM 供件保持第二批字节。
+
+| 相对 runtime 路径 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `sdk/multi/js/huaweiSDK/ICPSDK_ALL.js` | 351347 | `955002093d35ba2ebbf332e57fff88e76ae5826dececc95352694b7ba45fd9f0` |
+| `sdk/multi/js/msp-plugin.js` | 16628241 | `f27a47af75b8483b1068f1c7106e6050661f4a2e729b74312bbb1547ea8b7526` |
+
+原观察版 ZIP 仍为 19,286,319 字节，SHA-256 为 `5a03aa27506d9d6fb57582bdf27dc19fc84c659d1ba82edab3dbdd00f0df3551`，本批未重打包或发布。回退时先关闭同源页面与媒体线程，切回第二批完整的 `runtime/` 和 `sdk.json`，清理缓存并用新会话复验。不要单独替换脚本。退回第二批会失去本批四项修复，更早版本另有静音换麦风险。
+
+### 静音换麦与采集失败恢复
+
+2026-12-24 · 多窗口 SDK `026.100.090` · [逐项状态](stage-one-review.md) · [暂停和画布接管原理](video-monitor.md#80-静音换麦与逐帧故障怎样交接)
+
+**第二批候选 `integrated-4f958d3abb3cddd291b4`。** 基于首批 `integrated-169910c204a9fb81479b` 继续修复。试用 ZIP、锁定 Demo、只读旧树与正式应用均未切换。Windows 10.0.26200 x64、i7-7700K、16,347 MiB，Node v26.8.1、npm 11.19.0，Chrome 159.0.8154.113、Firefox 162.0。仅使用本机、合成输入和受控故障。
+
+**复现与修复后对照**
+
+| 项目 | 修复前或中间结果 | 本批结果 |
+| --- | --- | --- |
+| P3-4 主动静音后换麦 | 改动前复跑工程专项，包装组暂停至恢复前 Chrome / Firefox 分别为 57 / 59 个非静音包，内置组通过。 | 两端的内置和包装组均保持暂停。独立固定窗口 1.2 秒，Chrome 两组均为 0 / 61，Firefox 均为 0 / 59，分子为非静音包。显式恢复后均再次收到有效信号。 |
+| P2-8 停止后读写音量 | 两端都同步抛出 `TypeError`。只在下层改成返回错误对象时，旧页面仍会回报成功并产生 `NaN`。 | 两端均返回 `Error`，页面沿用单路缺失的历史失败出口。全量操作跳过无效路，保留默认项和其他可用路。 |
+| P1-1 录音器打开失败 | 出错后已停止补音，无法接续。 | 注入音频上下文创建失败，关闭故障节点，允许保活时发零样本。恢复浏览器构造器后显式重试，原轨恢复信号，全程只申请一次设备。 |
+| P1-2 逐帧读取失败 | 初始版本只记日志。第一次尝试画布接管虽恢复出图，两端的序号与交付类型联合断言仍失败。 | 模拟向原生写端交付一帧后拒绝管道，再用真实画布和 WASM 出图。只申请一次，PT 102、SSRC 89、独占 `ArrayBuffer`、包序连续，前四个帧尾时标为 3000、6000、9000、12000。挂断后无迟到包。 |
+| Worker 命令 2 | 注入 -1 后仍标为就绪，后续同规格初始化被跳过。 | 单测覆盖非零、抛错、无效槽、停止、新规格和成功重试。116/117 正常路径另用组合件回环。 |
+| P3-3 音频分配 | 空地址后残留 `paused` 保活原因。 | 失败撤销本次发送资格，主动暂停意图独立保留。同步停止并重开时只释放旧代地址。图片等待计时器另列。 |
+
+浏览器用例见[设备交接](../ICP-React/tests/e2e/integrated-device-handoff.spec.ts)。原 P3-4 和 P2-8 已纳入常规回归，无需设置 `ICP_REVIEW_DEVICES`。固定窗口从录音器就绪起算，工程专项从暂停开始判断是否出现非静音包。合成轨使用常量 0.25，PCMU 每包检查 160 个样本，正负零均算静音。没有向真实对端发包，也没有采集实体麦克风。
+
+**验证范围与复测**
+
+在 `ICP-React/` 运行 `npm run check`，类型、ESLint、格式、83 个文件 645 项单测、91 份运行输入、3 套 15 份消息表通过。五份定向单测共 117 项，包含在全量中。`npm run build`、`npm run verify:demo`、`npm run build:integrated`、`npm run verify:integrated`、`npm run verify:wasm-sessions`、`npm run test:wasm-sessions` 均通过。Demo 核对 3 页、70 个锁定文件、80 个整站条目。页端和线程的 WASM 真实回环均通过，未更改二进制供件。
+
+先后设置 `$env:ICP_BROWSER = 'chrome'` 和 `$env:ICP_BROWSER = 'firefox'`，以下命令串行执行。两端各 105 项通过，另各有 1 项内存保护跳过。单独重跑的 7 项设备用例已包含在第一行。
+
+| 命令 | Chrome | Firefox |
+| --- | --- | --- |
+| `npm run test:integrated -- --trace=off --workers=1` | 55 通过，1 跳过 | 55 通过，1 跳过 |
+| `npm run test:integrated-bridge -- capture-race.spec.ts --trace=off --workers=1` | 8 通过 | 8 通过 |
+| `npm run test:integrated-bridge -- integrated-worker-recovery.spec.ts --trace=off --workers=1` | 2 通过 | 2 通过 |
+| `npm run test:integrated-ui -- --trace=off --workers=1` | 40 通过 | 40 通过 |
+
+16 路独立 1080p 显示预检中，可提交余量分别为 3,726 / 3,971 MiB，低于 6,656 MiB 门槛。物理可用为 6,890 / 6,987 MiB，不能替代可提交余量。未绕过保护。未执行完整 16 路真实监控、32 GB 设备、真实服务器、MSP、物理音视频设备、现场上级或八小时长稳。
+
+```powershell
+# 从 ICP-React 目录复跑本批定向单测。后续设备用例使用当前 ICP_BROWSER 选择的浏览器。
+npm test -- tests/unit/integrated-audio-switch.test.ts tests/unit/integrated-devices.test.ts tests/unit/integrated-decoder-recovery.test.ts tests/unit/integrated-camera-input.test.ts tests/unit/integrated-camera-fallback.test.ts
+npm run test:integrated -- integrated-device-handoff.spec.ts --trace=off --workers=1
+```
+
+**清单与回退**
+
+当前 `dist/sdk/integrated-4f958d3abb3cddd291b4/sdk.json` 的 SHA-256 为 `4f958d3abb3cddd291b48fa32c5340bde878c522d4acfe3838d95d801ed64cc7`。核对观察版、上一轮分片修复版、首批修复版和本批的 37 个运行文件，名称、字节数和 SHA-256 均符合各自回执。本批相对原锁仍为 8 个改件，相对首批仅下列 3 个脚本变化。
+
+| 文件，相对 `runtime/` | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `sdk/multi/js/huaweiSDK/ICPSDK_ALL.js` | 347,253 | `c6960e3b71c6d81d489ae81f617f6c0f8345a006c59fb2669ae60c8e2b528aa3` |
+| `sdk/multi/js/msp-plugin.js` | 16,627,089 | `99e61afccf2f73a84e5a5553e815242bb729db994b9cbd1d085cd558a8d86050` |
+| `sdk/multi/js/worker/video.play.worker.js` | 101,927 | `3aeb84404c63b8245c24686dc8addfb1b8eacbf6e4d0bebe4cc2b359a5457eb9` |
+
+观察版 ZIP 长度与摘要仍与下节一致。回退前先停止媒体并关闭同源页面和线程，按旧版完整 `runtime/`、对应清单和新会话验证。回退至首批或更早的已复现版本时，宿主包装转调的接入方应避免在静音期间换麦。
+
+### 第一阶段问题复核与首批修复
+
+2026-12-24 · 本机基线 `8091012` · 多窗口 SDK `026.100.090` · [逐项结果](stage-one-review.md) · [保活输入交接](video-monitor.md#79-静态画面什么时候接管摄像头)
+
+**以下为首批历史记录。** **本批修复 P3-1、P1-5、P2-5。** 常规回归与独立故障复测分开统计。宿主包装后静音换麦和停止后音量调用仍能复现，不能据此版放行这两种用法。Windows 10.0.26200 x64、i7-7700K、物理内存 16,347 MiB，Node v26.8.1、npm 11.19.0，Chrome 159.0.8154.113、Firefox 162.0。复测从 `ICP-React/` 开始，浏览器串行，网络限于本机，所有设备输入均为合成样本或替身。
+
+**修改前后对照**
+
+- 修改前，`integrated-camera-input.test.ts`、`integrated-audio-switch.test.ts`、`integrated-decoder-recovery.test.ts` 共 58 项，49 通过、9 失败。Chrome 使用 `ba84505971e9629f6e40` 执行两份设备测试，3 项中 2 失败。初始化返回 -1 仍被当作成功，换麦后重开又申请原设备。修改后三份单测 58 项全通过，再增加 3 项同步停止和重开的检查。
+- [保活测试](../ICP-React/tests/unit/integrated-camera-input.test.ts)覆盖返回值 -1 后 0、1 后无返回值，核对 40 ms 原画布、公共回调、24 字节 I420 缓冲、停止和重试。同步停流、重开后返回错误或抛错时检查后来输入的活动资格和保活归属。[普通初始化](../ICP-React/tests/e2e/integrated-capture-release.spec.ts)共 6 次失败、3 次成功。当前代失败在通知前撤销轨道、预览和回调槽，允许立即重开。仅能识别明确返回的非零数值及抛错，原生内部只写日志的错误不在此保证内。
+- [换麦测试](../ICP-React/tests/e2e/integrated-device-handoff.spec.ts)检查浏览器实际收到的设备约束。设备 ID 顺序为 `previous, denied, next, next, override, next`，只有首次申请视频。拒绝、超时、挂断、宿主处理拒绝及被取代均不把失败选择写回实例首选。页面设备快照、100 ms 硬件延迟与回执结构未改。
+- [降级测试](../ICP-React/tests/unit/integrated-decoder-recovery.test.ts)推进模拟时钟 5,001 ms，覆盖首帧超时与出帧停滞、队列非零、队列为零和无查询接口。两处 129 健康诊断均带 `cid`。在相应分支核对 132 先于唯一一次 128，原原因和阈值不变。
+
+**常规验收**
+
+在本地执行 `npm run check`，类型、ESLint、格式和 83 个文件的 608 项单测通过，核对 91 份运行输入及 3 套共 15 份协议消息表。上述三份单测加 `integrated-devices.test.ts`、`integrated-monitor-retry.test.ts` 共 98 项另行复跑通过，已计入 608 项。`npm run build`、`npm run verify:demo` 通过，3 页、70 个锁定文件、80 项整站回执。`npm run build:integrated` 和 `npm run verify:integrated` 通过，37 项中 8 项相对原运行锁有差异。
+
+`npm run verify:wasm-sessions` 和 `npm run test:wasm-sessions` 通过。页端与线程各输出 48 个音频、15 个视频，尾包计数各 49,152，页端同号开停音频计数 795。51,000 包对照中输入区申请次数为 51,000 和 1，内容计数 2,999、60,480,833 字节、校验值 2,391,697,660。复核的是已有的输入区复用行为，未作新的性能归因。
+
+首次完整回归分别设置 `$env:ICP_BROWSER` 为 `chrome`、`firefox`，三条命令均加 `--trace=off --workers=1`。各套件按自身结果计数。
+
+| 本地命令 | Chrome | Firefox |
+| --- | --- | --- |
+| `npm run test:integrated --` | 50 通过，1 跳过 | 50 通过，1 跳过 |
+| `npm run test:integrated-bridge -- capture-race.spec.ts` | 8 通过 | 8 通过 |
+| `npm run test:integrated-bridge -- integrated-worker-recovery.spec.ts` | 2 通过 | 2 通过 |
+
+两次跳过均为 16 路独立 1080p 显示。首轮启动前可提交余量分别为 5,575 / 5,748 MiB，物理可用 7,498 / 7,522 MiB，未达到 6,656 MiB 的可提交门槛。未绕过保护。采集专项覆盖合成轨道、Worklet 和回退、录音分块、换麦尾包、首包挂断及内联 WASM 保活重开。Worker 专项覆盖 116/117 上行恢复、真实 RTP 回环、原生探测超时和迟到支持。未完成完整 16 路监控、32 GB 机器、真实平台、实体音视频设备、MSP 或八小时长稳。
+
+最后一轮重新构建后，候选摘要不变，两端常规及专项计数相同。Chrome / Firefox 独立显示预检的可提交余量为 3947 / 3872 MiB，物理可用为 6553 / 6513 MiB。两端仍按原门槛跳过该项。重复运行不增加用例总数。
+
+**设备回执与独立故障复测**
+
+P2-7 沿用 [integrated-devices.test.ts](../ICP-React/tests/unit/integrated-devices.test.ts) 的缺采集器用例，补查两路回执的先后及 100 ms 后扬声器切换次数，5 项通过。P2-8 额外在虚拟机对照方法抛错、返回错误对象、正常及无实例四组页面行为，详见[音量接口的页面回执](stage-one-review.md#音量接口的页面回执)。
+
+[设备专项](../ICP-React/tests/e2e/integrated-device-handoff.spec.ts)在首批代码中只在显式开启复核开关时注册这三例。两端各 1 通过、2 失败，退出码均为 1。内置处理器对照通过，宿主转调后录音器为 `recording`，从暂停到恢复分别有 59 / 58 个非静音包。播放器停止后读写音量均同步抛错。保留“暂停后输入信号为零、停止后调用不抛错”的正向断言。第二批已修复并纳入常规回归。下方命令保留首批复现方式。
+
+```powershell
+# 在 ICP-React 下使用子作用域并还原原有环境变量，后续常规回归不带复核开关。
+& {
+  $previousReview = $env:ICP_REVIEW_DEVICES
+  $previousBrowser = $env:ICP_BROWSER
+  try {
+    $env:ICP_REVIEW_DEVICES = '1'
+    foreach ($engine in 'chrome', 'firefox') {
+      $env:ICP_BROWSER = $engine
+      npm run test:integrated -- integrated-device-handoff.spec.ts --grep 'P3-4|P2-8' --trace=off --workers=1
+      Write-Output "$engine exit=$LASTEXITCODE"
+    }
+  } finally {
+    $env:ICP_REVIEW_DEVICES = $previousReview
+    $env:ICP_BROWSER = $previousBrowser
+  }
+}
+```
+
+**其他临时注入。** 独立对照使用上一版与本批实际 `msp-plugin.js`，阻止非本机请求和 WebSocket。用 Web Audio 常量 0.25 接合成轨，只观察本地回调。PT 0、SSRC 123，固定 12 字节头和 160 字节 PCMU，任一样本去掉符号位不等于 127 即计为非静音。两组均先确认输入有信号，再暂停、换麦、等待录音器就绪并观察 1.2 秒，最后恢复并核实信号重新出现。[两版对照表](stage-one-review.md#静音期间换麦)只统计就绪后的固定窗口。工程专项从暂停开始计数，计时窗口和调度均有差异。
+
+其他故障按[逐项表](stage-one-review.md)在浏览器或 Node 虚拟机中注入。设备、音量与录音器用源码替身，115 投递与摄像头初始化用组合 Worker 的隔离上下文。比较两份 `createRtp` 时，序号、时标和 SSRC 分别取 `0, 1, 255, 256, 0x7fff, 0x8000, 0xffff, 0x10000, 0x12345678, 0x7fffffff, 0x80000000, 0xffffffff, 0x100000000, -1`。全部 14³ 组与按 `0x80`、PT 96、16 位序号和两个 32 位大端字段独立生成的 12 字节首包一致。上述临时注入不计入自动化通过数。
+
+**运行件与回退。** 原运行锁 `aa38235`，公共与插件供件 `f452c4a6a825de2708dd26dd25b78621604b5fa5`。逐项复核三套 `sdk.json` 所列文件的长度和 SHA-256，每套均为 37 项。相对上批及观察版，本批只改变以下两个脚本，另 35 项一致。整套沿用既有重建 WASM。
+
+| `dist/sdk/` 下的目录 | `sdk.json` SHA-256 |
+| --- | --- |
+| `integrated-4955704626d69d41bef3` | `4955704626d69d41bef3cde5c938e2872337fa6ac97cb07d95cdbb8b10658081` |
+| `integrated-ba84505971e9629f6e40` | `ba84505971e9629f6e4015a862e2cbca11f79a8c14a283464addce3fac6d66ed` |
+| `integrated-169910c204a9fb81479b` | `169910c204a9fb81479b5c6e6cdf3dcdb7aebdb6e82f13fb579a7b5c14fc0b4d` |
+
+| 本批 `runtime/` 内文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `sdk/multi/js/msp-plugin.js` | 16,622,787 | `903e3c5d3b74b23ed8233218538fdee02959a89a3c171922fb140c4cd986cd55` |
+| `sdk/multi/js/worker/video.play.worker.js` | 101,021 | `8f03e9fc10b564c8c6cf3e40a4eb7f0b35ab40c9d5f203fad8013f7d5da53555` |
+
+原试用 ZIP `dist/evaluation/icp-multi-026.100.090-stage1-4955704626d69d41bef3.zip` 仍为 19,286,319 字节，SHA-256 为 `5a03aa27506d9d6fb57582bdf27dc19fc84c659d1ba82edab3dbdd00f0df3551`。未重打包、发布或替换默认 Demo。回退时先停止媒体、关闭同源页面和线程，整套切回观察版 `runtime/`，清理对应缓存并用新会话核对清单。不可单件混装。回退不代表静音问题已消除。
 
 ### 预测帧分片跨过五秒
 

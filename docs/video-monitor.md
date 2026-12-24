@@ -765,6 +765,40 @@ Chrome [这轮对照](validation.md#软解上传与合成源的两种时钟)里�
 
 按[复测说明](stage-one.md#怎样复测同一版本)对照带画面与仅输出两组。若仅输出能跟上输入而正常组较慢，先看每次同步绘制、首秒读回、后续读回和投递到输出的等待。若两组都慢，要查浏览器解码、输入节奏和系统资源。比较改动前后还要看每路的首次输出，回调间隔从各路首次输出之后才开始计时。把一次阻塞搬到某格首次输出以前，可能让间隔数值变小，却让这格更晚出图。两者都不含网络与每路独立 WASM。实际通话仍需对照[逐路收包与显示](media-review.md#逐路收包与显示)。
 
+## 79. 静态画面什么时候接管摄像头
+
+摄像头掉线时，旧画布可能还在发送最后一帧。页面主线程的 [startSilentVideo](../ICP-React/src/sdk/noplugin/player/capture/silent-video.js) 先核对保活开关、业务是否需要视频和编码器入口，沿用最近一次编码的宽高。它把音视频共用的回调编号、宽高和编码帧率交给页端 WebAssembly（WASM）模块的 `_InitEncoder`。编码器初始化和静态帧发出是两个不同的时点。
+
+[原生入口](../ICP-React/src/sdk/wasm/camera-encoder.h)先准备编码器，成功后替换旧实例。JavaScript 先核对本次会话仍有效，防止宿主在调用栈内停止或重开后，旧结果关闭新输入。返回非零数值或抛错时，当前保活复位并允许同通话重试，旧画布和语音也在使用的基础回调继续保留。旧包装没有返回值时沿用原行为。普通采集的 [commitCaptureInput](../ICP-React/src/sdk/noplugin/player/capture/device-input.js) 若遇明确失败，则由外层初始化收回本次接管的轨道、回调和预览，再通知失败。
+
+成功接管后，[camera.finish](../ICP-React/src/sdk/bridge/camera-stream.ts) 可立即撤掉旧画布和视频临时回调。此后图片加载或内存申请仍可能失败，不能保证旧画布继续出图。举例用 4×4 的 I420 平面格式，亮度占 16 字节，两份半宽半高的色度各占 4 字节，合计 24 字节。主线程把静态图从 JavaScript 数组复制到 WASM 堆，后续用同一地址编码，经基础回调将实时传输协议（RTP）包交给 `handleRtpData`。帧组缓存就绪或停止时归还输入地址，整通结束再归还基础回调。
+
+帧组（GOP）必须从可独立解码的即时解码刷新帧（IDR）开始，后面的预测帧依赖前面的画面。收满 30 帧后才循环复用，未收满就超时则继续逐帧编码。5 帧/秒时每 200 ms 一拍，首次真正编码后给 32 拍即 6.4 秒。保活按本地经过的毫秒数乘 90 推进 90 kHz 时间戳，重发时更新序号和时标。
+
+在 [integrated-camera-input.test.ts](../ICP-React/tests/unit/integrated-camera-input.test.ts) 查找“保活编码器返回”。让初始化先返回 -1，模拟推进 40 ms，原画布仍执行一次且没有申请静态帧。再返回 0，确认只申请一次 24 字节并向 `_YUVToRTP` 提交一次。4×4 是测试替身的内存样例，真实编码回环另见[验证记录](validation.md#第一阶段问题复核与首批修复)。
+
+## 80. 静音换麦与逐帧故障怎样交接
+
+通话暂停时，网络上还可能需要连续的音频包。主线程的 [pauseAudio](../ICP-React/src/sdk/noplugin/player/player/video-capture.js) 保存用户的暂停意图，丢弃旧麦克风不足一包的尾部，暂停当前录音器，并尝试发送零样本。每包 8 kHz 单声道、160 个 16 位样本，正好是 20 ms、320 字节。经过 PCMU 编码后载荷是 160 字节，正负零分别对应 0xff 和 0x7f。即使暂时拿不到占位缓冲，[录音入口](../ICP-React/src/sdk/noplugin/player/capture/microphone.js)仍会拦住真实采样。显式恢复后，有效录音节点才能重新发送。
+
+视频逐帧管道失败时，先看原输入是否仍有效、视频轨是否仍属于当前采集器。过期结果退出，轨道结束沿用原保活条件，仍存活的轨道才交给[画布采集](../ICP-React/src/sdk/noplugin/player/capture/canvas-input.js)。主线程借用同一条轨道并创建隐藏视频，从画布读取像素转成 I420，再交给页端 WASM。同步回调里的堆视图只在本次有效，发包前复制到独立缓冲。画布接管不重开麦克风，不重新申请摄像头。
+
+原生写端已送过画面时，[writeFallbackPacket](../ICP-React/src/sdk/noplugin/player/capture/video-output.js)沿用本路序号和时钟。一个视频帧可分成多个 RTP 包，包序号逐包加一，同一帧共用时间戳，只有帧尾之后才按旧约定增加 3000 个 90 kHz 时钟单位。画布接管前尚未走过原生发包时保留 WASM 自己的起始序号与时标。换代时旧写端失效，画布停止后清除计时器、视频引用与位图，公共回调仍供语音使用，整通结束时再归还。
+
+在[设备回归](../ICP-React/tests/e2e/integrated-device-handoff.spec.ts)中找 `recoverCameraPipe`。第一次写入后人为中断管道，查看前四个帧尾的 3000、6000、9000、12000，同时检查各包的序号、来源、类型和挂断后迟到包。静音复测用 `observeMutedHandoff`，同时断言仍有包、非静音包为零、恢复后有输入。完整结果见[本批验证](validation.md#静音换麦与采集失败恢复)。
+
+## 81. 为什么解码失败时收包线程还在
+
+收包线程从媒体连接接收 RTP（实时传输协议）包，再经 `MessageChannel` 把数据交给解码线程。两端各持一个端口。三次内部恢复仍失败时，解码线程可以发出内部消息 `133`。它只描述当前解码器的状态，服务器没有因此发出挂断指令。
+
+页面主线程的 [recoverFailedDecoder](../ICP-React/src/sdk/noplugin/page/decoder-fallback.js) 先核对连接、线程对象和当前通话表。第一次故障允许替换一次解码器，先给新线程交付配置和端口，再让原收包线程换到新端口。旧帧仍由原线程对应的归还路径处理。恢复时视频仍须等可独立解码的关键帧，收到包或完成换代都不能证明已经出画。此次修改不改变包格式、视频 90 kHz 时钟或语音采样率。
+
+如果替换失败或新线程也耗尽，页面回收失效线程、端口和硬件解码名额，解除采集器对该线程的引用。收包线程和设备仍归原连接持有。依赖失效线程的下行或编码可能已经中断，不能从连接存在推断媒体仍可用。普通通话通过 [notifyLocalMediaFailure](../ICP-React/src/sdk/noplugin/page/dispatch.js) 交给上级决定下一步。断线后正在重试的监控在首画前仍沿用原重试预算，出图后即使尚在查询呼叫状态，失败也需要报告。
+
+可以在[浏览器用例](../ICP-React/tests/e2e/sdk-media-failure.ts)中观察 `verifyDecoderFailureNotice`。本地合成监控出图后，让两代真实解码线程依次发出 `133`。第一次替换不产生失败通知，第二次只留下收包线程，原上级收到一次 `rsp = '-1'`。上级按原编号调用 `305` 后，专用线程才全部退出。这里直接注入耗尽消息，线程内部自愈的次数另由[解码回归](../ICP-React/tests/unit/integrated-decoder-recovery.test.ts)检查。
+
+静态图片的等待发生在页面主线程，和解码线程之间没有端口交接。[图片加载](../ICP-React/src/sdk/noplugin/player/capture/silent-video.js)在 3000 毫秒内读取像素，转成 I420（平面 YUV 4:2:0）后由保活循环复制到页端 WASM 堆。超时或无法读图时改用黑帧，停止时撤销未完成的等待并归还已分配的像素区。三秒使用浏览器定时器，和 RTP 时间戳无关。观察停止后是否还触发黑帧，可看[图片等待用例](../ICP-React/tests/unit/integrated-camera-input.test.ts)。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。

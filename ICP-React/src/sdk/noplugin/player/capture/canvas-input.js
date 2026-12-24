@@ -20,7 +20,7 @@ function canvasSettings(capture, track) {
 }
 
 /** 在播放前登记视频、位图与回调。任一步失败时由外层 camera.finish 收回已经成功的部分。 */
-export function openCanvasInput(capture, input, wasm) {
+export function openCanvasInput(capture, input, wasm, sendPacket) {
   const track = capture.mediaStream.getVideoTracks()[0];
   const { width, height, fps, intervalMs } = canvasSettings(capture, track);
   const video = document.createElement('video');
@@ -40,8 +40,11 @@ export function openCanvasInput(capture, input, wasm) {
 
   const pointer = camera.attachVideo(capture, input, wasm, (start, length) => {
     if (!input.active) return;
-    const bytes = wasm.HEAP8.subarray(start, start + length);
-    capture.onData(new Uint8Array(bytes));
+    // WASM 的输出仅在当前同步回调内有效。原生输入中断时，由原写端续写序号、时钟并交付
+    // 独占 ArrayBuffer。原本就使用画布或 YUV 的路径仍按旧约定交付 Uint8Array。
+    const packet = new Uint8Array(wasm.HEAP8.subarray(start, start + length));
+    if (sendPacket) sendPacket(packet);
+    else capture.onData(packet);
   });
   capture._canvasRtpCbPtr = pointer;
   const status = wasm._InitEncoder(pointer, width, height, fps);

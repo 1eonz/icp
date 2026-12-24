@@ -93,50 +93,44 @@ ICPSDK_Dispatch_NoPlugin.prototype.getSoundDevice_wrequst = async function (para
 
 /** 按通话或设备选择音量来源，保留上级响应原字段。 */
 ICPSDK_Dispatch_NoPlugin.prototype.getVolume_wrequst = function (param) {
-  let rsp = 0;
-  let AudioVolume = [];
-  var result = {
+  const AudioVolume = [];
+  const result = {
     rsp: 0,
     desc: '',
   };
 
-  if (param['cid'] == '-1') {
-    let obj = {
-      default: 0,
-      number: '',
-      resID: -1,
-    };
-    AudioVolume.push(obj);
-    _mediaWssMap.forEach((item) => {
-      if (item['player']) {
-        let obj = {};
-        obj['resID'] = item['cid'];
-        obj['Volume'] = Number(item['player'].getVolume() * 100);
-        obj['number'] = '';
-        AudioVolume.push(obj);
-      }
-    });
-  } else {
-    if (_mediaWssMap.has(param['cid']) && _mediaWssMap.get(param['cid'])['player']) {
-      let obj = {};
-      obj['resID'] = param['cid'];
-      obj['Volume'] = Number(_mediaWssMap.get(param['cid'])['player'].getVolume() * 100);
-      obj['number'] = '';
-      AudioVolume.push(obj);
-    } else {
-      rsp = -1;
-      result.rsp = rsp;
-      result.desc = 'getVolume: The current cid is not exist';
-      cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-      return;
+  /** 旧播放器可能在连接表移除前先停止。已停或没有有效音量的项不能参与百分比换算。 */
+  const appendVolume = (player, cid) => {
+    if (!player || player.stopStatus === true || typeof player.getVolume !== 'function') return false;
+    let value;
+    try {
+      value = player.getVolume();
+    } catch {
+      // 旧宿主已清空语言或设备时可能同步抛错，仅略过本路，不能打断其它通话和业务回执。
+      return false;
     }
-  }
+    // 保留旧宿主返回数值字符串的换算，拒绝 Error、空值和无法表示的读数。
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return false;
+    const volume = Number(value) * 100;
+    if (!Number.isFinite(volume)) return false;
+    AudioVolume.push({ resID: cid, Volume: volume, number: '' });
+    return true;
+  };
 
-  if (0 == rsp) {
+  if (param['cid'] == '-1') {
+    // 全量查询保留首个默认项及后续有效话路顺序，单个已释放播放器不应中断其余话路。
+    AudioVolume.push({ default: 0, number: '', resID: -1 });
+    _mediaWssMap.forEach((item) => appendVolume(item.player, item.cid));
+  } else if (!appendVolume(_mediaWssMap.get(param['cid'])?.player, param['cid'])) {
+    // 沿用单路找不到播放器时的操作失败回执，不新增历史事件。
+    result.rsp = -1;
+    result.desc = 'getVolume: The current cid is not exist';
     cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
+    return;
   }
 
-  param.rsp = rsp.toString();
+  cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
+  param.rsp = '0';
   param.value = {};
   param.value.VolumeDesc = AudioVolume;
   param.value.cid = param.cid;
@@ -157,19 +151,22 @@ ICPSDK_Dispatch_NoPlugin.prototype.getVolume_wrequst = function (param) {
 ICPSDK_Dispatch_NoPlugin.prototype.setVolume_wrequst = function (param) {
   let rsp = 0;
 
-  // 设置全场音量
+  /** 正常播放器返回 undefined。跨窗口宿主返回的 Error 也按无可用输出处理，不能依赖同一原型链。 */
+  const applyVolume = (player) => {
+    if (!player || player.stopStatus === true || typeof player.volume !== 'function') return false;
+    try {
+      const result = player.volume(Number(param['volume']) / 100);
+      return Object.prototype.toString.call(result) !== '[object Error]';
+    } catch {
+      // 同步异常和返回错误对象均视为本路无可用输出，不增发新的回调。
+      return false;
+    }
+  };
   if (param['cid'] === '-1') {
-    for (const value of _mediaWssMap.values()) {
-      if (value['player']) {
-        value['player'].volume(Number(param['volume']) / 100);
-      }
-    }
-  } else {
-    if (_mediaWssMap.has(param['cid']) && _mediaWssMap.get(param['cid'])['player']) {
-      _mediaWssMap.get(param['cid'])['player'].volume(Number(param['volume']) / 100);
-    } else {
-      rsp = -1;
-    }
+    // 和缺少播放器时一样跳过已退出的话路，全量操作的事件次数和值类型沿用原约定。
+    for (const value of _mediaWssMap.values()) applyVolume(value.player);
+  } else if (!applyVolume(_mediaWssMap.get(param['cid'])?.player)) {
+    rsp = -1;
   }
   param.rsp = rsp.toString();
   param.value = {};
@@ -212,50 +209,62 @@ ICPSDK_Dispatch_NoPlugin.prototype.setRingVolume_wrequst = function (param) {
   }
 };
 
-/** 暂停指定通话的下行播放，字符串 -1 表示全部。同步请求回执与后续通知分别交付。 */
-ICPSDK_Dispatch_NoPlugin.prototype.muteSpeaker_wrequst = function (param) {
-  let rsp = 0;
-  const result = { rsp: 0, desc: '' };
+/**
+ * 全量请求按发起时的播放器顺序执行。pause 会翻转状态且允许宿主同步关闭、重开或替换话路，
+ * 所以跳过已撤销的对象，不能把旧操作施加到回调中新建的同号播放器。纯上行和已停止的路没有输出。
+ * 返回值只汇总同步状态，声卡的异步完成仍归播放器处理，不能为其再发一次历史回执。
+ */
+function setAllSpeakerMute(muted) {
+  const targets = Array.from(_mediaWssMap, ([cid, entry]) => ({ cid, entry, player: entry.player }));
+  let success = true;
+  for (const { cid, entry, player } of targets) {
+    if (!player || _mediaWssMap.get(cid) !== entry || entry.player !== player) continue;
+    try {
+      if (player.stopStatus === true || Boolean(player.pauseStatus) === muted) continue;
+      const result = player.pause();
+      // 跨窗口 Error 不能用本页 instanceof 判定。旧播放器可能只通过状态未翻转报告失败。
+      if (Object.prototype.toString.call(result) !== '[object Error]' && Boolean(player.pauseStatus) === muted)
+        continue;
+    } catch {
+      // 某路播放器已经失效时仍需处理余下的话路，异常正文中可能包含设备信息。
+    }
+    success = false;
+    console.warn('[speaker] 全量切换失败，cid=', cid, 'muted=', muted);
+  }
+  return success;
+}
 
+/** 暂停指定通话的下行播放，字符串 -1 表示全部。单路失败只交付操作回执。 */
+ICPSDK_Dispatch_NoPlugin.prototype.muteSpeaker_wrequst = function (param) {
+  const result = { rsp: 0, desc: '' };
   if (param['cid'] === '-1') {
-    // 全部静音
-    for (const value of _mediaWssMap.values()) {
-      const player = value['player'];
-      if (player && !player.pauseStatus) {
-        player.pause();
-        if (!player.pauseStatus) {
-          break;
-        }
-      }
+    if (!setAllSpeakerMute(true)) {
+      result.rsp = -1;
+      result.desc = 'muteSpeaker_wrequst: Failed to mute the speaker';
     }
   } else {
-    // 单个静音
-    if (_mediaWssMap.has(param['cid']) && _mediaWssMap.get(param['cid'])['player']) {
-      const player = _mediaWssMap.get(param['cid'])['player'];
-      if (!player.pauseStatus) {
-        player.pause();
-        if (!player.pauseStatus) {
-          rsp = -1;
-          result['rsp'] = rsp;
-          result['desc'] = 'muteSpeaker_wrequst: Failed to mute the speaker';
-          cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-          return;
-        }
-      }
-    } else {
-      rsp = -1;
-      result['rsp'] = rsp;
-      result['desc'] = 'muteSpeaker_wrequst: Failed to mute the speaker (player not found)';
+    const player = _mediaWssMap.get(param.cid)?.player;
+    if (!player) {
+      result.rsp = -1;
+      result.desc = 'muteSpeaker_wrequst: Failed to mute the speaker (player not found)';
       cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
       return;
     }
+    if (!player.pauseStatus) {
+      player.pause();
+      if (!player.pauseStatus) {
+        result.rsp = -1;
+        result.desc = 'muteSpeaker_wrequst: Failed to mute the speaker';
+        cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
+        return;
+      }
+    }
   }
 
-  if (0 == rsp) {
-    cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-  }
-
-  param.rsp = rsp.toString();
+  // 操作回执使用数字，结果事件使用字符串。回调可改写 result，先保存本次汇总值。
+  const response = String(result.rsp);
+  cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
+  param.rsp = response;
   param.value = {};
   param.value.cid = param.cid;
   var funcId = param.funcId;
@@ -274,47 +283,28 @@ ICPSDK_Dispatch_NoPlugin.prototype.muteSpeaker_wrequst = function (param) {
 
 /** 恢复指定通话或全部通话的下行播放，沿用原请求回执和持续通知入口。 */
 ICPSDK_Dispatch_NoPlugin.prototype.unmuteSpeaker_wrequst = function (param) {
-  let rsp = 0;
-  const result = {
-    rsp: 0,
-    desc: '',
-  };
+  const result = { rsp: 0, desc: '' };
   try {
     if (param['cid'] === '-1') {
-      for (const value of _mediaWssMap.values()) {
-        if (value['player'] && value['player'].pauseStatus) {
-          value['player'].pause();
-          if (value['player'].pauseStatus) {
-            break; // 有未成功取消静音的直接跳出
-          }
-        }
+      if (!setAllSpeakerMute(false)) {
+        result.rsp = -1;
+        result.desc = 'unmuteSpeaker_wrequst: Failed to unmute the speaker';
       }
     } else {
-      if (_mediaWssMap.has(param['cid']) && _mediaWssMap.get(param['cid'])['player']) {
-        const player = _mediaWssMap.get(param['cid'])['player'];
-        if (player.pauseStatus) {
-          player.pause(); // pause() 本项目中控制播放与静音切换
-          if (player.pauseStatus) {
-            result.desc = 'unmuteSpeaker_wrequst: Failed to unmute the speaker';
-            result.rsp = -1;
-            cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-            return;
-          }
-        }
-      } else {
+      const player = _mediaWssMap.get(param.cid)?.player;
+      if (player?.pauseStatus) player.pause();
+      if (!player || player.pauseStatus) {
         result.desc = 'unmuteSpeaker_wrequst: Failed to unmute the speaker';
         result.rsp = -1;
         cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-        rsp = -1;
         return;
       }
     }
 
-    if (0 == rsp) {
-      cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-    }
-
-    param.rsp = '0';
+    // 沿用解除静音事件原有的 callbackFuncId 字段，只有全量部分失败时改变结果值。
+    const response = String(result.rsp);
+    cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
+    param.rsp = response;
     param.value = {};
     param.value.cid = param.cid;
     var funcId = param.funcId;

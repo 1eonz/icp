@@ -8,6 +8,29 @@ const fragmentHeaderBytes = 2;
 const fragmentBytes = maxPacketBytes - rtpHeaderBytes - fragmentHeaderBytes;
 const clockStep = 3000; // 旧硬编码路径固定递增 3000 个 90 kHz 时钟单位，不根据本地采集频率改线上的时标。
 
+// 只在逐帧管道失败、同步进入原画布方法时交接一次写端。通过采集器隔离并发话路，
+// 不给旧宿主扩展方法参数，也不让以后主动开启的画布继承已经结束的通话。
+const canvasHandoffs = new WeakMap();
+
+/** 原生写端已失效时不能再向 WritableStream 写入。新画布只借用本路封包状态和交付函数。 */
+export function recoverVideoByCanvas(capture, input) {
+  const send = input.output?.sendCanvasPacket;
+  if (!send) return capture.processVideoStreamByCanvas();
+  canvasHandoffs.set(capture, send);
+  try {
+    return capture.processVideoStreamByCanvas();
+  } finally {
+    canvasHandoffs.delete(capture);
+  }
+}
+
+/** 必须在等待 WASM 之前领取。实际发包时由新画布的 input.active 决定发送资格。 */
+export function takeCanvasOutput(capture) {
+  const send = canvasHandoffs.get(capture);
+  canvasHandoffs.delete(capture);
+  return send;
+}
+
 /** 只从原生编码块拷贝一次，扫描三字节或四字节边界。各单元临时借用同一帧，封装 RTP 时再写入独占字节。 */
 function splitAnnexB(chunk) {
   const frame = new Uint8Array(chunk.byteLength);
@@ -86,6 +109,8 @@ function writeFallbackPacket(session, packet) {
 /** 由 camera.sinks 在构造和每次换设备时调用，始终保留旧播放器两个写端字段。 */
 export function installVideoOutputs(capture, gate) {
   const session = { gate, sequence: 0, timestamp: clockStep, ssrc: capture.ssrcVideo, onData: capture.onData };
+  // 原生路径交付 ArrayBuffer，且已发出的原生帧决定后续序号和时标。画布回退继续沿用同一规则。
+  gate.sendCanvasPacket = (packet) => writeFallbackPacket(session, packet);
   capture.outputSoftEncodeVideoStream = new WritableStream({
     onData: capture.onData,
     /** 先核对写端仍属于当前摄像头，编码配置对象没有媒体字节，不参与发送。 */

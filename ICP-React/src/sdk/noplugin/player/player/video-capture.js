@@ -2,7 +2,7 @@
 import { camera, captureGuard, minCaptureIntervalMs as MIN_CAPTURE_INTERVAL_MS } from '../capture/session.js';
 import { openCanvasInput, startCanvasInput, stopCanvasInput } from '../capture/canvas-input.js';
 import { cameraEncoderConfig, pipeCamera, selectCameraFormat, useCameraFallback } from '../capture/camera-input.js';
-import { installVideoOutputs } from '../capture/video-output.js';
+import { installVideoOutputs, recoverVideoByCanvas, takeCanvasOutput } from '../capture/video-output.js';
 import { releaseHostStyles, useHostStyle } from '../render/host-style.js';
 import { recordSample, encodingReport, queueReport } from '../capture/encoder-stats.js';
 import { commitCaptureInput, deviceConstraints, keepSilentVideo } from '../capture/device-input.js';
@@ -261,7 +261,8 @@ export class VideoCapture {
     this.silentConfig = normalizeSilentConfig(silentConfigSrc);
 
     this._audioSilentActive = false; // 静默音是否已启动
-    this._audioSilentReason = null; // 启动原因：no-device / paused
+    this._audioSilentReason = null; // 占位原因，包括无设备、掉线、录音节点故障和主动暂停。
+    this._audioPausedByUser = false; // 与保活状态分开，异步换麦和内存申请失败都不能解除本次静音。
     this.silentAudioTimerId = null; // 内置零PCM静默音定时器
     this._silentAudioPcmPtr = null; // wasm 侧零PCM内存（复用，stop 时释放）
     this._silentAudioSrcPcmPtr = null; // wasm 侧音频源PCM内存（复用，stop 时释放）
@@ -816,6 +817,9 @@ export class VideoCapture {
    */
   pauseAudio(status = 0) {
     if (status === 0) {
+      // 先阻断正在同步编码的一批样本，再暂停当前节点。丢弃不足 20 ms 的旧声音，恢复时从新样本开始。
+      this._audioPausedByUser = true;
+      this._pcmRemainder = undefined;
       this.showTips(VideoCapture.MESSAGES[this.lang].PAUSE_RECORDING, 1000, 'info');
       // 采集初始化为异步（init 后置），窗口期内 recorder 可能尚未创建
       if (this.recorder) {
@@ -825,6 +829,8 @@ export class VideoCapture {
       this.startSilentAudio('paused');
     }
     if (status === 1) {
+      // 录音节点仍在打开时，后续成功回调应看见恢复意图，不能按换麦发起时的旧状态再次暂停。
+      this._audioPausedByUser = false;
       // 仅关闭因暂停启动的静默音；无设备/掉线保活需持续运行
       if (this._audioSilentReason === 'paused') {
         const audioTracks =
@@ -832,7 +838,16 @@ export class VideoCapture {
             ? this.mediaStream.getAudioTracks()
             : [];
         const liveAudio = audioTracks.filter((t) => t.readyState === 'live').length;
-        if (liveAudio > 0) {
+        if (
+          liveAudio > 0 &&
+          this.audioSourceType === 'mic' &&
+          this.silentConfig?.enable &&
+          !this._isMicPermissionDenied() &&
+          (!this.recorder || this.recorder.status === 'inactive')
+        ) {
+          // 节点未就绪或已失败时暂时保留零样本，真正启动后再交接，避免只剩一条 live 空轨。
+          this._audioSilentReason = 'input-failed';
+        } else if (liveAudio > 0) {
           this.stopSilentAudio('resumed');
         } else {
           // 暂停期间麦克风已掉线：保留静默音转为掉线保活，避免取消静音后上行断流
@@ -917,31 +932,37 @@ export class VideoCapture {
     }
     selectCameraFormat(this, VideoCapture.COVERT_DATA_FORMAT);
     const input = camera.begin(this);
+    const native = this.dataFormat === VideoCapture.COVERT_DATA_FORMAT.H264;
     try {
       this.inputVideoStream = new MediaStreamTrackProcessor({ track }).readable;
       const settings = track.getSettings();
-      const native = this.dataFormat === VideoCapture.COVERT_DATA_FORMAT.H264;
       const config = native ? cameraEncoderConfig(settings, this.ssrcVideo) : null;
-      try {
-        if (config) {
-          // 旧原生兼容档会分别限制宽高。另存真实画幅供后续软件回退使用，不把内部字段写进浏览器配置。
-          input.sourceSize = { width: settings.width, height: settings.height };
-          try {
-            const support = await browserProbe(VideoEncoder.isConfigSupported(config));
-            if (!support.supported) useCameraFallback(config);
-          } catch (error) {
-            // 驱动拒绝或查询超时，避免再等相同 API。仍由本代原生写端发送，保持上级收到的 ArrayBuffer 类型。
-            if (input.active) console.warn('[VideoCapture] 编码探测失败，使用软件编码', error?.name);
-            input.nativeProbeFailed = true;
-          }
-          if (!input.active) return;
+      if (config) {
+        // 旧原生兼容档会分别限制宽高。另存真实画幅供后续软件回退使用，不把内部字段写进浏览器配置。
+        input.sourceSize = { width: settings.width, height: settings.height };
+        try {
+          const support = await browserProbe(VideoEncoder.isConfigSupported(config));
+          if (!support.supported) useCameraFallback(config);
+        } catch (error) {
+          // 驱动拒绝或查询超时，避免再等相同 API。仍由本代原生写端发送，保持上级收到的 ArrayBuffer 类型。
+          if (input.active) console.warn('[VideoCapture] 编码探测失败，使用软件编码', error?.name);
+          input.nativeProbeFailed = true;
         }
-        await pipeCamera(this, input, config);
-      } catch (error) {
         if (!input.active) return;
-        const method = native ? 'HardEncodeVideoStream' : 'SoftEncodeVideoStream';
-        console.error('inputVideoStream pipeThrough by ' + method + ' get fatal, error:', String(error.message));
       }
+      await pipeCamera(this, input, config);
+    } catch (error) {
+      // 探测、逐帧读取或投递期间可能已经换代或挂断，旧管道的拒绝不能重开摄像头。
+      if (!input.active || !this.mediaStream?.getVideoTracks().includes(track)) return;
+      if (track.readyState !== 'live') {
+        this._fallbackToSilentVideo('track-ended');
+        return;
+      }
+      // 仍可读的轨道只交给现有画布路径一次。camera.begin 会撤销旧写端，保留音频和共用回调。
+      // 画布初始化也失败时沿用外层 start 的错误处理，不递归重试或再次申请设备。
+      console.warn('[VideoCapture] 逐帧输入失败，切换为画布采集', error?.name);
+      if (native) await recoverVideoByCanvas(this, input);
+      else await this.processVideoStreamByCanvas();
     } finally {
       // 自然结束、设备切换与主动挂断只会释放本次输入，后启动的同一采集器会得到新的写端。
       camera.finish(this, input);
@@ -950,6 +971,7 @@ export class VideoCapture {
 
   /** 兼容没有逐帧接口的浏览器。隐藏视频播放就绪后再开启抓帧定时器，准备失败须撤销临时资源。 */
   async processVideoStreamByCanvas() {
+    const sendPacket = takeCanvasOutput(this);
     const input = camera.begin(this, true);
     try {
       const wasm = this.wasmInstance || window[MSP_GLOBAL.wasmInstance] || (await loadWasm());
@@ -961,7 +983,7 @@ export class VideoCapture {
         return;
       }
       this.wasmInstance = wasm;
-      const source = openCanvasInput(this, input, wasm);
+      const source = openCanvasInput(this, input, wasm, sendPacket);
       // 沿用旧的自动播放限制处理，尚未出现可绘画面时由 readyState 控制，不伪造首帧。
       await source.video.play().catch(() => {});
       startCanvasInput(this, input, wasm, source);
