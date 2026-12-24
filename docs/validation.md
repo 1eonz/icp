@@ -6,6 +6,78 @@
 
 ## 本轮音视频验收
 
+### 设备枚举与监控控制回归
+
+2026-12-24 · 多窗口 SDK `026.100.090` · [第四批处理范围](stage-one-review.md#第四批设备枚举与监控控制) · [通话与播放器](video-monitor.md#82-为什么有通话号却不能暂停)
+
+**第四批本地候选 `integrated-a09db33244f335abf231`。** 在前三批源码 `41379f0` 推送并核实远端后开始处理 P2-2、P2-3。本机 Windows 10.0.26200 x64，i7-7700K，16,347 MiB，Node v26.8.1、npm 11.19.0、Playwright 1.66.0。只用本地空白上级页、合成媒体、设备替身和离线业务端口。
+
+**问题与复现**
+
+| 入口 | 修复前的可观察结果 | 本次验证 |
+| --- | --- | --- |
+| 901 查询和 39 号事件 | 外部提供者拒绝时无结果事件。第三批 Chrome 空白页中，内置设备枚举被拒绝后仍收到 `'0'`。 | [设备查询](../ICP-React/tests/e2e/sdk-device-query.ts)从 1001 注册消息取得事件键。三次独立受理均为 `'0'`，三次结果依次为 `'-1'`、`'0'`、`'0'`，对应拒绝枚举、真实空列表、合成麦克风。仅拒绝录音授权仍可继续枚举。 |
+| 登录内部刷新与旧通知 | 枚举或能力拒绝可中断刷新。连续失败时旧权限查询可把新状态从拒绝改成已授权，旧拒绝还会再次申请录音。缺少旧通知方法时出现未处理的拒绝。 | [设备和权限单测](../ICP-React/tests/unit/integrated-devices.test.ts)检查旧请求成功、拒绝、探测晚到、监听替换和倒序结果。临时音轨照常归还。浏览器中第一次失败只申请并归还一条合成音轨，下一轮恢复后取得 960×540、25 帧/秒能力上限。旧 131077 有接收方法时只调用一次，无接收方法时只记诊断。 |
+| 暂停和恢复 | 页端分片有媒体项但无播放器时两个操作均无回调。实际多窗口组合在调用 `LogInputParam` 时还会同步抛错。 | [真实监控夹具](../ICP-React/tests/e2e/sdk-monitor.ts)等待合成 H.264 解码输出，再按原号 `'42'` 暂停两次、恢复两次，结果依次为 `'0'`、`'-2'`、`'0'`、`'-2'`。只发一次 301 和一次 305，专用线程清零。释放后再控制均返回一次 `'-7'`。 |
+| 1006 只有上行 | 有采集器时上级仍可能查不到下行播放器。 | [组呼夹具](../ICP-React/tests/e2e/sdk-media-failure.ts)在合成拒绝后检查暂停、恢复各得一次 `'-7'`。连接仍在，后续 2045 可以再尝试采集，原号关闭后收包替身只退出一次。 |
+
+独立页只在宿主没有 `checkCid` 时按原 `ICPSDK_Util` 的字符串规则判断。数字 `42`、字符串 `'0042'` 和超上限的 `'2147483648'` 在该入口返回 `'-2'`，合法字符串 `'0'`、`'2147483647'` 在无媒体项时才返回 `'-7'`。测试直接调用页面方法和同页 `dispatch.util` 转发，不将函数穿过 JSON 端口。2 号刷新没有业务回调，131077 的原共享线程转换不变。未对旧包装自行吞掉的枚举错误推断失败。
+
+**检查和复测**
+
+`npm run check` 通过类型、ESLint、格式、84 份测试中的 706 项单测、91 份输入和 3 套 15 份协议表。定向 103 项已包含在内。Demo 构建和核对通过 3 页与 70 个锁定文件。独立 SDK 构建与校验通过。页端与线程的 WASM 回环各通过音频 48、视频 15、尾包 49,152，页端同号开停计数 795。
+
+在 `ICP-React/` 执行以下命令。浏览器先设 `$env:ICP_BROWSER = 'chrome'`，再设为 `'firefox'`，每次只启动一个工作进程。追加的重跑单独计数。
+
+```powershell
+# 定向用例包含设备、监控恢复、页端生命周期和重复登录。
+npm test -- tests/unit/integrated-devices.test.ts tests/unit/integrated-page.test.ts tests/unit/integrated-monitor-retry.test.ts tests/unit/integrated-session.test.ts
+npm run check
+npm run build
+npm run verify:demo
+npm run build:integrated
+npm run verify:integrated
+npm run verify:wasm-sessions
+npm run test:wasm-sessions
+npm run verify:upstream
+
+# 各浏览器分别执行。媒体专项用同一份构建，避免旧清单与本地源码混用。
+npm run test:integrated -- --trace=off --workers=1
+npm run test:integrated-bridge -- capture-race.spec.ts --trace=off --workers=1
+npm run test:integrated-bridge -- integrated-worker-recovery.spec.ts --trace=off --workers=1
+npm run test:integrated-ui -- --trace=off --workers=1
+npm run test:integrated-bridge -- media-flow.spec.ts --grep '纯语音组呼|建链失败保留旧通知|等待容器|登记后初始化或挂载失败|主动挂断不等容器' --trace=off --workers=1
+npm run test:integrated -- sdk-runtime.spec.ts --grep 'P2-2|P2-3' --trace=off --workers=1 --repeat-each=3
+```
+
+**两种浏览器的结果**
+
+| 套件 | Chrome 159.0.8154.113 | Firefox 162.0 |
+| --- | ---: | ---: |
+| 独立 SDK | 61 通过，1 跳过 | 61 通过，1 跳过 |
+| 采集与换麦 | 8 通过 | 8 通过 |
+| 工作线程恢复 | 2 通过 | 2 通过 |
+| 组合页面 | 40 通过 | 40 通过 |
+| 语音和建链专项 | 5 通过 | 5 通过 |
+| 合计 | 116 通过，1 跳过 | 116 通过，1 跳过 |
+
+另将 4 项 P2-2、P2-3 浏览器用例各重复 3 轮，每端 12 项通过，不重复计入上表。中间版本运行期间修订了权限处理，专项校验发现源码与既有构建不符，没有启动。重新构建后从头执行，上表仅统计 `integrated-a09db33244f335abf231`。
+
+16 路 1080p 独立显示在启动前触发 6,656 MiB 的提交余量保护。Chrome 和 Firefox 的可提交余量分别为 4812 和 4649 MiB，物理可用分别为 7021 和 6979 MiB。未绕过保护。没有真机 16 路、32 GB 测机或八小时长稳结果。实际平台、MSP、实体外设、生产上级和缺完整原件的单窗口仍待联调。
+
+`npm run verify:upstream` 通过 100 项，含上游 `687af2e` 的 5 项已登记差异。工作区根目录缺少 `restore-eSDK_JS.txt`，`npm run verify:original` 无法完成还原索引校验。
+
+**第四批清单与回退**
+
+逐一核对观察版、分片版及第一至第四批的目录名和 `sdk.json`，每套都有 37 个文件，路径、长度与 SHA-256 均与各自清单一致。第四批清单摘要为 `a09db33244f335abf231e1c39c93c6bc29d872513951c6681785dac919f5fb77`，相对原运行锁 8 件变化，相对第三批只改动下列两件。共享线程、收包和解码线程、WASM 及其他 35 件的字节均未变。
+
+| 相对 `runtime/` 的文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `sdk/multi/js/huaweiSDK/ICPSDK_ALL.js` | 354187 | `7687c188e1a91afa649d22725b9e51219cf83ff17721ec405f27691c5e162421` |
+| `sdk/multi/js/msp-plugin.js` | 16628502 | `58a98093a3032968b066cdb4c1c1d54549b3f9371927fd7ed977c4239e787e53` |
+
+回退采用第三批 `integrated-1bbbe711062a9ffcba31` 的整套 `runtime/` 和对应清单，源码基线为 `41379f0`。设备失败标记需要同一版本的页面与播放器相互配合，不单独替换其中一件。原观察 ZIP 仍为 19,286,319 字节，SHA-256 为 `5a03aa27506d9d6fb57582bdf27dc19fc84c659d1ba82edab3dbdd00f0df3551`。本次未打包、发布或改动默认 Demo 的运行锁。
+
 ### 语音和解码失败通知与全量静音
 
 2026-12-24 · 多窗口 SDK `026.100.090` · [本批范围](stage-one-review.md#第三批失败处理) · [首画与线程归属](video-monitor.md#81-为什么解码失败时收包线程还在)

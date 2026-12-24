@@ -18,7 +18,8 @@ export interface TestWindow extends Window {
   deliverModule: (name: string, moduleType: string) => void;
   /** 仅监控故障隔离页显式登记。按真实共享线程的 13 / 6 下发开通、关闭和按原编号查询的通话表。 */
   mediaCalls?: Record<string, { callState: number }>;
-  deliverMedia: (funcId: 6 | 13, value: unknown) => void;
+  /** 除监控开停外，仅显式启用设备测试的宿主会用 39 号回调请求页面枚举。 */
+  deliverMedia: (funcId: 6 | 13 | 39, value: unknown) => void;
 }
 
 /** 必须在 page.addInitScript 调用。浏览器运行此函数时没有测试进程的 import 环境。 */
@@ -35,6 +36,8 @@ export function installPort(operations?: number[]) {
       this.port = channel.port1;
       const server = channel.port2;
       const pending: { rsp: string; funcId: number }[] = [];
+      // 只保留真实 1001 设备事件登记的键，不能用预设的键掩盖上级注册消息缺失。
+      let soundEventId: string | undefined;
       /** 按原页面接收方向发送 JSON 字符串，保留持续事件的字符串 funcId。 */
       function reply(value: Record<string, unknown>, type = 'response') {
         server.postMessage(JSON.stringify({ type, tabPageId: tab, value }));
@@ -63,6 +66,26 @@ export function installPort(operations?: number[]) {
           // 只回应一次本地结构读取，不能替页端拼接状态判断。普通宿主测试仍沿用原消息脚本。
           log.push(packet);
           reply({ ret: 0, msg: 'success', data: host.mediaCalls, funcId });
+          return;
+        }
+        if (
+          operations?.includes(901) &&
+          op === 1001 &&
+          input.eventType === 'MSPNotify' &&
+          input.eventName === 'OnGetSoundDeviceResult'
+        ) {
+          soundEventId = funcId;
+        }
+        // 多窗口 901 先让原页端按已登记的事件键查询设备，再独立返回受理结果。
+        // 查询输出始终由 SDK 本身构造，端口不代填设备数据，不记录设备名称和标识。
+        if (op === 901 && operations?.includes(901)) {
+          log.push(packet);
+          host.deliverMedia(39, {
+            eventName: 'OnGetSoundDeviceResult',
+            funcId: soundEventId,
+            reqId: tab,
+          });
+          reply({ rsp: '0', desc: '', funcId });
           return;
         }
         // 独立 SDK 宿主显式指定的合成业务才回送测试回执。旧页面继续使用下方各自的握手和事件脚本。

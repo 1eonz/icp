@@ -9,12 +9,14 @@ import type { TestWindow } from './legacy-port';
 
 type CancelTiming = '重试间隔原号关闭' | '重建等首帧原号关闭';
 type MonitorFault = '断线恢复' | '释放不重拨' | CancelTiming;
-type Scenario = MonitorFault | '首次握手失败' | '首次构造失败' | '收包线程运行异常' | '并发启动';
+type Scenario = MonitorFault | '首次握手失败' | '首次构造失败' | '收包线程运行异常' | '并发启动' | '暂停恢复';
 type Signal = { cid: string; video_ssrc: number; audio_ssrc: number; windowInfos: { playerContainerID: string } };
 type Link = {
   rtpHandleWorker: Worker;
   videoDecodeWorker: Worker;
   mediaRebuildProbe: object | null;
+  /** 只观察开通后本路播放器已有的暂停状态，释放时允许实例已被清理。 */
+  MspPlayer?: { pauseStatus: boolean } | null;
   closedByRelease?: boolean;
 };
 type MonitorHost = TestWindow & {
@@ -24,7 +26,11 @@ type MonitorHost = TestWindow & {
       monitorVideo(input: { to: string; playerContainerID: string; callback: (data: { rsp: string }) => void }): void;
       release(input: { cid: string; callback: (data: { rsp: string }) => void }): void;
     };
-    noplugin: { buildWebsocketCon(param: Signal, type: string, create: unknown): Link };
+    noplugin: {
+      buildWebsocketCon(param: Signal, type: string, create: unknown): Link;
+      pauseMonitorVideo(input: object): void;
+    };
+    util: { pauseMonitorVideo(input: object): void };
   };
 };
 
@@ -241,7 +247,9 @@ function monitorHost(options: { scenario: Scenario; source: string; clips: numbe
     node.id = 'screen-' + slot;
     node.style.cssText = 'display:inline-block;width:160px;height:96px';
     document.body.appendChild(node);
-    return { node, cid: '000' + (slot + 1), to: '8800' + slot, video: 520000 + slot * 2 };
+    // 暂停校验遵循原 checkCid，不接受前导零。其余场景仍用原始带零编号检查建链和释放。
+    const cid = scenario === '暂停恢复' ? String(42 + slot) : '000' + (slot + 1);
+    return { node, cid, to: '8800' + slot, video: 520000 + slot * 2 };
   });
 
   return {
@@ -274,6 +282,25 @@ function monitorHost(options: { scenario: Scenario; source: string; clips: numbe
           },
         });
       }
+    },
+    /** 只在单路控制测试调用。保留当前线程的函数引用，不能假设回调可以随 JSON 发往共享线程。 */
+    control() {
+      const responses: { rsp: string; desc: string }[] = [];
+      const paused: (boolean | undefined)[] = [];
+      let synchronous = true;
+      for (const opType of ['pause', 'pause', 'play', 'play']) {
+        const index = paused.length;
+        const value = {
+          cid: slots[0]!.cid,
+          opType,
+          callback: (result: { rsp: string; desc: string }) => responses.push(result),
+        };
+        const returned =
+          index % 2 ? noplugin.pauseMonitorVideo(value) : host.localDispatch.util.pauseMonitorVideo({ value });
+        if (returned !== undefined || responses.length !== index + 1) synchronous = false;
+        paused.push(links[0]?.MspPlayer?.pauseStatus);
+      }
+      return { responses, paused, synchronous };
     },
     /** 只从最初受理时保存的原号释放，不能从后续重建对象读取新的通话号。 */
     release(index?: number) {
@@ -336,7 +363,10 @@ export async function openMonitorHost(page: Page, scenario: Scenario, count: num
 }
 
 /** 构造、握手、已开通后断线和恢复耗尽均核对上级原 301、305 和本地查询次数。平台及网络为离线替身。 */
-export async function verifyMonitorRecovery(page: Page, scenario: Exclude<Scenario, '并发启动' | CancelTiming>) {
+export async function verifyMonitorRecovery(
+  page: Page,
+  scenario: Exclude<Scenario, '并发启动' | '暂停恢复' | CancelTiming>,
+) {
   const { probe, read, requests } = await openMonitorHost(page, scenario, 1);
   try {
     const firstHandshake = scenario === '首次握手失败' || scenario === '首次构造失败';

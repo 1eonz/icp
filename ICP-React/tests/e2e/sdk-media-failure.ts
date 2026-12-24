@@ -11,7 +11,7 @@ type Subscriber = {
 };
 
 /** 用两次明确拒绝证明 register 保留的是持续回调，2045 只能重新申请，不能在失败后启动采集。 */
-export async function exerciseVoiceDenial() {
+export async function exerciseVoiceDenial(checkMonitor: boolean) {
   class LocalReceiver {
     onmessage!: (message: { data: { type: number; cid: string } }) => Promise<void>;
     retired = 0;
@@ -29,10 +29,12 @@ export async function exerciseVoiceDenial() {
   const host = window as unknown as {
     localDispatch: {
       event: Subscriber;
+      util: { getSessionID(input: object): void };
       device: { audioDevices: object[]; micPermission?: string };
       noplugin: {
         buildWebsocketCon(input: object, kind: string, create: unknown): Link;
         hanndleData_1006: unknown;
+        pauseMonitorVideo(input: object): void;
         hanndleData_2045(input: object): Promise<void>;
         closeMspPlayerAndDom(cid: string): void;
       };
@@ -49,7 +51,10 @@ export async function exerciseVoiceDenial() {
   const permission = device.micPermission;
   const capture = host.VideoCapture.prototype;
   const start = capture.start;
-  const cid = '0016';
+  // 仅控制用例需要通过旧通话号校验并模拟已登录。已有采集失败用例保留带零编号。
+  const cid = checkMonitor ? '16' : '0016';
+  const controls: { rsp: string; desc: string }[] = [];
+  if (checkMonitor) host.localDispatch.util.getSessionID({ value: { isdn: 'local', session: 'test' } });
   let requests = 0;
   let starts = 0;
   try {
@@ -72,12 +77,24 @@ export async function exerciseVoiceDenial() {
     const worker = link.rtpHandleWorker;
     await worker.onmessage({ data: { type: 5, cid } });
     await new Promise((done) => setTimeout(done, 0));
+    if (checkMonitor) {
+      // 只有采集器的媒体项已入表。检查返回时次数，后面的换权重试也必须继续到达该采集器。
+      for (const opType of ['pause', 'play']) {
+        const count = controls.length;
+        noplugin.pauseMonitorVideo({
+          cid,
+          opType,
+          callback: (result: { rsp: string; desc: string }) => controls.push(result),
+        });
+        if (controls.length !== count + 1) throw new Error('监控控制未同步回调一次');
+      }
+    }
     const connected = link.readyState === 1 && !link.closedByRelease;
     await noplugin.hanndleData_2045({ cid });
     noplugin.closeMspPlayerAndDom(cid);
     const limit = performance.now() + 2000;
     while (!worker.retired && performance.now() < limit) await new Promise((done) => setTimeout(done, 10));
-    return { requests, starts, connected, retired: worker.retired, notices };
+    return { requests, starts, connected, retired: worker.retired, controls, notices };
   } finally {
     window.Worker = receiver;
     devices.getUserMedia = get;

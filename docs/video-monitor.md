@@ -799,6 +799,16 @@ Chrome [这轮对照](validation.md#软解上传与合成源的两种时钟)里�
 
 静态图片的等待发生在页面主线程，和解码线程之间没有端口交接。[图片加载](../ICP-React/src/sdk/noplugin/player/capture/silent-video.js)在 3000 毫秒内读取像素，转成 I420（平面 YUV 4:2:0）后由保活循环复制到页端 WASM 堆。超时或无法读图时改用黑帧，停止时撤销未完成的等待并归还已分配的像素区。三秒使用浏览器定时器，和 RTP 时间戳无关。观察停止后是否还触发黑帧，可看[图片等待用例](../ICP-React/tests/unit/integrated-camera-input.test.ts)。
 
+## 82. 为什么有通话号却不能暂停
+
+页面主线程按通话编号 `cid` 找到媒体记录。组呼接通消息 `1006` 中，当前用户是讲话人时，[组呼开通逻辑](../ICP-React/src/sdk/noplugin/page/voice.js)可以只登记采集器和连接，播放器为 `null`。这条通路仍能处理后续话权变化。若此时按编号暂停下行，上级应立即收到一次 `'-7'`，原采集器和连接继续由这条通话持有。
+
+正常监控有下行播放器。[pauseMonitorVideo](../ICP-React/src/sdk/noplugin/page/permissions.js)先比较目标状态与 `pauseStatus`，两者不同时才调用 [MspPlayer.pause](../ICP-React/src/sdk/noplugin/player/player/video-player.js)。这个方法每调用一次就翻转一次状态，连续两次暂停若都执行会把画面重新打开。重复指令沿用 `'-2'`。同步回调说明页面完成了这次控制判断，音频设备的异步操作仍由播放器处理。
+
+这次控制只读页面的媒体表，不复制或转移视频帧，不改变 RTP（实时传输协议）时间戳、关键帧等待或线程回收流程。要释放收包与解码线程，仍需按原号结束监控。
+
+在[浏览器测试](../ICP-React/tests/e2e/sdk-runtime.spec.ts)中过滤 `P2-3`。观察合成监控出帧后依次暂停、暂停、恢复、恢复，页面状态为 `true、true、false、false`，回执为 `'0'、'-2'、'0'、'-2'`。运行一次原号释放后，专用线程数应为零，再控制得到 `'-7'`。另一例对只有上行的组呼执行两次控制，之后仍能触发原采集器的权限重试。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。

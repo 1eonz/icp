@@ -1132,7 +1132,7 @@ export class VideoCapture {
     this.wasmInstance?._SetWasmLogFlag(logType, switchValue);
   }
 
-  // 获取可用的媒体设备列表
+  /** 查询媒体输入输出，先尝试取得标签。拒绝标签授权后仍能枚举，只有枚举失败才回退空列表。 */
   static async getDevices() {
     try {
       // 1. 首先请求音频权限，这样设备标签才不会为空
@@ -1155,9 +1155,12 @@ export class VideoCapture {
         audioDevices: devices.filter((device) => device.kind === 'audioinput' || device.kind === 'audiooutput'),
       };
     } catch (error) {
-      // 静态查询没有实例级 onError，保持既有空列表结果给请求层回执。
+      // 公开方法仍返回两份空数组。用不可枚举的 Symbol 在同页标出这一次失败，供 39 号查询和
+      // 登录刷新区分正常空列表。对象展开和 JSON 不携带标记，重叠请求也不会读到另一轮的状态。
       console.warn('[VideoCapture] 枚举设备失败', error?.name);
-      return { videoDevices: [], audioDevices: [] };
+      const empty = { videoDevices: [], audioDevices: [] };
+      Object.defineProperty(empty, Symbol.for('icp.noplugin.deviceEnumerationFailed'), { value: true });
+      return empty;
     }
   }
 

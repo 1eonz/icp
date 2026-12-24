@@ -1,90 +1,74 @@
 /** 音频设备枚举、音量与静音。按原设备和通话类型更新播放实例，再通过旧回调表返回结果。 */
-ICPSDK_Dispatch_NoPlugin.prototype.getAudioDeviceList_wrequst = async function () {
-  try {
-    const deviceList = await VideoCapture.getDevices();
-
-    function swapIdAndLabel(device) {
-      return {
-        ...device,
-        label: device.deviceId,
-        deviceId: device.label,
-      };
-    }
-
-    const input = [];
-    const output = [];
-
-    deviceList.audioDevices.forEach((device) => {
-      const swapped = swapIdAndLabel(device);
-      if (device.kind === 'audioinput') {
-        input.push(swapped);
-      } else if (device.kind === 'audiooutput') {
-        output.push(swapped);
-      }
-    });
-
-    const meidaSDKparam = {
-      rsp: 131077,
-      input,
-      output,
-    };
-
-    cloudICP.dispatch.event.delMSPNotify(meidaSDKparam);
-  } catch (e) {
-    console.error('getAudioDeviceList_wrequst: Failed to retrieve device list', e);
-    cloudICP.dispatch.event.delMSPNotify({
-      rsp: 131077,
-      input: [],
-      output: [],
-      error: e.message,
-    });
-  }
-};
-
-/** 读取音频设备状态，通过旧回调表返回设备数据。 */
-ICPSDK_Dispatch_NoPlugin.prototype.getSoundDevice_wrequst = async function (param) {
-  const deviceList = await VideoCapture.getDevices();
-  function swapIdAndLabel(device) {
-    return {
-      ...device,
-      label: device.deviceId,
-      deviceId: device.label,
-    };
-  }
+/**
+ * 将同一次枚举结果转换为旧接口的输入和输出列表。历史接口交换设备标识和显示名，
+ * 只有多窗口 39 号查询过滤中文默认设备别名，131077 保留全部。无效结果交给各自的失败出口。
+ */
+const splitAudioDevices = (list, filterAliases) => {
+  // 内置播放器保留直接调用的两数组结构，只有原始结果包含本次枚举状态。旧提供者仍按数组判断。
+  if (list?.[Symbol.for('icp.noplugin.deviceEnumerationFailed')]) throw new Error('设备枚举失败');
+  const devices = list?.audioDevices;
+  if (!Array.isArray(devices)) throw new TypeError('缺少音频设备列表');
   const input = [];
   const output = [];
-  deviceList.audioDevices.forEach((device) => {
-    const swapped = swapIdAndLabel(device);
-    // 过滤以"默认 -"或"通讯 -"开头的设备
-    const deviceLabel = swapped.label || '';
-    const deviceId = swapped.deviceId || '';
+  for (const device of devices) {
+    if (device.kind !== 'audioinput' && device.kind !== 'audiooutput') continue;
+    const swapped = { ...device, label: device.deviceId, deviceId: device.label };
+    if (
+      filterAliases &&
+      [swapped.label, swapped.deviceId].some((name) => name?.startsWith('默认 -') || name?.startsWith('通讯 -'))
+    )
+      continue;
+    if (device.kind === 'audioinput') input.push(swapped);
+    else output.push(swapped);
+  }
+  return { input, output };
+};
 
-    // 检查标签或设备ID是否以指定前缀开头
-    const isDefaultOrCommDevice =
-      deviceLabel.startsWith('默认 -') ||
-      deviceLabel.startsWith('通讯 -') ||
-      deviceId.startsWith('默认 -') ||
-      deviceId.startsWith('通讯 -');
-    if (device.kind === 'audioinput') {
-      // 只有不是"默认 -"或"通讯 -"开头的设备才添加到input
-      if (!isDefaultOrCommDevice) {
-        input.push(swapped);
-      }
-    } else if (device.kind === 'audiooutput') {
-      if (!isDefaultOrCommDevice) {
-        output.push(swapped);
-      }
-    }
-  });
-  param.rsp = '0';
-  param.value = {};
-  param.value.speaker = output;
-  param.value.mic = input;
-  var funcId = param.funcId;
+/** 兼容旧的 131077 入口。通知在捕获范围外执行，上级抛错不能触发第二次空列表通知。 */
+ICPSDK_Dispatch_NoPlugin.prototype.getAudioDeviceList_wrequst = async function () {
+  let result;
+  try {
+    const deviceList = await VideoCapture.getDevices();
+    result = { rsp: 131077, ...splitAudioDevices(deviceList, false) };
+  } catch (error) {
+    // 保留旧通知的错误字段和空数组，不把设备错误原文写进日志。
+    console.warn('[getAudioDeviceList_wrequst] 音频设备枚举失败');
+    result = { rsp: 131077, input: [], output: [], error: error?.message };
+  }
+  // 多窗口独立页只登记 39 号查询，部分旧宿主才有 131077 消费方法。没有旧通知处理器时
+  // 不能把无请求编号的结果塞给别的订阅，也不能让未等待 Promise 的调用方收到未处理拒绝。
+  const events = cloudICP.dispatch.event;
+  if (typeof events?.delMSPNotify !== 'function') {
+    console.warn('[getAudioDeviceList_wrequst] 未登记旧设备通知');
+    return;
+  }
+  events.delMSPNotify(result);
+};
+
+/**
+ * 901 的受理回执由共享线程单独发送。页面只交付这次 39 号请求的结果事件，
+ * 枚举明确失败返回字符串 -1 和两份空数组。真实的零设备结果仍成功，不重复申请权限。
+ */
+ICPSDK_Dispatch_NoPlugin.prototype.getSoundDevice_wrequst = async function (param) {
+  let rsp = '0';
+  let value;
+  try {
+    const devices = await VideoCapture.getDevices();
+    const { input, output } = splitAudioDevices(devices, true);
+    value = { speaker: output, mic: input };
+  } catch {
+    rsp = '-1';
+    value = { speaker: [], mic: [] };
+    console.warn('[getSoundDevice_wrequst] 音频设备枚举失败');
+  }
+
+  // 沿用本次请求传入的 funcId 和业务附加字段。上级可以在回调内再次查询，不能删除持续订阅。
+  const funcId = param.funcId;
+  param.rsp = rsp;
+  param.value = value;
   delete param.reqId;
   delete param.funcId;
-  if (typeof funcMap[funcId] != 'undefined') {
-    // 根据funcId调用缓存中的回调函数
+  if (typeof funcMap[funcId] === 'function') {
     funcMap[funcId](param);
   } else {
     cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'getSoundDevice_wrequst not find function.' });

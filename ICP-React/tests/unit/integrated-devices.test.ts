@@ -291,3 +291,443 @@ test.each([true, false])('全量静音目标 %s 遇到同号替换不控制新�
   expect(after.pause).not.toHaveBeenCalled();
   expect(event).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rsp: '-1' }));
 });
+
+/** 实际页面分片的枚举拒绝只走原结果事件，保留业务附加字段，错误正文不能携带设备详情。 */
+test.each(['reject', 'throw', 'missing', 'invalid'])('设备提供者 %s 时仍交付一次空列表失败事件', async (failure) => {
+  const { context, sdk, callback, event } = devices();
+  const error = new Error('仅测试的设备序列号');
+  context.VideoCapture.getDevices = () => {
+    if (failure === 'reject') return Promise.reject(error);
+    if (failure === 'throw') throw error;
+    if (failure === 'missing') return undefined;
+    return { audioDevices: {} };
+  };
+  await sdk.getSoundDevice_wrequst({
+    funcId: 'result',
+    reqId: 'tab',
+    eventName: 'OnGetSoundDeviceResult',
+    number: '0010',
+  });
+  expect(event.mock.calls).toEqual([
+    [
+      {
+        eventName: 'OnGetSoundDeviceResult',
+        number: '0010',
+        rsp: '-1',
+        value: { speaker: [], mic: [] },
+      },
+    ],
+  ]);
+  expect(callback).not.toHaveBeenCalled();
+});
+
+/** 成功空设备与枚举失败必须分开。原 SDK 交换 label 和 deviceId，并按旧中文前缀过滤别名。 */
+test('设备查询保留原对象及回调，空列表仍成功，后续有效结果保持旧字段和顺序', async () => {
+  const { context, sdk, event } = devices();
+  const input = { kind: 'audioinput', label: '话筒', deviceId: 'a', groupId: 'g' };
+  const output = { kind: 'audiooutput', label: '扬声器', deviceId: 'b' };
+  const alias = { ...input, label: '默认 - 话筒' };
+  const other = { ...output, deviceId: '通讯 - 扬声器' };
+  const query = () => sdk.getSoundDevice_wrequst({ reqId: 't', funcId: 'result' });
+  context.VideoCapture.getDevices = async () => ({ audioDevices: [] });
+  await query();
+  context.VideoCapture.getDevices = async () => ({ audioDevices: [alias, input, other, output] });
+  await query();
+  expect(event.mock.calls).toEqual([
+    [{ rsp: '0', value: { speaker: [], mic: [] } }],
+    [
+      {
+        rsp: '0',
+        value: {
+          speaker: [{ ...output, label: 'b', deviceId: '扬声器' }],
+          mic: [{ ...input, label: 'a', deviceId: '话筒' }],
+        },
+      },
+    ],
+  ]);
+  expect(input.label).toBe('话筒');
+});
+
+/** 只收集枚举与转换失败。业务回调自身抛出的异常仍应由宿主看到，绝不能再次调用同一订阅。 */
+test('设备结果处理器抛错时维持单次交付', async () => {
+  const { sdk, event } = devices();
+  const error = new Error('上级处理错误');
+  event.mockImplementation(() => {
+    throw error;
+  });
+  await expect(sdk.getSoundDevice_wrequst({ funcId: 'result' })).rejects.toBe(error);
+  expect(event).toHaveBeenCalledOnce();
+});
+
+/** 131077 已有独立的输入输出数组通知，成功回调失败不能被误认为设备枚举失败。 */
+test('音频列表通知失败不会再次送出空列表', async () => {
+  const { context, sdk } = devices();
+  const error = new Error('上级处理错误');
+  const deliver = vi.fn(() => {
+    throw error;
+  });
+  context.cloudICP.dispatch.event = { delMSPNotify: deliver };
+  await expect(sdk.getAudioDeviceList_wrequst()).rejects.toBe(error);
+  expect(deliver).toHaveBeenCalledOnce();
+});
+
+/**
+ * 原 3 号页端处理器允许直接取参数或外包一层 value。合成登录状态和编号校验，
+ * 只观察同步结果及播放器，不在测试里构造实际平台连接或用通话号猜测角色。
+ */
+function monitorControl() {
+  const page = mediaPage();
+  const { context, sdk } = page;
+  const callback = vi.fn();
+  context.cloudICP.userInfo.isdn = 'local';
+  context.cloudICP.util.LogInputParam = vi.fn();
+  context.cloudICP.util.checkCid = (cid: unknown) => cid === '0042' || cid === 42;
+  const control = (opType: string, cid: string | number = '0042', wrapped = false) => {
+    const value = { cid, opType, callback };
+    return sdk.pauseMonitorVideo(wrapped ? { tabPageId: 1, value } : value);
+  };
+  return { ...page, callback, control };
+}
+
+/** 语音上行合法地只有采集器，过渡中的监控可能还没有可调用的播放器，两者都不能让上级无限等待。 */
+test.each(['play', 'pause'])('监控 %s 在缺记录、仅采集、停止或缺少方法时同步返回原错误且不误操作同号话路', (op) => {
+  const { context, control, callback } = monitorControl();
+  const entries = context._mediaWssMap;
+  const pause = vi.fn();
+  const stop = vi.fn();
+  entries.set(42, { player: { pause, pauseStatus: op === 'play' } });
+  for (const player of [undefined, null, { stopStatus: true, pause }, {}]) {
+    if (player !== undefined) entries.set('0042', { player, capture: { stop } });
+    const returned = control(op, '0042', player === null);
+    expect(returned).toBeUndefined();
+    expect(callback.mock.calls).toEqual([[{ rsp: '-7', desc: 'pauseMonitorVideo: The monitor does not exist' }]]);
+    callback.mockClear();
+  }
+  expect(pause).not.toHaveBeenCalled();
+  expect(stop).not.toHaveBeenCalled();
+  expect(entries.has('0042')).toBe(true);
+});
+
+/** 旧同步成功、重复操作拒绝及登录和参数校验的优先级不会因补齐缺播放器回执而变化。 */
+test('正常暂停与恢复各翻转一次，重复操作、登录和参数错误仍按原类型返回', () => {
+  const { context, callback, control } = monitorControl();
+  const player = {
+    pauseStatus: false,
+    pause: vi.fn(() => {
+      player.pauseStatus = !player.pauseStatus;
+    }),
+  };
+  context._mediaWssMap.set('0042', { player });
+  control('pause');
+  control('pause');
+  control('play', '0042', true);
+  control('play');
+  control('bad');
+  control('pause', 'x');
+  context.cloudICP.config.mode = 'window';
+  control('play');
+  context.cloudICP.userInfo.isdn = '';
+  control('pause');
+  expect(player.pause).toHaveBeenCalledTimes(2);
+  expect(callback.mock.calls.map(([item]) => item.rsp)).toEqual(['0', '-2', '0', '-2', '-2', '-2', '-3', '-3']);
+  expect(callback.mock.calls[1]![0].desc).toBe('pauseMonitorVideo: The monitoring video has been paused');
+  expect(callback.mock.calls[3]![0].desc).toBe('pauseMonitorVideo: The monitoring video is playing');
+});
+
+/** 失败回调内可同步重新挂入播放器，旧请求不得继续控制新播放器或多发一次成功。 */
+test('监控失败回调里重新挂载同号播放器，只响应下一次操作', () => {
+  const { context, callback, control } = monitorControl();
+  const player = { pauseStatus: false, pause: vi.fn() };
+  context._mediaWssMap.set('0042', { player: null });
+  callback.mockImplementationOnce(() => context._mediaWssMap.set('0042', { player }));
+  control('pause');
+  expect(callback).toHaveBeenCalledOnce();
+  expect(player.pause).not.toHaveBeenCalled();
+  control('pause');
+  expect(player.pause).toHaveBeenCalledOnce();
+  expect(callback.mock.calls.map(([result]) => result.rsp)).toEqual(['-7', '0']);
+});
+
+/** 内部刷新没有事件编号。枚举拒绝后清掉旧列表和尺寸，不能借失败额外请求摄像头权限。 */
+test.each(['枚举拒绝', '无列表', '能力拒绝'])('设备详情%s，清理失效缓存且保留已成功的列表', async (reason) => {
+  const { context, sdk, callback, event, log } = devices();
+  const device = context.cloudICP.dispatch.device;
+  const audioDevices = [{ deviceId: 'local', kind: 'audioinput' }];
+  const videoDevices = [{ deviceId: 'local-video', kind: 'videoinput' }];
+  Object.assign(device, { audioDevices: ['旧'], videoDevices: ['旧'], frameRate: 30, width: 1280, height: 720 });
+  const error = new Error('本机测试设备的私有字段');
+  context.VideoCapture.getDevices = async () => {
+    if (reason === '枚举拒绝') throw error;
+    if (reason === '无列表') return null;
+    return { audioDevices, videoDevices };
+  };
+  const probe = vi.fn().mockRejectedValue(error);
+  context.VideoCapture.getSupportedConstraints = probe;
+  sdk.initMicPermission = vi.fn();
+  sdk.refreshMicPermissionAfterGum = vi.fn();
+  await expect(sdk.getDeciveDetail()).resolves.toBeUndefined();
+  const enumerated = reason === '能力拒绝';
+  expect(device.audioDevices).toEqual(enumerated ? audioDevices : []);
+  expect(device.videoDevices).toEqual(enumerated ? videoDevices : []);
+  expect([device.frameRate, device.width, device.height]).toEqual([undefined, undefined, undefined]);
+  expect(probe).toHaveBeenCalledTimes(enumerated ? 1 : 0);
+  expect(sdk.initMicPermission).toHaveBeenCalledTimes(enumerated ? 1 : 0);
+  expect(sdk.refreshMicPermissionAfterGum).toHaveBeenCalledOnce();
+  expect(JSON.stringify(log.mock.calls)).not.toContain('本机测试设备的私有字段');
+  expect(callback).not.toHaveBeenCalled();
+  expect(event).not.toHaveBeenCalled();
+});
+
+/** 两次后台刷新先后跨过两个异步边界，上一代的失败或成功都不能覆盖新设备与新尺寸。 */
+test.each([
+  ['枚举', '成功'],
+  ['枚举', '拒绝'],
+  ['能力', '成功'],
+  ['能力', '拒绝'],
+])('过期的%s回包%s不覆盖新登录的设备，也不重复初始化权限监听', async (phase, outcome) => {
+  const { context, sdk } = devices();
+  const device = context.cloudICP.dispatch.device;
+  const latest = { audioDevices: [{ kind: 'audioinput' }], videoDevices: [] };
+  const limits = { width: { max: 960 }, height: { max: 540 }, frameRate: { max: 25 } };
+  let reject!: (error: Error) => void;
+  let resolve!: (value: object) => void;
+  const wait = new Promise<object>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  const enumerate = vi.fn().mockResolvedValue(latest);
+  const constraints = vi.fn().mockResolvedValue(limits);
+  if (phase === '枚举') enumerate.mockReturnValueOnce(wait);
+  else constraints.mockReturnValueOnce(wait);
+  context.VideoCapture.getDevices = enumerate;
+  context.VideoCapture.getSupportedConstraints = constraints;
+  sdk.initMicPermission = vi.fn();
+  sdk.refreshMicPermissionAfterGum = vi.fn();
+  const previous = sdk.getDeciveDetail();
+  await Promise.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  await sdk.getDeciveDetail();
+  if (outcome === '拒绝') reject(new Error('旧选择已取消'));
+  else resolve(phase === '枚举' ? { audioDevices: [], videoDevices: [] } : { width: { max: 1 } });
+  await expect(previous).resolves.toBeUndefined();
+  expect(device).toMatchObject({ ...latest, width: 960, height: 540, frameRate: 25 });
+  expect(sdk.initMicPermission).toHaveBeenCalledOnce();
+  expect(sdk.refreshMicPermissionAfterGum).toHaveBeenCalledOnce();
+});
+
+/** 旧通知保留默认别名、原数值类型及历史 error 字段，不能借用 39 号事件表回送。 */
+test('131077 在拒绝后可再枚举全部别名，缺少旧通知方法时不抛出未处理拒绝', async () => {
+  const { context, sdk, event, callback } = devices();
+  const deliver = vi.fn();
+  context.cloudICP.dispatch.event = { delMSPNotify: deliver };
+  const alias = { kind: 'audioinput', label: '默认 - 语音', deviceId: 'mic' };
+  const output = { kind: 'audiooutput', label: '通讯 - 耳机', deviceId: 'speaker' };
+  context.VideoCapture.getDevices = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('本地拒绝'))
+    .mockResolvedValue({
+      audioDevices: [alias, output, { kind: 'videoinput' }],
+    });
+  await sdk.getAudioDeviceList_wrequst();
+  await sdk.getAudioDeviceList_wrequst();
+  expect(deliver.mock.calls).toEqual([
+    [{ rsp: 131077, input: [], output: [], error: '本地拒绝' }],
+    [
+      {
+        rsp: 131077,
+        input: [{ ...alias, label: 'mic', deviceId: alias.label }],
+        output: [{ ...output, label: 'speaker', deviceId: output.label }],
+      },
+    ],
+  ]);
+  context.cloudICP.dispatch.event = {};
+  await expect(sdk.getAudioDeviceList_wrequst()).resolves.toBeUndefined();
+  expect(event).not.toHaveBeenCalled();
+  expect(callback).not.toHaveBeenCalled();
+});
+
+/** 旧播放器和空白宿主都可能未提供枚举接口。成功枚举后读不到相机能力，音频列表仍然有效。 */
+test('缺设备提供者时 39 号交付一次失败，能力为空时内部刷新保留新列表', async () => {
+  const { context, sdk, event } = devices();
+  const provider = context.VideoCapture;
+  context.VideoCapture = undefined;
+  await sdk.getSoundDevice_wrequst({ funcId: 'result', reqId: 'test' });
+  expect(event.mock.calls).toEqual([[{ rsp: '-1', value: { speaker: [], mic: [] } }]]);
+  context.VideoCapture = provider;
+  const audioDevices = [{ kind: 'audioinput' }];
+  provider.getDevices = () => ({ videoDevices: [], audioDevices });
+  provider.getSupportedConstraints = () => null;
+  sdk.initMicPermission = vi.fn();
+  sdk.refreshMicPermissionAfterGum = vi.fn();
+  await sdk.getDeciveDetail();
+  const device = context.cloudICP.dispatch.device;
+  expect(device.audioDevices).toEqual(audioDevices);
+  expect([device.width, device.height, device.frameRate]).toEqual([undefined, undefined, undefined]);
+  expect(sdk.initMicPermission).toHaveBeenCalledOnce();
+  expect(event).toHaveBeenCalledOnce();
+});
+
+/** 相同订阅并发查询时各自持有结果和附加字段，不按最后一次查询统一覆盖。 */
+test('两个 39 号查询倒序返回，先成功的空设备与迟到的失败按各自请求回送', async () => {
+  const { context, sdk, event } = devices();
+  let reject!: (reason: Error) => void;
+  const first = new Promise<never>((_, fail) => {
+    reject = fail;
+  });
+  context.VideoCapture.getDevices = vi.fn().mockReturnValueOnce(first).mockResolvedValueOnce({ audioDevices: [] });
+  const query = (number: string) => sdk.getSoundDevice_wrequst({ number, funcId: 'result', reqId: 'test' });
+  const older = query('001');
+  await query('002');
+  reject(new Error('枚举失败'));
+  await older;
+  expect(event.mock.calls).toEqual([
+    [{ number: '002', rsp: '0', value: { speaker: [], mic: [] } }],
+    [{ number: '001', rsp: '-1', value: { speaker: [], mic: [] } }],
+  ]);
+});
+
+/** 无共享线程工具时沿用旧字符串边界。已提供的校验和日志仍由宿主调用，错误回调重入时不能重发。 */
+test('独立页面按既有通话号范围校验，回调抛错不重发', () => {
+  const { context, sdk, callback } = devices();
+  context.cloudICP.userInfo.isdn = 'local';
+  const pause = (cid: unknown) => sdk.pauseMonitorVideo({ cid, opType: 'pause', callback });
+  for (const cid of ['0', '1', '2147483647', '01', '00', '2147483648', '', '1.0', 1, '-1', null, undefined]) pause(cid);
+  expect(callback.mock.calls.map(([reply]) => reply.rsp)).toEqual([
+    '-7',
+    '-7',
+    '-7',
+    '-2',
+    '-2',
+    '-2',
+    '-2',
+    '-2',
+    '-2',
+    '-2',
+    '-2',
+    '-2',
+  ]);
+  const check = vi.fn(() => true);
+  const report = vi.fn();
+  context.cloudICP.util.checkCid = check;
+  context.cloudICP.util.LogInputParam = report;
+  const error = new Error('业务回调失败');
+  callback.mockClear().mockImplementation(() => {
+    throw error;
+  });
+  expect(() => pause('001')).toThrow(error);
+  expect(check).toHaveBeenCalledExactlyOnceWith('001');
+  expect(report).toHaveBeenCalledOnce();
+  expect(callback).toHaveBeenCalledOnce();
+});
+
+/** 两轮内部刷新都在枚举阶段失败时，前一次被动权限查询的晚到结果不能覆盖当前状态。 */
+test('连续枚举失败后只接受最后一次被动权限查询，不追加录音授权', async () => {
+  const { context, sdk } = devices();
+  const pending: ((result: object) => void)[] = [];
+  const request = vi.fn();
+  context.navigator = {
+    permissions: { query: () => new Promise((done) => pending.push(done)) },
+    mediaDevices: { getUserMedia: request },
+  };
+  context.VideoCapture.getDevices = () => {
+    throw new Error('同步枚举失败');
+  };
+  sdk.syncMicPermissionToWorker = vi.fn();
+  await sdk.getDeciveDetail();
+  await sdk.getDeciveDetail();
+  expect(pending).toHaveLength(2);
+  pending[1]!({ state: 'denied' });
+  await vi.advanceTimersByTimeAsync(0);
+  pending[0]!({ state: 'granted' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(context.cloudICP.dispatch.device.micPermission).toBe('denied');
+  expect(sdk.syncMicPermissionToWorker).toHaveBeenCalledExactlyOnceWith('denied');
+  expect(request).not.toHaveBeenCalled();
+});
+
+/** 先发起的权限初始化晚于下次失败的枚举结束时，不得恢复旧权限或在后台再申请录音。 */
+test.each(['成功', '拒绝', '探测'])(
+  '上一轮权限%s迟到时不覆盖本轮枚举失败后的状态，已取得的临时轨道仍归还',
+  async (outcome) => {
+    const { context, sdk } = devices();
+    const pending: { done: (status: object) => void; fail: (error: Error) => void }[] = [];
+    let complete!: (stream: object) => void;
+    const getUserMedia = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+    );
+    context.navigator = {
+      permissions: { query: () => new Promise((done, fail) => pending.push({ done, fail })) },
+      mediaDevices: { getUserMedia },
+    };
+    context.VideoCapture.getDevices = vi
+      .fn()
+      .mockResolvedValueOnce({ audioDevices: [], videoDevices: [] })
+      .mockRejectedValueOnce(new Error('枚举被拒绝'));
+    context.VideoCapture.getSupportedConstraints = () => null;
+    sdk.syncMicPermissionToWorker = vi.fn();
+    await sdk.getDeciveDetail();
+    const first = pending[0]!;
+    const stop = vi.fn();
+    if (outcome === '探测') {
+      first.fail(new Error('不支持权限查询'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getUserMedia).toHaveBeenCalledOnce();
+    }
+    await sdk.getDeciveDetail();
+    expect(pending).toHaveLength(3);
+    pending[2]!.done({ state: 'denied' });
+    await vi.advanceTimersByTimeAsync(0);
+    pending[1]!.done({ state: 'granted' });
+    if (outcome === '成功') first.done({ state: 'granted' });
+    if (outcome === '拒绝') first.fail(new Error('已失效的权限请求'));
+    if (outcome === '探测') complete({ getTracks: () => [{ stop }] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getUserMedia).toHaveBeenCalledTimes(outcome === '探测' ? 1 : 0);
+    expect(stop).toHaveBeenCalledTimes(outcome === '探测' ? 1 : 0);
+    expect(context.cloudICP.dispatch.device.micPermission).toBe('denied');
+    expect(sdk.syncMicPermissionToWorker).toHaveBeenCalledExactlyOnceWith('denied');
+  },
+);
+
+/** 已经生效的权限监听仍能接收真实的权限变化。失败刷新不能额外发起授权或废弃唯一的有效监听。 */
+test('新枚举失败时保留已登记的权限监听，成功重试后只用新监听', async () => {
+  const { context, sdk } = devices();
+  const initial = { state: 'prompt', onchange: null as null | (() => void) };
+  const current = { state: 'granted', onchange: null as null | (() => void) };
+  const query = vi
+    .fn()
+    .mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce(initial)
+    .mockResolvedValueOnce({ state: 'denied' })
+    .mockResolvedValue(current);
+  context.navigator = { permissions: { query } };
+  const list = { audioDevices: [], videoDevices: [] };
+  context.VideoCapture.getDevices = vi
+    .fn()
+    .mockResolvedValueOnce(list)
+    .mockRejectedValueOnce(new Error('拒绝枚举'))
+    .mockResolvedValue(list);
+  context.VideoCapture.getSupportedConstraints = () => null;
+  sdk.syncMicPermissionToWorker = vi.fn();
+  await sdk.getDeciveDetail();
+  await vi.advanceTimersByTimeAsync(0);
+  const original = initial.onchange;
+  expect(original).toBeTypeOf('function');
+  await sdk.getDeciveDetail();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(context.cloudICP.dispatch.device.micPermission).toBe('denied');
+  expect(initial.onchange).toBe(original);
+  initial.state = 'prompt';
+  original!();
+  expect(context.cloudICP.dispatch.device.micPermission).toBe('prompt');
+  await sdk.getDeciveDetail();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(initial.onchange).toBeNull();
+  expect(current.onchange).toBeTypeOf('function');
+  original!();
+  expect(context.cloudICP.dispatch.device.micPermission).toBe('granted');
+  expect(query).toHaveBeenCalledTimes(5);
+});

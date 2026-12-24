@@ -5,10 +5,11 @@
 import { expect, test, type Page } from '@playwright/test';
 import { sha256, targets } from '../../build/runtime';
 import { installPort, type TestWindow } from './legacy-port';
+import { exerciseDeviceRefresh, exerciseSoundQuery } from './sdk-device-query';
 import { exerciseVoiceDenial, verifyDecoderFailureNotice } from './sdk-media-failure';
 import { exercisePendingWall } from './sdk-pending';
 import { exerciseOpeningWall } from './sdk-opening-wall';
-import { verifyMonitorRecovery, verifyMonitorStartup } from './sdk-monitor';
+import { openMonitorHost, verifyMonitorRecovery, verifyMonitorStartup } from './sdk-monitor';
 import { verifyConcurrentLoading, verifyStartupFailure } from './sdk-monitor-loading';
 import { exerciseBuildFailure, exerciseNativeBuildFailure } from './sdk-build-failure';
 import { mediaMessages } from '../../src/sdk/protocol/media-messages';
@@ -81,7 +82,12 @@ test('@media-sdk 独立清单可加载，调试工具与其它组合均不可访
 });
 
 /** 保留原上级引入顺序、相对脚本和构造器。只有测试宿主 HTML 来自路由，JS 与 WASM 均来自独立产物。 */
-async function openHost(page: Page, baseURL: string, mode: 'explore_more' | 'window' | 'wssflow' = 'explore_more') {
+async function openHost(
+  page: Page,
+  baseURL: string,
+  mode: 'explore_more' | 'window' | 'wssflow' = 'explore_more',
+  soundQuery = false,
+) {
   const origin = new URL(baseURL).origin;
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -100,10 +106,7 @@ async function openHost(page: Page, baseURL: string, mode: 'explore_more' | 'win
     errors.push('非预期连接');
     ws.close();
   });
-  await page.addInitScript(
-    installPort,
-    operations.map((item) => item.op),
-  );
+  await page.addInitScript(installPort, operations.map((item) => item.op).concat(soundQuery ? [901] : []));
   await page.route('**/sdk/multi/host.html', (route) =>
     route.fulfill({
       contentType: 'text/html',
@@ -252,12 +255,114 @@ const pagePath = 'sdk/multi/js/huaweiSDK/ICPSDK_ALL.js';
 const hashes = JSON.parse(process.env.ICP_TEST_FILES ?? '{}') as Record<string, string>;
 const integrated = process.env.ICP_TEST_INTEGRATED === '1';
 if (integrated) {
+  /** 通过真实上级页的直接入口和 util 转发交替操作，核验同步返回、两次翻转及原号释放。 */
+  test('@media-sdk P2-3 监控控制保留同步校验、暂停恢复及释放后的回调', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const before = await page.evaluate(() => {
+      const { noplugin, util } = (window as unknown as Host).localDispatch;
+      const results: string[] = [];
+      const callback = ({ rsp }: { rsp: string }) => results.push(rsp);
+      noplugin!.pauseMonitorVideo!({ cid: '42', opType: 'pause', callback });
+      // 仅给当前页端同步虚构登录信息，不向业务端口发送登录。独立宿主不补日志或编号校验方法。
+      util!.getSessionID!({ value: { isdn: 'local', session: 'test' } });
+      for (const cid of ['x', 42, '0042', '2147483648', '0', '2147483647', '42']) {
+        noplugin!.pauseMonitorVideo!({ cid, opType: 'play', callback });
+      }
+      return results;
+    });
+    expect(before).toEqual(['-3', '-2', '-2', '-2', '-2', '-7', '-7', '-7']);
+    const { probe, read } = await openMonitorHost(page, '暂停恢复', 1);
+    try {
+      await expect.poll(async () => (await read()).visible, { timeout: 15000 }).toBe(1);
+      const result = await probe.evaluate((host) => host.control());
+      expect(result).toEqual({
+        responses: [
+          { rsp: '0', desc: '' },
+          { rsp: '-2', desc: 'pauseMonitorVideo: The monitoring video has been paused' },
+          { rsp: '0', desc: '' },
+          { rsp: '-2', desc: 'pauseMonitorVideo: The monitoring video is playing' },
+        ],
+        paused: [true, true, false, false],
+        synchronous: true,
+      });
+      await probe.evaluate((host) => host.release());
+      await expect.poll(() => page.workers().length).toBe(0);
+      await expect.poll(async () => (await read()).closed).toEqual(['0']);
+      const after = await probe.evaluate((host) => host.control());
+      expect(after.synchronous).toBe(true);
+      expect(after.responses.map((item) => item.rsp)).toEqual(['-7', '-7', '-7', '-7']);
+      expect((await read()).signals).toEqual([
+        [301, undefined],
+        [305, '42'],
+      ]);
+      expect(errors).toEqual([]);
+    } finally {
+      if (!page.isClosed()) await probe.evaluate((host) => host.dispose());
+      await probe.dispose();
+    }
+  });
+
+  /** 1006 讲话人仍可保留纯上行连接。暂停和恢复均要立即失败，随后仍由原话权通知驱动重试。 */
+  test('@media-sdk P2-3 纯上行组呼没有播放器时两次控制各失败一次且不关闭连接', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const result = await page.evaluate(exerciseVoiceDenial, true);
+    expect(result.controls).toEqual([
+      { rsp: '-7', desc: 'pauseMonitorVideo: The monitor does not exist' },
+      { rsp: '-7', desc: 'pauseMonitorVideo: The monitor does not exist' },
+    ]);
+    expect(result).toMatchObject({ requests: 2, starts: 0, connected: true, retired: 1 });
+    expect(result.notices).toHaveLength(2);
+    expect(errors).toEqual([]);
+  });
+
+  /** 内置枚举捕获拒绝后的空数组不能误触相机，下一轮正常刷新须归还两种临时音视频轨道。 */
+  test('@media-sdk P2-2 登录刷新只在枚举成功后读取相机能力并归还临时轨道', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const result = await page.evaluate(exerciseDeviceRefresh);
+    expect(result).toEqual({
+      failed: { list: [0, 0, null, null, null], requested: ['audio'], stopped: ['audio'] },
+      restored: [1, 1, 960, 540, 25],
+      requested: ['audio', 'audio', 'video', 'audio'],
+      stopped: ['audio', 'audio', 'video', 'audio'],
+      count: 3,
+    });
+    expect(errors).toEqual([]);
+  });
+
+  /** 指定 901 请求才由本地共享端口模拟免插件 39 号查询，检查订阅在失败后仍可用。 */
+  test('@media-sdk P2-2 设备枚举拒绝、成功空列表和正常话筒按同一事件登记返回', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!, 'explore_more', true);
+    const result = await page.evaluate(exerciseSoundQuery);
+    const eventName = 'OnGetSoundDeviceResult';
+    const empty = { mic: [], speaker: [] };
+    expect(result).toEqual({
+      raw: JSON.stringify({ videoDevices: [], audioDevices: [] }),
+      requests: 3,
+      calls: 4,
+      selections: 4,
+      receipts: ['0', '0', '0'],
+      events: [
+        { eventName, rsp: '-1', value: empty },
+        { eventName, rsp: '0', value: empty },
+        { eventName, rsp: '0', value: { mic: [{ kind: 'audioinput', label: 'dev', deviceId: 'mic' }], speaker: [] } },
+      ],
+    });
+    expect(errors).toEqual([]);
+  });
+
   /** 公开事件注册使用真实多窗口路由，不能用测试直接填充函数表代替。 */
   test('@media-sdk P1-3 拒绝麦克风后通过公开订阅收到两次独立失败', async ({ page, baseURL }) => {
     const errors = await openHost(page, baseURL!);
-    const result = await page.evaluate(exerciseVoiceDenial);
+    const result = await page.evaluate(exerciseVoiceDenial, false);
     const notice = { eventName: 'onMediaNotify', rsp: '-1', value: { cid: '0016', desc: '用户拒绝访问媒体设备' } };
-    expect(result).toEqual({ requests: 2, starts: 0, connected: true, retired: 1, notices: [notice, notice] });
+    expect(result).toEqual({
+      requests: 2,
+      starts: 0,
+      connected: true,
+      retired: 1,
+      controls: [],
+      notices: [notice, notice],
+    });
     expect(errors).toEqual([]);
   });
 
