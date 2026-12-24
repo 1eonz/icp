@@ -8,6 +8,7 @@ import { dirname, resolve } from 'node:path';
 import { compareTree, inventory, verifyDemoReceipt } from '../../build/inventory';
 import { readManifest, stageLegacy } from '../../build/legacy';
 import { project, sha256 } from '../../build/runtime';
+import { verifyLocalScripts } from '../../build/sdk-runtime';
 
 const cache = resolve(project, '.cache');
 const bytes = Buffer.from('console.log("合成脚本");\r\n');
@@ -35,6 +36,31 @@ beforeEach(() => {
 });
 afterEach(() => {
   if (dirname(folder) === cache) rmSync(folder, { recursive: true, force: true });
+});
+
+test('现场只读核对只取组合登记的八个文件，报告所有混版与缺件且不改写目标', () => {
+  // 模拟上级保留自己的文件布局和其它业务内容，只选择八个改件。测试脚本只作字节比较，不能执行。
+  const root = resolve(source, 'js');
+  const names = Array.from({ length: 8 }, (_, i) => 'worker/mock-' + i + '.js');
+  const changes = names.map((name) => 'sdk/multi/js/' + name);
+  const resources = new Map(changes.map((name) => [name, bytes]));
+  const snapshot = { changes, resources };
+  mkdirSync(resolve(root, 'worker'));
+  for (const name of names) writeFileSync(resolve(root, name), bytes);
+  expect(() => verifyLocalScripts(root, snapshot)).not.toThrow();
+  expect(() => verifyLocalScripts(root, { resources, changes: changes.slice(1) })).toThrow('组合改件');
+  expect(() => verifyLocalScripts(root, { resources, changes: changes.map(() => changes[0]!) })).toThrow('组合改件');
+
+  const older = resolve(root, names[0]!);
+  const missing = resolve(root, names[7]!);
+  writeFileSync(older, '旧版本');
+  rmSync(missing);
+  expect(() => verifyLocalScripts(root, snapshot)).toThrow(
+    /字节不同 worker\/mock-0\.js\n缺少或不可读取 worker\/mock-7\.js/,
+  );
+  expect(readFileSync(older, 'utf8')).toBe('旧版本');
+  expect(existsSync(missing)).toBe(false);
+  expect(readFileSync(resolve(root, 'SDK.js'))).toEqual(bytes);
 });
 
 test('整站回执能识别 UI 文件字节变化、漏项、多余资源及目录大小写', () => {

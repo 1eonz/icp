@@ -10,7 +10,7 @@
 
 排查解码中断、切换设备、重复建链和资源释放时，先按[第一阶段缺陷处理记录](../docs/stage-one-defects.md)查对应源码与用例，再看[本轮复测和未测范围](../docs/media-review.md)。普通 Demo 使用锁定原件，验证修复时请选择下面的组合版入口。
 
-监控恢复与关闭沿用原 `cid`。多路共享只读编译结果，每个解码 Worker 单独持有堆。第一阶段运行供件来自 `vendor/media/sessions-v1`，执行 `npm run verify:wasm-sessions` 与 `npm run test:wasm-sessions` 检查配对及真实字节回环。仅维护原生代码时需要[独立复编](../docs/build-contract.md#复现会话编解码供件)。
+监控恢复与关闭沿用原 `cid`。多路共享只读编译结果，每个解码 Worker 单独持有堆。第一阶段运行供件来自页端 `vendor/media/sessions-v1/page64` 和解码线程 `vendor/media/sessions-v2/worker64`，执行 `npm run verify:wasm-sessions` 与 `npm run test:wasm-sessions` 检查配对及真实字节回环。仅维护原生代码时需要[独立复编](../docs/build-contract.md#复现会话编解码供件)。
 
 在本目录使用 Node.js 26、npm 11。全新检出先执行 `npm ci`。常规构建不读取同级旧工程、历史实验缓存或发布脚本。
 
@@ -20,7 +20,7 @@ npm run build:integrated
 npm run verify:integrated
 ```
 
-输出在 `dist/sdk/integrated-摘要/`。`sdk.json` 记录 37 个文件的来源与摘要，`runtime/` 是整套接入目录，包含 19 段提示音。保留原相对位置，不能再用旧包覆盖 `ICPSDK_ALL.js`、`worker.js` 或 `msp-plugin.js`。参见[构建清单、原接入顺序和回退](../docs/build-contract.md#第一阶段组合构建)。
+输出在 `dist/sdk/integrated-摘要/`。`sdk.json` 记录 37 个文件的来源与摘要，`runtime/` 是整套接入目录，包含 19 段提示音。保留原相对位置，不能再用旧包覆盖 `ICPSDK_ALL.js`、`worker.js` 或 `msp-plugin.js`。参见[构建清单、原接入顺序和回退](../docs/build-contract.md#第一阶段组合构建)。如需排除现场复制漏件，`npm run verify:integrated -- --js-dir <本机多窗口js目录>` 可对照本地 `js` 副本的 8 个改件，不访问服务器。
 
 需要在两台机器间传递同一套文件时，先完成上面的构建，再执行 `npm run pack:integrated`。本机压缩工具使用 Python 3.12 标准库，输出 `dist/evaluation/icp-multi-026.100.090-stage1-摘要.zip`，不会上传。已有同名包只核验，不覆盖。解压后由静态站点提供 `runtime/` 下的目录，`sdk.json` 留给维护者复核。详见[打包与复核](../docs/build-contract.md#本地试用压缩包)。
 
@@ -33,6 +33,47 @@ npm run preview:integrated
 ```
 
 打开[多窗口工作台](http://127.0.0.1:4517/sdk/multi/index.html)查看参数、发起调用并观察回执和后续事件。第一次可以先打开[离线演示](http://127.0.0.1:4517/sdk/multi/index.html?demo=1)，等首路显示“首绘”后选“园区大道”并点“开始监控”。两格都出图后释放窗口 2，观察窗口 1 仍在播放。该页使用模拟业务与校准图，适合熟悉步骤。要检查 SDK 实际媒体路径，在[监控模拟器](http://127.0.0.1:4517/sdk/multi/mock-monitor.html)选择「打包产物链」。独立 [UMP](http://127.0.0.1:4517/ump/standalone/index.html) 仍用原件。普通 `npm run dev` 和 `npm run preview` 保留锁定运行件。调试结束先停止媒体，关闭同源标签，再用 Ctrl+C 停止本地服务。
+
+#### 使用本机录制对照帧率
+
+只测视频时，在 `ICP-React/` 下运行 `npm run build:integrated`、`npm run verify:integrated`、`npm run preview:recording`，打开[独立录制页](http://127.0.0.1:4518/sdk/recording/)。该入口只提供经核验的多窗口组合及内存中的回放页，不需要构建 Demo 或加载 UMP。`ICP_PORT` 和 `ICP_BASE` 可改变端口和子目录，按命令显示的地址访问。
+
+在已核验完整 Demo 的机器上，`npm run preview:integrated` 也提供工作台的“录制回放”入口。在受控环境同时选中 `index.json` 和同批任意几路 `rtp_*.bin`。页面按索引顺序编号，不显示文件名、号码和原始同步源。停止保留最后一组读数，清空释放文件。普通预览和交付用的 SDK 包没有该页面。
+
+1. 先跑单路，再按机器余量增加路数。首组视频参数可能在第 4 秒才到，先等首画。选择 WASM 可复现软解，自动探测组还要核对每路实际解码方式。选择超过四路时默认只显示画面、路号、状态和实时帧率，停止后显示整段均值。勾选“逐路详情”可展开入包、解码、送达和绘制计数。详情会改变画布尺寸，做两组对照时请保持相同布局。
+2. 比较同一路段、同一前台窗口和相同像素比。勾选“原尺寸亮度纹理对照”跑完一轮，再取消勾选重跑，交换顺序重复。小窗优化只在同页多路 I420 同时绘制且实际视口足够小时启用。检查“小窗优化”帧数和画布像素，再看逐路均值、在途丢弃、确认往返和最长间隔。
+3. “暂停输入”只冻结文件时钟。均值和最长间隔会包含暂停时间。循环每轮关闭后重建媒体连接，不能拿循环跨段的停顿当作现场断流。输入结束后仍会等待尾帧和确认。若显示收尾超时，请勿将该轮数字当作完整结果。画面仍含现场内容，请勿截图、上传或放进静态目录。
+4. 停止后点“保存本轮统计”。`icp-replay-stats.json` 只包含核验过的组合版本、本轮参数、匿名路号、负载类型、尺寸、计数与相对耗时。先核对 `sdkId` 与页头、终端打印的组合目录名一致。使用 `pt`、`durationMs` 和 `packets` 确认对照各路的输入条件，PT 102 为 H.264，PT 104 为 H.265。仅将 `completed` 为真、`hidden`、`paused`、`layoutChanged` 都为假的完整跑次用于前台稳态对照。`codec` 记录最后一次送达的类型，`wasmFrames` 与 `webCodecsFrames` 分别统计两类送达数。核对 `canvasWidth`、`canvasHeight`、`sampled`、`meanFps`、`meanRenderMs`、`ackMs`、`maxGapMs`。确认 ≥40 ms、≥50 ms 分别对应 25 和 20 fps 的名义帧间隔，两者不能相加。浏览器外另记机器配置、浏览器版本。
+
+查看 `dropped` 中的 `dropBefore5Ms` 和 `dropAtLeast40Ms`，可区分上一张等确认不足 5 ms 和至少 40 ms 时各丢了多少张。其余为 5 至不足 40 ms。多张输出可能在同一次确认前被丢弃，不能将这些张数当作慢确认次数。独立回放在响应副本中关闭调试保存，无需清除原站的设置。
+
+在 `ICP-React` 下还可用 Windows 命令复测。素材仅在本机显式选择。`--mixed16` 额外比对[这批匿名统计](mock/recordings/mixed16.json)，换批时去掉。`--from` 从 1 计，`--count` 限制本次路数，`--batch` 指每批并发，不指定时逐路测试。命令行在选择文件前和开播前检查本机预算。完整 16 路启动需可提交余量至少 10,240 MiB，可用物理内存至少 5,376 MiB。未达到时停止该档，不自动降档。`test:recording` 因预算不足退出时返回 2，其它校验或播放失败返回 1。浏览器手动选择文件时无法读取 Windows 提交余量，测试 16 路前请用 `npm run test:wall16 -- --integrated --preflight` 预检。
+
+`--probe-tail` 只用于测试。请单独选一路，启用 `--auto --full`，不同时测试暂停和循环。它要求所有包到达同一代 WebCodecs 解码端，解码队列与回执都已清空。`calls` 是压缩帧提交尝试数，`before` 和 `after` 是排空前后的解码输出数，`extra` 是额外输出，`sent` 和 `dropped` 只统计这些额外帧的投递与丢弃。不满足条件或回退到 WASM 时不会给出对照结果。
+
+```powershell
+$recording = '../docs/doc/doc/mock-recording/record-20261224-1624'
+npm run verify:recording -- $recording
+# 无需录制，仅用合成小文件检查导入、16 格布局、清空和独立站点隔离
+npm run test:recording-ui -- --trace=off --workers=1
+# 全量软解对照。在同一模拟时钟下逐包核对原生统计和新旧解码输出，不保存图像
+npm run test:recording-codec -- $recording
+# 默认逐路首画。--auto 允许探测 WebCodecs，--controls 与 --repeat 用于操作和循环验证
+npm run test:recording -- $recording --mixed16
+# 可选，单独检查 WebCodecs 在文件末尾是否仍有尚未输出的图像。仅此命令会主动排空，不能用来比较帧率
+npm run test:recording -- $recording --mixed16 --from=5 --count=1 --auto --full --tile --probe-tail
+# 两路同窗全段对照。实际环境余量足够时再去掉 --from 和 --count 并改为 --batch=16
+# 三路同屏使用 --from=1 --count=3 --batch=3，脚本会给第二排留出足够的可见高度。预检不足时不要强开。
+npm run test:recording -- $recording --mixed16 --from=2 --count=2 --batch=2 --full --tile --full-texture
+npm run test:recording -- $recording --mixed16 --from=2 --count=2 --batch=2 --full --tile
+# --tile 默认宽度 384。另测非整数缩放时可先设 $env:ICP_PREVIEW_WIDTH = '288'，两组都按相同宽度重跑
+# 该变量也会影响下面的合成对照。复测默认值前，可用 Remove-Item Env:ICP_PREVIEW_WIDTH -ErrorAction SilentlyContinue
+# 无需录像。比较 16 个 WebGL 画布的吞吐上限和合成节拍下的绘制，均不含真实解码
+npm run test:preview-luma
+npm run test:preview-luma -- --paced
+```
+
+浏览器测试默认使用 Chrome，`$env:ICP_BROWSER = 'firefox'` 可切到工程已有的 Firefox。`ICP_SDK_WALL_HEIGHT` 可指定合成源高度 360、540、720、1080，`ICP_PREVIEW_WIDTH` 可选 160～480 整数像素，默认 320。输入格式、结果和未测范围见[监控回放验证](../docs/validation.md#本机录制回放与多路小窗)。
 
 `npm run test:integrated` 检查空白宿主与播放器。`npm run test:integrated-bridge` 通过工作台模拟通话与挂断。`npm run test:integrated-ui` 复核上级接入和各模式。`npm run test:integrated-decode16` 默认包含 16 份独立 H.264 浏览器解码与显示。[仅解码输出诊断](../docs/stage-one.md#区分解码输出和绘制)的报告与常规验收隔离。`npm run test:memory -- --integrated` 用 Chrome 分段观察播放器预热与关页。现场可先用 `npm run test:wall16 -- --integrated --preflight` 核验清单和系统余量，预检不会启动浏览器。逐路 RTP、WASM、解码和显示使用 `npm run test:integrated-ladder` 或 `npm run test:wall16 -- --integrated`，保留内存保护。测试命令、限制和实测结果见[验证记录](../docs/media-review.md)。
 

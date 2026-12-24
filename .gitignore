@@ -1,6 +1,9 @@
 # 工作区的 npm 下载缓存与日志只服务于本机安装。
 /.icp-npm-cache/
 
+# 现场证据含号码、录制内容和联机脚本。仅供本机显式选择，仓库只保存匿名统计和合成测试。
+/docs/doc/
+
 # 三份原始还原备份留在本地，供 verify:original 离线比对。
 /make-restore-script.ps1
 /restore-eSDK_JS.ps1

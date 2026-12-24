@@ -6,13 +6,14 @@ import { readFileSync } from 'node:fs';
 import { createContext, runInContext } from 'node:vm';
 import { afterEach, expect, test, vi } from 'vitest';
 import { modules } from '../../build/integrated/fragments';
+import { observeReplayDecoder } from '../../build/recording-preview';
 import * as lifecycle from '@/sdk/noplugin/lifecycle/decoder';
 import { mediaPage, resetMediaPage } from './media-page';
 
 afterEach(resetMediaPage);
 
 /** 正式模块的两个 import 由本地替身注入。适配器使用实际代码，未加载任何远端脚本或设备。 */
-function decoderThread() {
+function decoderThread(recording = false) {
   vi.useFakeTimers();
   const messages: { type: string | number; cid?: number; format?: string; msg?: string }[] = [];
   const close = vi.fn();
@@ -53,12 +54,12 @@ function decoderThread() {
   context.VideoStreamDecoder = read(
     source('webcodecs').replace('export default class', 'class') + '\n;VideoStreamDecoder',
   );
-  read(
-    modules.decoder
-      .map(source)
-      .join('\n;\n')
-      .replace(/^(export \{\};|import [^\n]*;).*$/gm, ''),
-  );
+  const script = modules.decoder
+    .map(source)
+    .join('\n;\n')
+    .replace(/^(export \{\};|import [^\n]*;).*$/gm, '');
+  // 回放统计仅装在测试用的内存副本中，原有用例仍直接执行未插入计数的正式分片。
+  read(recording ? observeReplayDecoder(script).toString('utf8') : script);
   const port = { postMessage: vi.fn(), start: vi.fn(), close: vi.fn() };
   const send = (data: object, ports?: object[]) => context.onmessage({ data, ports }) as Promise<void>;
   void send({ type: 3, port });
@@ -94,6 +95,44 @@ function decoderThread() {
     configure,
   };
 }
+
+/** 在真实分片的两种输出上复现连续出帧。过期和重复回执不能多计，丢弃的边界与确认时长分别核验。 */
+test.each([
+  { type: 112, ack: 130, output: 'handleYUVData(0,6,0,2,2,0)' },
+  { type: 115, ack: 131, output: 'handleFrame({timestamp:0})' },
+])('回放的 $type 只旁观在途时间与对应序号，不改变单帧限流', async ({ type, ack, output }) => {
+  const { send, config, read, messages } = decoderThread(true);
+  await send(config());
+  // 第一张用 40 ms 确认并启用原有背压。第二张在 50 ms 获得确认，此前有四张新输出被丢弃。
+  read(output);
+  vi.advanceTimersByTime(40);
+  await send({ type: ack, seq: 1 });
+  read(output);
+  await send({ type: ack, seq: 1 });
+  for (const delta of [4, 1, 34, 1]) {
+    vi.advanceTimersByTime(delta);
+    read(output);
+  }
+  vi.advanceTimersByTime(10);
+  await send({ type: ack, seq: 2 });
+  await send({ type: ack, seq: 2 });
+  vi.advanceTimersByTime(410);
+  expect(messages.filter((item) => item.type === type)).toHaveLength(2);
+  expect(messages.at(-1)).toMatchObject({
+    recordingStats: {
+      delivered: 2,
+      dropped: 4,
+      dropBefore5Ms: 1,
+      dropAtLeast40Ms: 1,
+      ackCount: 2,
+      ackTotalMs: 90,
+      ackMaxMs: 50,
+      ackAtLeast40Ms: 2,
+      ackAtLeast50Ms: 1,
+      pending: false,
+    },
+  });
+});
 
 /** 真实的 129 消息会把各参数以空格连接。对照有值、零队列和缺少查询接口时的标签及原降级请求。 */
 test.each([

@@ -449,6 +449,12 @@ export default function Workbench({ session, runtime, demo }: Props) {
             <ExperimentOutlined /> 解码实验
           </a>
         )}
+        {/* 只有组合预览提供独立的本地套接字与文件校验线程。新文档不接管当前工作台的登录或播放器。 */}
+        {mock && state.profile === 'sdk' && document.getElementById('root')?.dataset.recording === '1' && (
+          <a href="../recording/" target="_blank" rel="noreferrer">
+            录制回放
+          </a>
+        )}
         <a href={mock ? './index.html?runtime=original' : './index.html'}>
           <SwapOutlined />
           {mock ? '原版联调' : '返回离线演示'}

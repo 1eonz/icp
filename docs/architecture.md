@@ -14,7 +14,7 @@
 | 免插件建链 | [建链](../ICP-React/src/sdk/noplugin/page/connection.js) 按[地址](../ICP-React/src/sdk/noplugin/page/connection-target.js)、[线程事件](../ICP-React/src/sdk/noplugin/page/connection-events.js)、[开通回执](../ICP-React/src/sdk/noplugin/page/connection-open.js)分工。[connection-setup.js](../ICP-React/src/sdk/noplugin/page/connection-setup.js) 负责登记与挂载之间的所有权。共享入口按表选取一次，旧免插件正文仅参与差异核对 |
 | 免插件媒体 | [rtp](../ICP-React/src/sdk/noplugin/rtp) 接收和分帧，[decoder](../ICP-React/src/sdk/noplugin/decoder) 管理解复用、解码与降级，[player](../ICP-React/src/sdk/noplugin/player) 管理采集、编码、播放和显示。[lifecycle](../ICP-React/src/sdk/noplugin/lifecycle) 与既有 TypeScript 模块管理资源和时序 |
 | 构建与回退 | [compileIntegrated](../ICP-React/build/integrated/compile.ts) 编译页面、传输、解码与播放器。经典脚本按[显式顺序](../ICP-React/build/integrated/fragments.ts)共享作用域，播放器走模块依赖图。打包后保持上级原来的脚本类型和相对路径。发布与回退都以同一份清单为单位 |
-| 原生编解码 | `vendor/media/sessions-v1/{page64,worker64}` 两对各从 64 MiB 起步。沿用 FFmpeg 原库，[按需创建上下文](../ICP-React/src/sdk/wasm/lazy-codec.h)，[页端会话](../ICP-React/src/sdk/wasm/page-sessions.h)在同一堆内按播放器分开。MSP、UMP 和单窗口包保持原状 |
+| 原生编解码 | `vendor/media/sessions-v1/page64` 和 `vendor/media/sessions-v2/worker64` 两对各从 64 MiB 起步。沿用 FFmpeg 原库，[按需创建上下文](../ICP-React/src/sdk/wasm/lazy-codec.h)，[页端会话](../ICP-React/src/sdk/wasm/page-sessions.h)在同一堆内按播放器分开。[线程起播检查](../ICP-React/src/sdk/wasm/worker-start.h)在原收包统计后执行。MSP、UMP 和单窗口包保持原状 |
 
 首版已打通多窗口的离线登录、摄像头查询、监控、事件、释放和重开。原 SDK 与独立 UMP 有各自的联调入口，已分层验证页端、共享线程与原媒体样本，仍需真实接口和设备验收。具体文件和命令见[构建与交付规范](build-contract.md)，测试边界见[验证记录](validation.md)。
 

@@ -7,15 +7,20 @@ import { resolve } from 'node:path';
 import { project, sha256, within } from './runtime.ts';
 import { compareWorkerMemory, inspectMemory } from './wasm-pair.ts';
 
-const supplied = within(project, 'vendor/media/sessions-v1');
 const local = within(project, '.cache');
 type Role = 'page' | 'worker';
 type Group = `${Role}${64 | 512}${'' | '-measured'}`;
 
+/** 两轮复编中页端与 v1 逐字节一致，直接复用原件。线程使用独立 v2 配对，便于保留整套旧件作对照。 */
+export function sessionDirectory(role: Role) {
+  return within(project, role === 'page' ? 'vendor/media/sessions-v1' : 'vendor/media/sessions-v2');
+}
+
 // 下列记录来自经过两次独立复编和字节回环的同一批原生版本。变更源码或工具时必须先重新核验。
 const inputs = {
   'build/wasm-rebuild.py': 'ebd2d2549c89ac6023102753f6d1e791513fb1e43214af3b8fb87deb18ffb1d1',
-  'build/wasm-sessions.py': 'a5eb24f215045b0bdcbeebfe022e5d1cf6b3ea37c0b873b5f942f8dc4b467983',
+  'build/wasm-sessions.py': 'e5d549fbb0a43b7071feb12988dca70bcedde286076e06d8e079d113cd6943f2',
+  'src/sdk/wasm/worker-start.h': '583372b63a7613d50e6ca8f565bfc70459436772c898124a8c5be02b17904947',
   'src/sdk/wasm/lazy-codec.h': 'ff6d3169f7f86992e9aece81dc42af4b68cb0b24410cd07f8668333a31ef2441',
   'src/sdk/wasm/page-sessions.h': '858aa4d3484d26a7a69a5ab30788f257c60230d91cf9b251613a789b9a620ec3',
   'src/sdk/wasm/rtp-frame.h': '5268380a8b9ba577ea20b475a2bc89a28da0ce99dfa5ef2812c3a64b4c315e76',
@@ -42,19 +47,19 @@ const signatures: Record<Group, readonly [string, string]> = {
   ],
   worker64: [
     'd009d80854f7346e1bce44236434e4fa7bcfc9af2be7dab7a1d506e40a8be6de',
-    '691cb404d6fdebcf969c1678598b0b04000b67f1f110963ac63463bfb5e45883',
+    '9ccbfb1a6c4531216ef2db7b1821880c593c1f0b1f47d0ad2813d17057a554d9',
   ],
   'worker64-measured': [
     'eb98aee0a5a32c1aa49afc5c8a82801e7968acde24b1345fc30ce211e8cae7b1',
-    '2627946267014a3c50718dfd3711ec901c13ee85a16ed92999546db7e9941add',
+    '23fa988dc8b86b84b4c10ae72aedd977c557def6f2ab5ebb5d6a68832ead99bb',
   ],
   worker512: [
     'd009d80854f7346e1bce44236434e4fa7bcfc9af2be7dab7a1d506e40a8be6de',
-    'd998d344d63b78db9ccf198a6a8ff6e7bc5afa03d2eb7850f685c87b4f779f88',
+    '28102e7070fd040ff88c41c1e68ca0d0622a58dfdcf1b4a7655c0b08ebceca20',
   ],
   'worker512-measured': [
     'eb98aee0a5a32c1aa49afc5c8a82801e7968acde24b1345fc30ce211e8cae7b1',
-    '2dfd8b0300df6926928729cfa45ec2815d058334aa7697541620c77699816ffc',
+    'cae3ec4258300be785cab31aef3b8488d32fd18baf0f05a1b9ef8afc0552a16c',
   ],
 };
 const common = [
@@ -122,8 +127,8 @@ export function sessionWorkerSignatures(): Map<string, string> {
 /** 第一阶段仅可选择已核验的运行件。调用方内联页端，原路径输出专用解码线程的配对文件。 */
 export function sessionCodecs() {
   checkInputs();
-  const page = readPair(supplied, 'page64');
-  const worker = readPair(supplied, 'worker64');
+  const page = readPair(sessionDirectory('page'), 'page64');
+  const worker = readPair(sessionDirectory('worker'), 'worker64');
   return { page, worker };
 }
 

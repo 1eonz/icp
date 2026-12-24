@@ -19,6 +19,11 @@ export function createPreview(base: string, candidates?: ReadonlyMap<string, Buf
       if (!path.startsWith(base) || !['GET', 'HEAD'].includes(req.method || '')) throw new Error();
       // 只有显式启动隔离预览才传入通过独立校验的候选。其余 GET、HEAD、子路径和 MIME 行为不变。
       const relative = path.slice(base.length) + (path.endsWith('/') ? 'index.html' : '');
+      // 录制页及所有专用 Worker 仅允许同源读取，绝不向媒体服务器发起连接或回退到 Demo 的旧脚本。
+      if (relative.startsWith('sdk/recording/')) {
+        if (!candidates?.has(relative)) throw new Error();
+        res.setHeader('Content-Security-Policy', "connect-src 'self'; form-action 'none'; frame-ancestors 'none'");
+      }
       const candidate = candidates?.get(relative);
       if (candidate) {
         res.writeHead(200, { 'Content-Type': mime[extname(relative)]!, 'Content-Length': candidate.length });
@@ -46,7 +51,19 @@ export function createPreview(base: string, candidates?: ReadonlyMap<string, Buf
 }
 
 // 作为模块被测试工具导入时不监听默认端口，避免和用户的调试页面相互干扰。
-if (import.meta.main) {
+if (import.meta.main && process.argv.includes('--recording')) {
+  // 独立回放站只装配已校验的多窗口组合和录制页，不依赖 Demo 构建或 UMP，任何其它路径均拒绝回退。
+  if (process.argv.length !== 3) throw new Error('独立回放不接受其它预览开关');
+  const base = process.env.ICP_BASE || '/';
+  const port = Number(process.env.ICP_PORT || 4518);
+  const files = await (await import('./preview-resources.ts')).previewResources('recording');
+  const server = createPreview(base, files, true);
+  server.listen(port, '127.0.0.1', () => {
+    const address = server.address();
+    if (address && typeof address === 'object')
+      console.log('ICP 独立录制回放 http://127.0.0.1:' + address.port + base + 'sdk/recording/');
+  });
+} else if (import.meta.main) {
   // 诊断构建只承载无声的自动化输入。预览误传该参数时明确中止，不能返回未开启实验的普通站点。
   if (process.argv.includes('--weak-pace')) throw new Error('弱音速率实验仅供本地 test:bridge 静音对照');
   const integrated = process.argv.includes('--integrated');
@@ -79,14 +96,20 @@ if (import.meta.main) {
     (await import('./inventory.ts')).verifyDemoReceipt(output);
     (await import('./runtime.ts')).verifyOutput();
   }
-  const candidates = integrated
-    ? await (await import('./sdk-runtime.ts')).prepareSdkRuntime({ integrated: true })
+  const recordingSdk = integrated
+    ? await (await import('./sdk-runtime.ts')).verifiedSdkSnapshot({ integrated: true })
+    : undefined;
+  const candidates = recordingSdk
+    ? recordingSdk.resources
     : previewMedia
       ? await (
           await import('./media-candidate.ts')
         ).mediaCandidate({ bridge, transfer, capture, wasm, surface, speech, flow })
       : undefined;
-  const overrides = aligned ? (await import('./monitor-clock.ts')).alignedMonitor(candidates) : candidates;
+  // 只给本次组合预览加入口。普通预览、开发站和旧上级打开的正式路径保持原样。
+  let overrides = candidates;
+  if (recordingSdk) overrides = await (await import('./recording-preview.ts')).withRecordingPage(recordingSdk);
+  else if (aligned) overrides = (await import('./monitor-clock.ts')).alignedMonitor(candidates);
   const name =
     (integrated ? 'ICP 第一阶段组合联调台' : previewMedia ? 'ICP 免插件隔离候选' : 'ICP 联调台') +
     (transfer ? '（解码输出转移）' : '') +

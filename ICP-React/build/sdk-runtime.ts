@@ -5,6 +5,8 @@
  */
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
+import { resolve } from 'node:path';
+import { readSource } from './integrated/sources.ts';
 import { compareTree } from './inventory.ts';
 import { bridgeFiles } from './integrated/legacy-contract.ts';
 import { nativeCameraMode, withNativeCamera, type NativeCameraMode } from './native-camera.ts';
@@ -51,6 +53,12 @@ export function sdkRuntime(create = false, original = false, noSurface = false, 
 export async function prepareSdkRuntime(options: SdkOptions) {
   const { resources } = await verifySdkContents(options);
   return resources;
+}
+
+/** 回放报告必须与实际提供的资源出自同一次核验。只返回组合目录名和已核对的字节，不暴露本机绝对路径。 */
+export async function verifiedSdkSnapshot(options: SdkOptions) {
+  const { resources, id } = await verifySdkContents(options);
+  return { resources, id };
 }
 
 /** 试用包只接收当前源码推导并与硬盘逐项比对通过的清单摘要。缺少产物时失败，不选择其它目录。 */
@@ -160,7 +168,37 @@ async function verifySdkContents({
   ]);
   console.log('独立 SDK 校验通过 dist/sdk/' + id + '，' + entries.length + ' 个运行文件，' + files.length + ' 个改件');
   const resources = new Map(entries.map((item) => [item.path, item.data]));
-  return { resources, digest: hash };
+  return { resources, id, digest: hash, changes: files.map((item) => item.path) };
+}
+
+/**
+ * 现场常在既有上级目录只覆盖组合的八个文件。按本次源码核验后的相对路径逐件比对本机副本，
+ * 不枚举上级业务目录、不加载对方脚本、不发请求。差异只列相对文件名，能一次定位漏替换的配对件。
+ * 该检查无法确认浏览器缓存和实际响应，也不能代替整套 37 件的构建核验。
+ */
+export function verifyLocalScripts(
+  directory: string,
+  runtime: { changes: readonly string[]; resources: ReadonlyMap<string, Buffer> },
+) {
+  const prefix = 'sdk/multi/js/';
+  const root = resolve(directory);
+  if (root.startsWith('\\\\') || root.startsWith('//')) throw new Error('仅支持本机目录');
+  if (
+    runtime.changes.length !== 8 ||
+    new Set(runtime.changes).size !== 8 ||
+    runtime.changes.some((name) => !name.startsWith(prefix) || !runtime.resources.has(name))
+  )
+    throw new Error('多窗口组合改件位置发生变化');
+  const failures: string[] = [];
+  for (const name of runtime.changes) {
+    const script = name.slice(prefix.length);
+    try {
+      if (!readSource(root, script).equals(runtime.resources.get(name)!)) failures.push('字节不同 ' + script);
+    } catch {
+      failures.push('缺少或不可读取 ' + script);
+    }
+  }
+  if (failures.length) throw new Error(['本机多窗口副本未通过配套检查', ...failures].join('\n'));
 }
 
 if (import.meta.main) {
@@ -169,6 +207,7 @@ if (import.meta.main) {
       verify: { type: 'boolean' },
       original: { type: 'boolean' },
       integrated: { type: 'boolean' },
+      'js-dir': { type: 'string' },
       'no-surface': { type: 'boolean' },
       camera: { type: 'boolean' },
       'page-codec': { type: 'boolean' },
@@ -176,11 +215,18 @@ if (import.meta.main) {
     },
   });
   const codec = nativeCameraMode(values.camera, values['page-codec'], values['page-codec-64']);
-  await prepareSdkRuntime({
+  const localScripts = values['js-dir'];
+  if (localScripts !== undefined && (!localScripts.trim() || !values.verify || !values.integrated))
+    throw new Error('--js-dir 只供 verify:integrated 只读核对本机多窗口 js 目录');
+  const runtime = await verifySdkContents({
     create: !values.verify,
     original: values.original,
     noSurface: values['no-surface'],
     codec,
     integrated: values.integrated,
   });
+  if (localScripts) {
+    verifyLocalScripts(localScripts, runtime);
+    console.log('本机 js 目录的 8 个改件与当前组合逐字节一致');
+  }
 }

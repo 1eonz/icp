@@ -162,6 +162,9 @@ export async function compileIntegrated() {
       'worker-rtp-input-reuse',
       'video-queue-clock',
       'preview-random-access',
+      // 小窗只改变并发 I420 的亮度上传。起播过滤位于原生收包统计之后，两者可分别用离线对照复核。
+      'multi-window-preview-luma',
+      'worker-start-after-statistics',
       'page-decoder-input-owner',
       'page-decoder-session',
       'page-rtp-bounded',

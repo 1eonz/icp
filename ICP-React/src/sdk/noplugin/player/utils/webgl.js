@@ -2,7 +2,15 @@
  * 每个播放器持有自己的 WebGL 上下文。紧凑 I420 走三平面，降级的 VideoFrame 由
  * page/render-channel 共用同一对顶点缓冲并另建单纹理程序。挂断、换画布及初始化失败共用一次释放。
  */
+import { createPreviewGroup, previewLuma } from '../render/preview-luma.ts';
+
+const previewGroup = createPreviewGroup();
+
 export default class WebglScreen {
+  // 只保留当前视口的亮度采样表和小平面，不能保留来自 Worker 的原始帧。
+  #preview = null;
+  #previewId = Symbol();
+
   /** 从指定画布取得 WebGL 上下文并准备 I420 的三个平面。 */
   constructor(canvas) {
     this.canvas = canvas;
@@ -302,18 +310,31 @@ export default class WebglScreen {
     const uOffset = width * height;
     const vOffset = (width >> 1) * (height >> 1);
 
-    // 绑定 Y 纹理
+    // 滤波坐标由实际视口决定。WebGL 将非整数视口向零截断，按同样的宽高预采样，
+    // 避免再缩放一次。U/V 起点仍按原始宽高计算，不能随 Y 上传大小移动。
+    // 单路已能直接借用解码器输出，保留三平面原有上传行为。只有正在并发绘制的窗口才分担亮度采样。
+    if (previewGroup.hasNeighbor(this.#previewId, performance.now())) {
+      this.#preview = previewLuma(
+        this.#preview,
+        data,
+        width,
+        height,
+        Math.trunc(viewport.width),
+        Math.trunc(viewport.height),
+      );
+    } else this.#preview = null;
+    const luma = this.#preview;
     gl.bindTexture(gl.TEXTURE_2D, gl.y);
     gl.texImage2D(
       gl.TEXTURE_2D,
       0,
       gl.LUMINANCE,
-      width,
-      height,
+      luma?.width ?? width,
+      luma?.height ?? height,
       0,
       gl.LUMINANCE,
       gl.UNSIGNED_BYTE,
-      data.subarray(0, uOffset),
+      luma?.pixels ?? data.subarray(0, uOffset),
     );
 
     // 绑定 U 纹理
@@ -363,6 +384,8 @@ export default class WebglScreen {
    */
   destroy() {
     const gl = this.gl;
+    previewGroup.forget(this.#previewId);
+    this.#preview = null;
     this.gl = null;
     this.canvas = null;
     try {

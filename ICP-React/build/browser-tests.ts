@@ -97,6 +97,14 @@ if (firefox && !process.env.PLAYWRIGHT_BROWSERS_PATH && existsSync(localBrowsers
 
 /** 端口缺省由系统分配。开发模式用原 Vite 配置，并把热更新限制在本地。 */
 async function openServer() {
+  if (kind === 'recording-ui') {
+    // 等同 preview:recording，只响应回放路径。独立录制测试无需提供 UMP 或工作台的任何文件。
+    const files = await (await import('./preview-resources.ts')).previewResources('recording');
+    const server = createPreview(base, files, true);
+    server.listen(Number(process.env.ICP_PORT || 0), host);
+    await once(server, 'listening');
+    return { server, close: () => server[Symbol.asyncDispose]() };
+  }
   if (development) {
     const vite = await createServer({
       configLoader: 'native',
@@ -112,15 +120,22 @@ async function openServer() {
     verifyDemoReceipt(output);
     verifyOutput();
   }
-  const candidates = useSdk
-    ? await (await import('./sdk-runtime.ts')).prepareSdkRuntime({ original, noSurface, codec, integrated })
+  // 保持原件与各候选的选项验证。工作台回放额外使用同一份清单的版本，不能再读另一批文件。
+  const sdk = useSdk
+    ? await (await import('./sdk-runtime.ts')).verifiedSdkSnapshot({ original, noSurface, codec, integrated })
+    : undefined;
+  const candidates = sdk
+    ? sdk.resources
     : candidate
       ? await (
           await import('./media-candidate.ts')
         ).mediaCandidate({ bridge, transfer, capture, wasm, surface, speech, flow, weakPace })
       : undefined;
   // 使用组合时不能再用两文件覆盖表取代整份清单，否则工作台会悄悄回到未加保护的原播放器。
-  const server = createPreview(base, candidates ?? (wasm ? verifiedWorker(wasm) : undefined), standalone);
+  // 回放页只接入与 preview:integrated 相同的本机 UI 组合，独立 SDK 和其它媒体套件仍只读原映射。
+  const responses =
+    kind === 'sdk-ui' && sdk ? await (await import('./recording-preview.ts')).withRecordingPage(sdk) : candidates;
+  const server = createPreview(base, responses ?? (wasm ? verifiedWorker(wasm) : undefined), standalone);
   server.listen(Number(process.env.ICP_PORT || 0), host);
   await once(server, 'listening');
   // 将已通过整份清单校验的变更文件摘要交给报告，避免将原件摘要误标为实测版本。
@@ -134,6 +149,7 @@ try {
   if (!address || typeof address === 'string') throw new Error('无法读取测试站点端口');
   // 慢消费实验与重复开停需要单独控制时长，常规冒烟不替代它们。
   const suite: Record<string, string> = {
+    'recording-ui': '@recording-ui',
     media: '@media ',
     // 原播放器与替换 PCM 输出的本地隔离对照，分别测突发、暂停、恢复和多路释放。
     audio: '@media-audio',
@@ -177,6 +193,7 @@ try {
         ICP_TEST_CANDIDATE: candidate ? '1' : '0',
         ICP_TEST_FILES: JSON.stringify('files' in site ? site.files : {}),
         ICP_TEST_INTEGRATED: integrated ? '1' : '0',
+        ICP_TEST_RECORDING: kind === 'sdk-ui' || kind === 'recording-ui' ? kind : '',
         ICP_TEST_BRIDGE: bridge ? '1' : '0',
         ICP_TEST_WASM: wasm ?? '',
         ICP_TEST_TRANSFER: transfer ? '1' : '0',

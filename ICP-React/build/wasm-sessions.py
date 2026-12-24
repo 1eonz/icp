@@ -45,11 +45,19 @@ def assemble(source: Path, page: bool) -> None:
     # 只在有效音频解码前或完整视频进入软解前取得当前种类。硬解的提取路径不分配视频上下文。
     includes = b'#include "global.h"'
     replace(includes, includes + b'\n#include "lazy-codec.h"')
-    begin = data.index(b'DECODER.DecodingMode = mode;')
-    end = data.index(b'DECODER.VideoCallback = video_callback;', begin)
     setup = b'DECODER.DecodingMode = mode;\n\t\t'
     if not page:
-        setup = b'resetWorkerCodecs(DECODER);\n\t\t' + setup
+        # 专用线程的软解上下文没有上一代的参数。只在原统计完整看见数据后尝试跳过起播切片。
+        # 暂存时插入独立头文件，页端和历史 RTP 实验不改，原导出、包内容、分流与回调保持一致。
+        shutil.copyfile(HEADERS / 'worker-start.h', source / 'worker-start.h')
+        replace(b'#include "rtp-frame.h"', b'#include "rtp-frame.h"\n#include "worker-start.h"')
+        setup = b'resetWorkerCodecs(DECODER);\n\t\tworkerVideoStart.reset(mode);\n\t\t' + setup
+        stats = b'stats_iter->second.update(seq_no, rtp_timestamp, length);'
+        replace(stats, stats + b'\n\t\tif (workerVideoStart.skip(data, length, rtp_header->payload, '
+                b'rtp_timestamp, stats_iter->second)) return;')
+    # 插入工作线程专用头后段落偏移已经改变，必须在最后一次替换后重新定位函数体。
+    begin = data.index(b'DECODER.DecodingMode = mode;')
+    end = data.index(b'DECODER.VideoCallback = video_callback;', begin)
     replace(data[begin:end], setup)
     state = b'readingPageDecoder->state' if page else b'DECODER'
     audio = b'AVPacket pkt;\n\tif (av_new_packet(&pkt, data_size - offset)'
@@ -153,7 +161,8 @@ def main() -> None:
         subprocess.run(compiler + ['--version'], cwd=root, env=env, check=True)
         output = root / 'pairs'
         output.mkdir()
-        for page in (True, False):
+        # 先编译带起播保护的线程，尽早报告专用入口的装配错误。页端仍在独立目录中使用同一工具链。
+        for page in (False, True):
             compile_pair(root, output, compiler, env, page)
         destination = Path(tempfile.mkdtemp(dir=CACHE, prefix='session-pairs-')).resolve()
         if destination.parent != CACHE:

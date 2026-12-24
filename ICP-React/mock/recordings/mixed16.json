@@ -1,0 +1,18 @@
+[
+  {"route":1,"pt":102,"packets":20957,"bytes":28745455,"durationMs":57118,"maxGapMs":256,"sequenceBreaks":0,"timestamps":1145,"markers":1190,"firstConfigMs":1146,"configs":23},
+  {"route":2,"pt":102,"packets":20959,"bytes":28747656,"durationMs":57105,"maxGapMs":124,"sequenceBreaks":0,"timestamps":1145,"markers":1191,"firstConfigMs":1159,"configs":23},
+  {"route":3,"pt":104,"packets":4542,"bytes":971422,"durationMs":57088,"maxGapMs":128,"sequenceBreaks":0,"timestamps":1427,"markers":4296,"firstConfigMs":4028,"configs":5},
+  {"route":4,"pt":104,"packets":4542,"bytes":971422,"durationMs":57086,"maxGapMs":127,"sequenceBreaks":0,"timestamps":1427,"markers":4296,"firstConfigMs":4022,"configs":5},
+  {"route":5,"pt":102,"packets":2428,"bytes":2939546,"durationMs":57084,"maxGapMs":192,"sequenceBreaks":0,"timestamps":1144,"markers":1190,"firstConfigMs":1430,"configs":23},
+  {"route":6,"pt":104,"packets":4542,"bytes":971422,"durationMs":57090,"maxGapMs":130,"sequenceBreaks":0,"timestamps":1427,"markers":4296,"firstConfigMs":4019,"configs":5},
+  {"route":7,"pt":104,"packets":2685,"bytes":2170638,"durationMs":57079,"maxGapMs":142,"sequenceBreaks":0,"timestamps":1429,"markers":1474,"firstConfigMs":625,"configs":15},
+  {"route":8,"pt":104,"packets":2686,"bytes":2170986,"durationMs":57095,"maxGapMs":149,"sequenceBreaks":0,"timestamps":1430,"markers":1475,"firstConfigMs":739,"configs":15},
+  {"route":9,"pt":104,"packets":2684,"bytes":2170341,"durationMs":57037,"maxGapMs":144,"sequenceBreaks":0,"timestamps":1428,"markers":1473,"firstConfigMs":693,"configs":15},
+  {"route":10,"pt":102,"packets":20957,"bytes":28745455,"durationMs":57091,"maxGapMs":151,"sequenceBreaks":0,"timestamps":1145,"markers":1190,"firstConfigMs":1151,"configs":23},
+  {"route":11,"pt":104,"packets":3458,"bytes":3916181,"durationMs":57031,"maxGapMs":158,"sequenceBreaks":0,"timestamps":1144,"markers":1213,"firstConfigMs":1599,"configs":23},
+  {"route":12,"pt":104,"packets":4542,"bytes":971422,"durationMs":57087,"maxGapMs":129,"sequenceBreaks":0,"timestamps":1427,"markers":4296,"firstConfigMs":4029,"configs":5},
+  {"route":13,"pt":104,"packets":2685,"bytes":2170638,"durationMs":57049,"maxGapMs":139,"sequenceBreaks":0,"timestamps":1429,"markers":1474,"firstConfigMs":698,"configs":15},
+  {"route":14,"pt":102,"packets":20960,"bytes":28748291,"durationMs":57102,"maxGapMs":234,"sequenceBreaks":0,"timestamps":1146,"markers":1192,"firstConfigMs":1162,"configs":23},
+  {"route":15,"pt":102,"packets":20959,"bytes":28747656,"durationMs":57120,"maxGapMs":150,"sequenceBreaks":0,"timestamps":1145,"markers":1191,"firstConfigMs":1154,"configs":23},
+  {"route":16,"pt":104,"packets":3459,"bytes":3916694,"durationMs":57100,"maxGapMs":158,"sequenceBreaks":0,"timestamps":1145,"markers":1214,"firstConfigMs":1666,"configs":23}
+]

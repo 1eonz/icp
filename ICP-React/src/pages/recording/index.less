@@ -1,0 +1,159 @@
+/* 独立录制文档。高密度统计用等宽数字，播放器只能占用各自黑底容器，不扩大其它路的网格。 */
+body {
+  margin: 0;
+  background: #f3f6fa;
+}
+
+.icp-recording {
+  max-width: 1920px;
+  margin: auto;
+  padding: 20px;
+  font:
+    14px/1.55 'Segoe UI',
+    'Microsoft YaHei',
+    sans-serif;
+  color: #18283c;
+  font-variant-numeric: tabular-nums;
+
+  header,
+  .controls,
+  label,
+  .metrics {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  header {
+    justify-content: space-between;
+  }
+  h1 {
+    margin: 0;
+    font-size: 22px;
+  }
+  p {
+    color: #475972;
+  }
+  a,
+  [role='status'] {
+    color: #174ca8;
+  }
+  .controls,
+  article {
+    padding: 12px;
+    border: 1px solid #dce3ef;
+    background: white;
+    border-radius: 8px;
+  }
+  select,
+  button {
+    font: inherit;
+    color: inherit;
+    border: 1px solid #bdc9d9;
+    border-radius: 5px;
+    padding: 6px 10px;
+    background: white;
+    cursor: pointer;
+    &:disabled {
+      color: #778395;
+      border-color: #dbe2ec;
+      background: #f5f7fa;
+      cursor: default;
+    }
+    &:enabled:hover {
+      border-color: #2459d3;
+    }
+  }
+  .primary:enabled {
+    background: #2459d3;
+    color: white;
+  }
+  .wall {
+    display: grid;
+    grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+    gap: 12px;
+  }
+  article {
+    min-width: 0;
+  }
+  /* 单路限制最大宽度。宽高比由外层提供，仍交给 SDK 决定视频在容器里的缩放方式。 */
+  .screen {
+    position: relative;
+    width: 100%;
+    max-width: 1056px;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    margin: 8px auto;
+    background: #101720;
+  }
+  .metrics {
+    gap: 2px 12px;
+    font-size: 13px;
+    color: #465672;
+  }
+  /* 逐路验证时也可复现监控墙的小窗缩放，使用真实 CSS 尺寸，内部位图仍遵循播放器的像素比。 */
+  .tile .screen {
+    max-width: 384px;
+  }
+  .compact-rate {
+    display: none;
+  }
+  /* 保留路号、绘制速率和空窗提示，折叠其余数字。任意时刻均可恢复逐路详情。 */
+  &.compact {
+    .compact-rate {
+      display: inline;
+      color: #174ca8;
+    }
+    .metric-help {
+      display: none;
+    }
+  }
+  /* 16 路按实际可见高度分配，避免滚动区外的画布被后台节流。窄屏仍按原列数滚动，防止挤成零高度。 */
+  @media (min-width: 1101px) and (min-height: 700px) {
+    &.compact {
+      box-sizing: border-box;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      padding: 8px 16px;
+      p {
+        margin: 3px 0;
+      }
+      .controls {
+        padding: 6px 10px;
+      }
+      .wall {
+        flex: 1 1 0;
+        grid-auto-rows: minmax(0, 1fr);
+        min-height: 0;
+        gap: 6px;
+      }
+      article {
+        display: grid;
+        grid-template-rows: auto minmax(0, 1fr);
+        padding: 3px 6px 6px;
+      }
+      article header {
+        font-size: 13px;
+        gap: 0 4px;
+      }
+      .screen {
+        aspect-ratio: auto;
+        height: 100%;
+        min-height: 0;
+        margin: 0 auto;
+      }
+    }
+  }
+  @media (max-width: 1100px) {
+    .wall {
+      grid-template-columns: repeat(min(var(--columns), 2), minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 640px) {
+    padding: 10px;
+    .wall {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}

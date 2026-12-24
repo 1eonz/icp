@@ -20,6 +20,8 @@ npm run preview:integrated
 
 [构建入口](../ICP-React/build/sdk-runtime.ts) 先核对 39 项版本快照，核验内联模块、协议和旧版 314 项签名，再生成 `dist/sdk/integrated-<清单摘要前20位>/`。`sdk.json` 写入 `stage: 1`、`sourceRevision`、原运行锁版本和每个文件的长度、输入与输出 SHA-256。`verify:integrated` 从源码重算并逐项比对完整目录，不能靠改写清单放过缺失、额外资源或字节漂移。没有目标时校验失败，不隐式构建。独立构建不读取 React 页面、相邻旧树或历史复编缓存。
 
+**核对现场测试目录的本机副本。** 正常构建后执行 `npm run verify:integrated -- --js-dir <本机多窗口js目录>`，目录应直接含有 `huaweiSDK/`、`worker/` 和 `msp-plugin.js`。先按源码和磁盘比对 37 件，再按本次构建选择的 8 条相对路径逐件读取副本。缺件、非普通文件或内容差异都按相对路径汇总并以非零码退出。命令不会写入目标目录、登录环境机或访问部署地址。上级其他资源、服务端缓存与浏览器实际响应仍需独立核对。
+
 **从 Git 导出时保留根目录的换行规则。** 在仓库根执行 `git archive --format=tar -o <新的归档路径> HEAD -- ICP-React`，解开后进入其中的 `ICP-React` 执行 `npm ci`。本机开启了 `core.autocrlf`，直接归档 `HEAD:ICP-React` 会让 [仓库根的换行规则](../.gitattributes)失效。本次对照中 `build/wasm-rebuild.py` 仅因 336 个换行符变成 CRLF，就会触发源码校验失败。另一个差异来自构建工具对 `uuid` 与 `toastify-js` 保留的相对路径注释，向上借用依赖会改变播放器摘要。遇到这两种情况，先复原检出方式与项目内安装位置，不能改写源码或供件摘要来跳过检查。
 
 `sdk.json` 的 `changes` 中，`decoder-recovery-133` 表示页端能识别解码器恢复耗尽事件，`decoder-replacement-audio` 表示本套收包和解码线程也配对使用 133 交接在途语音。132 仍只由解码线程向页端报告渲染档位。110 仅在视频首片及通话音频附本地接收时刻。双方在故障时经私有数据端口交换 `pause → paused`，有余包时再走 `return → stored`，页面对同路接续的 3 号绑定才带 `resumeAudio: true`。这些字段不出专用线程链路，不写进 RTP 字节、共享信令、上级事件或 MSP。旧退出字符串和主动停止确认保留。[协议检查](../ICP-React/build/media-protocol.ts)与[故障注入](media-review.md#故障期间的通话)分别核对可达分支和实际包序。下方原件消息表只描述锁定输入。
@@ -109,7 +111,7 @@ npm run test:timing-report -- --trace=off
 | `worker/rtp.handle.worker.js` | 经典 Worker，建链、RTP 收发、分帧和端口交接 |
 | `worker/video.play.worker.js` | 模块 Worker，解复用、解码降级、上行封装与资源归还 |
 | `worker/webcodecs.js` | 解码 Worker 直接按相对路径引入的浏览器解码器 |
-| `worker/wasm/sdk.js` 与 `worker/wasm/sdk.wasm` | `vendor/media/sessions-v1/worker64` 内已核验的单线程配对，初始线性内存 64 MiB，最大 2 GiB。页端内联组同为 64 MiB，但只在页面共享，两者不得互换 |
+| `worker/wasm/sdk.js` 与 `worker/wasm/sdk.wasm` | `vendor/media/sessions-v2/worker64` 内已核验的单线程配对，初始线性内存 64 MiB，最大 2 GiB。页端内联组同为 64 MiB，但只在页面共享，两者不得互换 |
 
 ### 本地试用压缩包
 
@@ -130,10 +132,12 @@ npm run pack:integrated -- --verify
 
 ### 两套编解码供件
 
-[会话编解码核验](../ICP-React/build/session-codec.ts) 锁定 8 项构建输入及页端和线程各四对产物的摘要。日常 `build:integrated` 只从 `vendor/media/sessions-v1/` 选两对非计量的 `sdk.js` 和 `sdk.wasm`。`page64` 服务本页的上行编码和独立播放，`worker64` 供每个解码线程独立实例化。初始均为 1,024 页，每页 64 KiB，上限 32,768 页。两者的导出不同，不能互换。旧 `vendor/media/page64` 和 `vendor/media/rtp` 只供历史对照。静态路径与文件数不变。
+[会话编解码核验](../ICP-React/build/session-codec.ts) 锁定 9 项构建输入及页端和线程各四对产物的摘要。日常 `build:integrated` 从 `vendor/media/sessions-v1/page64` 与 `vendor/media/sessions-v2/worker64` 选两对非计量的 `sdk.js` 和 `sdk.wasm`。`page64` 服务本页的上行编码和独立播放，`worker64` 供每个解码线程独立实例化。初始均为 1,024 页，每页 64 KiB，上限 32,768 页。两者的导出不同，不能互换。旧 `vendor/media/page64` 和 `vendor/media/rtp` 只供历史对照。静态路径与文件数不变。
 
 - 第一阶段用[虚拟模块](../ICP-React/build/integrated/compile.ts)向 Vite 提供校验过的胶水和唯一一份 Base64 字节。[加载器](../ICP-React/src/sdk/noplugin/lifecycle/instantiate-page.ts) 直接调用 `WebAssembly.instantiate`，不发起内联地址请求。模块解析失败沿用原加载失败与重试语义。宿主预置的实例继续原样使用。 缺少会话导出的旧预热实例继续使用原方法，同步回调仍按送包者分配，但不能保证它内部的 AMR 解码历史已按路拆分。
 - [复编脚本](../ICP-React/build/wasm-sessions.py)复用既有锁定工具链和 FFmpeg 库，在 `.cache/` 临时目录装配[按需上下文](../ICP-React/src/sdk/wasm/lazy-codec.h)及[页端独立会话](../ICP-React/src/sdk/wasm/page-sessions.h)。仅修改本次解包的副本。新供件须成对更新并重新审查输入与产物摘要，计量件不入包。
+- 专用 Worker 的[起播检查](../ICP-React/src/sdk/wasm/worker-start.h)由复编脚本在 `RTPVideoStatistics.update` 后插入，音频早于此处完成分流。线程 64 MiB 运行对的胶水仍为 98,215 字节，WASM 从 12,121,729 变为 12,122,095 字节，导入导出表不变。页端复编结果与 v1 相同。旧 `sessions-v1/worker64` 只保留作对照。禁止单换 WASM 或混用其它目录的胶水。
+- [本机回放预览](../ICP-React/build/recording-preview.ts)在内存中为 `sdk/recording/` 建立独立文档、收包替身、计数和对照开关。`npm run preview:recording` 默认只在 `127.0.0.1:4518` 提供这些资源。[临时线程](../ICP-React/build/preview-resources.ts)先核对 37 件组合和源码，交付响应字节后退出。该站不提供工作台、UMP、录像或其它磁盘文件。`preview:integrated` 在完整站点通过核验后才增加双向导航。文件选择在浏览器进行，服务端不枚举素材。多窗口运行路径、站点回执和 37 件独立清单不包含这些诊断脚本。
 - 旧工程的 `page-glue`、`page-wasm` 仍在 39 项来源清单中，作为兼容参照。两者的摘要如果变化，组合构建会中止，须先评审并补齐上游差异。锁定站点、原件和历史默认候选保留对应版本的模块。
 
 #### 复现会话编解码供件

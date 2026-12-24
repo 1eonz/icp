@@ -5,11 +5,12 @@
  */
 import assert from 'node:assert/strict';
 import { compareRtpInput } from './compare-rtp-input.ts';
+import { verifyWorkerStart } from './worker-start.ts';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { integratedPageCodec } from '../../build/camera-pair.ts';
 import { project, within } from '../../build/runtime.ts';
-import { sessionCodecs, verifySessionStaging } from '../../build/session-codec.ts';
+import { sessionCodecs, sessionDirectory, verifySessionStaging } from '../../build/session-codec.ts';
 import { integratedWorker } from '../../build/wasm-pair.ts';
 import { roundTripCodec, type ModuleApi, type CodecResult } from '../e2e/wasm-codec.ts';
 import { inspectDecoderHeap } from '../e2e/page-decoder-heap.ts';
@@ -27,10 +28,10 @@ type Page = ModuleApi & {
 Object.assign(globalThis, { window: {}, document: { currentScript: null } });
 
 /** 目录必须先通过同批签名和文件类型核对。每次试验创建独立内存和函数表，避免前一项残留影响计量。 */
-function factory<T extends ModuleApi = ModuleApi>(directory: string) {
+function factory<T extends ModuleApi = ModuleApi>(directory: string, printErr: () => void = () => undefined) {
   return async (): Promise<T> => {
     const create = (await import(pathToFileURL(within(directory, 'sdk.js')).href)).default;
-    return create({ wasmBinary: readFileSync(within(directory, 'sdk.wasm')), print() {}, printErr() {} });
+    return create({ wasmBinary: readFileSync(within(directory, 'sdk.wasm')), print() {}, printErr });
   };
 }
 
@@ -280,7 +281,14 @@ async function checkGroup(
       );
       console.log('旧接口分配器', heap.rows[0]);
     }
-  } else if (measured) await verifyWorkerHeap(directory);
+  } else {
+    // 单独实例只计 FFmpeg 写到错误通道的次数，不保存原文或把故意触发的诊断当作真实播放错误。
+    let diagnostics = 0;
+    const startup = await factory(directory, () => diagnostics++)();
+    verifyWorkerStart(startup, () => diagnostics);
+    if (measured) await verifyWorkerHeap(directory);
+    console.log(name, '起播统计、同帧分片、参数恢复和超时通过');
+  }
   console.log(name, '回环与尾包通过', { audio: loop.audio, video: loop.video, tailPackets: result.packets });
 }
 
@@ -295,8 +303,8 @@ integratedWorker();
 const control = factory(within(supplied, 'rtp'));
 const rtp = await measureRtpReuse(control);
 assert.equal(rtp.frames.length, 5);
-const folder = staged ?? within(supplied, 'sessions-v1');
 for (const role of ['page', 'worker'] as const) {
+  const folder = staged ?? sessionDirectory(role);
   const previous = await roundTripCodec(role === 'page' ? factory(within(supplied, 'page64')) : control);
   await checkGroup(folder, role, 64, false, previous, rtp);
   if (!staged) continue;
