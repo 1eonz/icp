@@ -22,6 +22,10 @@ function MonitorTile({ source, stats, paused, stopped, compact }: TileProps) {
       data-route={route}
       data-packets={stats?.packets}
       data-decoder-packets={stats?.decoderPackets}
+      data-pcmu-submitted={stats?.pcmuSubmitted}
+      data-pcm-blocks={stats?.pcmBlocks}
+      data-pcm-samples={stats?.pcmSamples}
+      data-audio-gain={stats?.audioGain}
       data-decoded={stats?.decoded}
       data-drawn={stats?.drawn}
       data-sampled={stats?.sampled}
@@ -48,6 +52,7 @@ function MonitorTile({ source, stats, paused, stopped, compact }: TileProps) {
       <header>
         <strong>
           第 {route} 路 · {pt === 102 ? 'H.264' : 'H.265'}
+          {source.audioPackets ? ' + PCMU' : ''}
         </strong>
         <span className="compact-rate">
           {stopped ? '均值' : '实时'} {compactFps ?? '—'} fps
@@ -71,6 +76,17 @@ function MonitorTile({ source, stats, paused, stopped, compact }: TileProps) {
             </span>
           ) : null}
           <span>解码入包 {stats?.decoderPackets ?? 0}</span>
+          {/* 会议合成图和混音复用一条连接，音频按每包 20 ms 计量。静音不影响解码和页面送达。 */}
+          {source.audioPackets && (
+            <>
+              <span>文件视频 {packets - source.audioPackets} 包</span>
+              <span>文件混音 {source.audioPackets} 包</span>
+              <span>PCMU 送解码 {stats?.pcmuSubmitted ?? 0} 包</span>
+              <span>PCM 送达 {stats?.pcmBlocks ?? 0} 块</span>
+              <span>同步源差异 {source.sourceMismatches} 轨</span>
+              {stats?.audioGain != null && <span>{stats.audioGain === 0 ? '静音' : '已开启声音'}</span>}
+            </>
+          )}
           <span>解码 {stats?.decoded ?? 0}</span>
           <span>在途丢弃 {stats?.dropped ?? 0}</span>
           <span>等确认不足 5 ms 时丢弃 {stats?.dropBefore5Ms ?? 0}</span>

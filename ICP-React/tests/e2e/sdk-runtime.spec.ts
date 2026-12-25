@@ -9,6 +9,7 @@ import { exerciseDeviceRefresh, exerciseSoundQuery } from './sdk-device-query';
 import { exerciseVoiceDenial, verifyDecoderFailureNotice } from './sdk-media-failure';
 import { exercisePendingWall } from './sdk-pending';
 import { exerciseOpeningWall } from './sdk-opening-wall';
+import { measureConferenceWindow } from './sdk-conference';
 import { openMonitorHost, verifyMonitorRecovery, verifyMonitorStartup } from './sdk-monitor';
 import { verifyConcurrentLoading, verifyStartupFailure } from './sdk-monitor-loading';
 import { exerciseBuildFailure, exerciseNativeBuildFailure } from './sdk-build-failure';
@@ -255,6 +256,22 @@ const pagePath = 'sdk/multi/js/huaweiSDK/ICPSDK_ALL.js';
 const hashes = JSON.parse(process.env.ICP_TEST_FILES ?? '{}') as Record<string, string>;
 const integrated = process.env.ICP_TEST_INTEGRATED === '1';
 if (integrated) {
+  /** 实际像素检查允许视口取整相差一行，显式铺满和监控继承全局时应占满 640 行。 */
+  test('@media-sdk 会议合成图缺省等比，显式窗口设置和监控全局回退仍生效', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const sizes = await page.evaluate(measureConferenceWindow);
+    expect(sizes).toHaveLength(5);
+    for (const [index, size] of sizes.entries()) {
+      expect(size.edges).toBe(true);
+      if (index === 2 || index === 4) expect(size).toEqual({ top: 0, bottom: 0, height: 640, edges: true });
+      else {
+        expect(Math.abs(size.height - (927 * 9) / 16)).toBeLessThanOrEqual(1);
+        expect(Math.abs(size.top - size.bottom)).toBeLessThanOrEqual(2);
+      }
+    }
+    expect(errors).toEqual([]);
+  });
+
   /** 通过真实上级页的直接入口和 util 转发交替操作，核验同步返回、两次翻转及原号释放。 */
   test('@media-sdk P2-3 监控控制保留同步校验、暂停恢复及释放后的回调', async ({ page, baseURL }) => {
     const errors = await openHost(page, baseURL!);
@@ -388,7 +405,14 @@ if (integrated) {
       expect(errors).toEqual([]);
     });
   }
-  for (const scenario of ['断线恢复', '首次握手失败', '首次构造失败', '收包线程运行异常', '释放不重拨'] as const) {
+  for (const scenario of [
+    '断线恢复',
+    '首次握手失败',
+    '首次构造失败',
+    '收包线程运行异常',
+    '释放不重拨',
+    '拆窗后断线',
+  ] as const) {
     test('@media-sdk 监控按原 cid 关闭 ' + scenario, async ({ page, baseURL }) => {
       test.setTimeout(45000);
       const errors = await openHost(page, baseURL!);

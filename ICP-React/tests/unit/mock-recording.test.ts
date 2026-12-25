@@ -3,7 +3,13 @@
  * 此组不依赖本机录制。现场统计只用纯数字基线，不能从中还原通话标识或视频。
  */
 import { afterEach, expect, test, vi } from 'vitest';
-import { mockVideoSsrc, readRecording, type RecordingSummary } from '../../src/runtime/mock/recording/format.ts';
+import {
+  mockAudioSsrc,
+  mockVideoSsrc,
+  readRecording,
+  type RecordingSummary,
+} from '../../src/runtime/mock/recording/format.ts';
+import { conferenceRecording } from '../baseline/conference-recording';
 import { replayPackets } from '../../src/runtime/mock/recording/clock.ts';
 import { describeReplay, replayTail, summarizeReplay } from '../../src/pages/recording/status.ts';
 import { replayReport } from '../../src/pages/recording/report.ts';
@@ -53,6 +59,124 @@ function sample() {
 }
 
 afterEach(() => vi.useRealTimers());
+
+/** 每次读取返回独立副本，确保可检查原始包与匿名回放包之间是否只有同步源不同。 */
+function inputFiles(sample: ReturnType<typeof conferenceRecording>) {
+  return sample.files().map(({ name, buffer }) => new File([new Uint8Array(buffer)], name));
+}
+
+test('会议按实收源分轨，保留混排顺序、采集时钟、序号回绕和两个独立时标', async () => {
+  const data = conferenceRecording();
+  const [route] = await readRecording(inputFiles(data), 'preview');
+  expect(route!.summary).toMatchObject({
+    pt: 102,
+    packets: 5,
+    audioPackets: 3,
+    bytes: 544,
+    durationMs: 40,
+    maxGapMs: 35,
+    sequenceBreaks: 0,
+    audioSequenceBreaks: 0,
+    sourceMismatches: 2,
+    markers: 2,
+    timestamps: 2,
+    configs: 1,
+    firstConfigMs: 0,
+  });
+  const [checked] = await readRecording(inputFiles(data), 'verify');
+  expect(checked!.body.size).toBe(0);
+  expect(checked!.summary).toEqual(route!.summary);
+  expect(JSON.stringify(checked)).not.toMatch(/private-name|92100|ssrc/i);
+  const expected = data.packets.map((packet) => {
+    const copy = Buffer.from(packet);
+    copy.writeUInt32BE((copy[13]! & 127) === 0 ? mockAudioSsrc(1) : mockVideoSsrc(1), 20);
+    return copy;
+  });
+  const body = await route!.body.arrayBuffer();
+  expect(Buffer.from(body)).toEqual(Buffer.concat(expected));
+  vi.useFakeTimers();
+  const delivered: number[] = [];
+  replayPackets(body, (packet) => delivered.push(new DataView(packet).getUint8(1) & 127), vi.fn());
+  vi.advanceTimersByTime(20);
+  expect(delivered).toEqual([0, 102, 0]);
+  vi.advanceTimersByTime(20);
+  expect(delivered).toEqual([0, 102, 0, 102, 0]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test('登记与下行相同时不要求新增来源，音频序号缺口不影响视频', async () => {
+  const data = conferenceRecording();
+  data.header.ssrc = data.entry.ssrc = [33, 44];
+  data.header.video_ssrc = '33';
+  data.header.audio_ssrc = '44';
+  data.packets[4]!.writeUInt16BE(2, 14);
+  const [route] = await readRecording(inputFiles(data), 'verify');
+  expect(route!.summary).toMatchObject({ sourceMismatches: 0, sequenceBreaks: 0, audioSequenceBreaks: 1 });
+});
+
+/** 现场有登记源与下行源的差异，仍必须严格核对每一轨，不能把这个例外扩展到任意包或混合批次。 */
+test.each([
+  ['未列出的来源', ({ packets }) => packets[1]!.writeUInt32BE(55, 20)],
+  ['同轨换源', ({ packets }) => packets[3]!.writeUInt32BE(11, 20)],
+  [
+    '两个轨道共用源',
+    ({ packets }) => {
+      packets[1]!.writeUInt32BE(44, 20);
+      packets[3]!.writeUInt32BE(44, 20);
+    },
+  ],
+  [
+    '混入 PCMA',
+    ({ packets }) => {
+      packets[2]![13] = 8;
+    },
+  ],
+  ['音频长度不符', ({ packets }) => packets[0]!.writeUInt32LE(171)],
+  [
+    '内嵌头登记值不同',
+    ({ header }) => {
+      header.audio_ssrc = '44';
+    },
+  ],
+  [
+    '实收来源次序不一致',
+    ({ header }) => {
+      header.ssrc = [11, 22, 33, 44];
+    },
+  ],
+  [
+    '包数头不匹配',
+    ({ header }) => {
+      header.pts = { 0: 2, 102: 3 };
+    },
+  ],
+  [
+    '总数正确但分轨数量不同',
+    ({ header, entry }) => {
+      header.pts = entry.pts = { 0: 2, 102: 3 };
+    },
+  ],
+  ['多出未知负载', ({ entry }) => Object.assign(entry.pts, { 8: 0 })],
+  [
+    '重复来源',
+    ({ entry }) => {
+      entry.ssrc = [11, 22, 44, 44];
+    },
+  ],
+  [
+    '同步源越界',
+    ({ entry }) => {
+      entry.ssrc[2] = 0x100000000;
+    },
+  ],
+] as [string, (value: ReturnType<typeof conferenceRecording>) => void][])(
+  '拒绝异常会议文件且隐藏原文，%s',
+  async (_, change) => {
+    const data = conferenceRecording();
+    change(data);
+    await expect(readRecording(inputFiles(data), 'preview')).rejects.toThrow(/^(?!.*(?:private|92100|rtp_)).+$/);
+  },
+);
 
 test('保存的回放统计只取已登记的数字、布尔值和解码档位，不带入文件、标识和任意诊断', () => {
   const settings = {
@@ -409,6 +533,8 @@ test('尾部按全墙最后一次进展收尾，缺失统计、解码积压和�
   one.lastReportMs = 3000;
   expect(replayTail([one], end, 3199)).toBe('waiting');
   expect(replayTail([one], end, 3200)).toBe('complete');
+  // 最后到达的是混音，视频静止期间也不能省略这段尾部观察。
+  expect(replayTail([{ ...one, lastPcmMs: 2600 }], end, 3200)).toBe('waiting');
   const another = { ...one, lastDrawMs: 3100, pending: true };
   expect(replayTail([one, another], end, 12000)).toBe('timeout');
   another.pending = false;

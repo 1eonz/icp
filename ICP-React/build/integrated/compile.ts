@@ -152,10 +152,19 @@ export async function compileIntegrated() {
       'source-integration',
       'shared-login-context',
       'frame-ack-130-131',
+      // 已协商 130 的 H.264 / PCMU 软解在突发时短暂保留压缩包，不增加在途原图或协议字段。
+      'h264-pcmu-burst-ack',
       'decode-tier-132',
       // 组合版页端接收故障通知，配套的两个专用线程另以 133 交接未解码语音。上级不收发此消息。
       'decoder-recovery-133',
       'monitor-recovery-original-cid',
+      // 页端仅在会议窗口缺省时保持比例。监控异常关闭后只允许重用实挂节点，避免关窗后再次建链。
+      'conference-default-contain',
+      'monitor-recovery-mounted-container',
+      // 仅在有视频的异常连接首次报错或关闭时记录接收与转交间隔，不增加内部事件或改变重拨判断。
+      'interrupted-video-input-log',
+      // 127 投递抛错时保留原队首，等下一次输入再尝试，避免没有数据时零延时空转。
+      'video-port-retry-on-input',
       'decoder-module-per-page',
       'decoder-recovery-audio',
       'decoder-replacement-audio',

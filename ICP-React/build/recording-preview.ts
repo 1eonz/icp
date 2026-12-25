@@ -40,7 +40,11 @@ export async function withRecordingPage(sdk: RecordingSdk) {
   result.set(recording, Buffer.from(replaceOnce(html, 'data-workbench="0"', 'data-workbench="1"')));
   const home = 'sdk/multi/index.html';
   const page = readFileSync(resolveStatic(output, home), 'utf8');
-  result.set(home, Buffer.from(replaceOnce(page, 'data-profile="sdk"', 'data-profile="sdk" data-recording="1"')));
+  const enabled = replaceOnce(page, 'data-profile="sdk"', 'data-profile="sdk" data-recording="1"');
+  // 第四个工具栏动作只在本预览中出现。随入口提供小屏四列样式，保留普通工作台的原有三列与交付清单。
+  result.set(prefix + 'workbench.css', readFileSync(within(project, 'src/pages/recording/workbench.css')));
+  const link = '<link rel="stylesheet" href="../recording/workbench.css">';
+  result.set(home, Buffer.from(replaceOnce(enabled, '</head>', link + '</head>')));
   return result;
 }
 
@@ -64,6 +68,9 @@ export function observeReplayDecoder(script: string) {
   // 收包端的投递数不等于解码端的实际入口数。只在本代的 110 端口计数，重试和内部重排不会重复累计。
   const receive = 'receiveDecoderPacket(data.data, data.receivedAtMs);';
   let observed = replaceOnce(script, receive, 'recordingInputs++; ' + receive);
+  // 包体已经按 PT 分流并通过启动保护。只计送到软解入口的 PCMU，和文件总量、114 送达分别核对。
+  const audio = 'pushAudioRtpToWasm(packet);';
+  observed = replaceOnce(observed, audio, 'if (type === 0) recordingPcmu++; ' + audio);
   // 两种回调都已在决定丢弃前取过 now。复用同一时钟，按未确认的上一张已等待多久分组。
   // 同一张未确认期间可能丢掉多张，不能将丢弃张数与慢确认次数一一对应。
   for (const path of ['g_yuv', 'g_demux']) {
@@ -84,7 +91,7 @@ export function observeReplayDecoder(script: string) {
       '\n' +
       [
         '// 只在离线回放的专用解码线程内运行。停止时随该线程销毁。',
-        'let recordingDrops = 0, recordingInputs = 0;',
+        'let recordingDrops = 0, recordingInputs = 0, recordingPcmu = 0;',
         '// 小于 5 ms 用于观察短时连续输出，至少 40 ms 表示已跨过 25 fps 的名义周期。中间档由总数相减。',
         'let dropBefore5Ms = 0, dropAtLeast40Ms = 0;',
         'function recordDrop(elapsed) {',
@@ -102,7 +109,7 @@ export function observeReplayDecoder(script: string) {
         '  if (elapsed >= 50) ackAtLeast50Ms++;',
         '}',
         'setInterval(() => self.postMessage({ recordingStats: {',
-        '  dropBefore5Ms, dropAtLeast40Ms,',
+        '  dropBefore5Ms, dropAtLeast40Ms, pcmuSubmitted: recordingPcmu,',
         '  ackCount, ackTotalMs, ackMaxMs, ackAtLeast40Ms, ackAtLeast50Ms, decoderPackets: recordingInputs,',
         '  pending: g_yuvInFlight || g_demuxInFlight || g_rtpCacheBuffer.length > 0,',
         '  delivered: g_yuvSeq + g_demuxSeq, dropped: recordingDrops, ready: g_rtpDecoderIsInit',

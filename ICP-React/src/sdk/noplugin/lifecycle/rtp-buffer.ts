@@ -191,11 +191,13 @@ export class VideoPackets {
         }
       }
     } catch {
-      // 发送中断不能重放已转移的分片；原线程的关闭或恢复命令仍负责最终收尾。
+      // 请求等待关键帧的 127 在摘取队首之前发送。若端口此时拒绝投递，原队首和标记都没有改变，
+      // 零延时重排会在无新包时无限唤醒。保留有界队列，等下一次 write / resume 唤醒，换端口或停止则清空。
+      if (this.waitingForKey) return;
+      // 110 发送中断时已摘取整帧，不能重放已转移的分片。还有后续帧时仍按原时序先交出 127。
       this.waitingForKey = true;
-    } finally {
-      this.schedule();
     }
+    this.schedule();
   };
 
   /** 上限触发和最终退出共用。队列不持有解码器堆视图，放弃引用即可回收。 */

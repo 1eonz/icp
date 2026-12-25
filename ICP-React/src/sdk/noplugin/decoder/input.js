@@ -8,6 +8,8 @@
 const recoveringAudio = new icpDecoderLifecycle.StartingAudio();
 // 带原始接收时刻的 110 同时表明本路有语音并且两端支持故障交接。纯监控和旧端口无需额外等待。
 let hasTimedAudio = false;
+// 仅对已复核的 PCMU 与 H.264 组合启用短等待，不能用通道名猜测音频类型或改变其它编码的时序。
+let hasTimedPcmu = false;
 
 /**
  * 只保存同一条连接在内部恢复期间收到的完整 PCMU、PCMA 或 AMR 包。
@@ -39,20 +41,25 @@ function receiveDecoderPacket(bytes, receivedAtMs) {
   const packet = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   const type = packet[1] & 0x7f;
   if (type === 0 || type === 8 || type === 114) {
-    if (!hasTimedAudio && Number.isFinite(receivedAtMs)) hasTimedAudio = true;
+    if (Number.isFinite(receivedAtMs)) {
+      hasTimedAudio = true;
+      if (type === 0) hasTimedPcmu = true;
+    }
     pushAudioRtpToWasm(packet);
     return;
   }
   if (type != g_videoPtType || (type !== 102 && type !== 104)) return;
   if (realtimeRtpInputGuard(packet, receivedAtMs)) return;
-  g_rtpCacheBuffer.push(packet);
-  drainRtpCacheBuffer();
+  submitVideoPacket(packet);
 }
 
 /** 127 只要求原生 WebCodecs 等下一张关键帧。WASM 自行处理参考帧缺失，不能停止它的音频解码。 */
 function attachRtpInput(port) {
   if (workerPort && workerPort !== port) {
-    hasTimedAudio = false;
+    hasTimedAudio = hasTimedPcmu = false;
+    // 旧端口已交出的短等待包属于上一条输入流，迟到的确认不可把它们带进新流。
+    cancelVideoAckWait();
+    g_rtpCacheBuffer.length = 0;
     recoveringAudio.clear();
     workerPort.onmessage = null;
     workerPort.close();

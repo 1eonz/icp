@@ -400,6 +400,42 @@ test.each(['等待容器', '探测解码器'])('重建期间%s时窗口被另一
   await drained();
 });
 
+/**
+ * 模拟平台断连后页面先拆掉整墙，三路先收到挂机，另十三路仍在呼叫表中。
+ * 已经挂载过的窗口消失后，不能误走首次建链等待 DOM 的分支，为每路白建两只 Worker。
+ */
+test('16 路关窗早于媒体断开，延迟到达的挂机不触发 13 路重建', async () => {
+  const { request, open, containers, workers, sdk, release, drained } = monitorWall();
+  for (let cid = 1; cid <= 16; cid++) await open(request(cid));
+  containers.clear();
+  for (let cid = 1; cid <= 16; cid++) {
+    const receiver = workers[(cid - 1) * 2]!;
+    // 覆盖先 error 再 close 和直接 close，保证拆表之后不会重新认领一个同名空窗。
+    if (cid % 2) await receiver.send({ type: 8, data: { cid } });
+    await receiver.send({ type: 7, data: { cid, code: 1006 } });
+  }
+  await vi.advanceTimersByTimeAsync(30);
+  for (let cid = 1; cid <= 3; cid++) sdk.closeMspPlayerAndDom(cid);
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(workers).toHaveLength(32);
+  expect(release.mock.calls.map(([param]) => param.cid)).toEqual(Array.from({ length: 13 }, (_, i) => i + 4));
+  await drained();
+});
+
+/** 宿主在断线通知之前已经把同一 id 交给新节点。只能以播放器真正挂载的节点为准。 */
+test('播放器仍指向原节点，断线前出现的同名新窗口不能接收旧监控', async () => {
+  const { request, open, containers, workers, release, interrupt, drained } = monitorWall();
+  const param = request(24);
+  const id = param.windowInfos.playerContainerID;
+  const entry = await open(param);
+  Object.assign(entry.player, { containerBox: containers.get(id) });
+  containers.set(id, {});
+  await interrupt(24);
+  expect(workers).toHaveLength(2);
+  expect(release).toHaveBeenCalledExactlyOnceWith({ cid: 24, callback: expect.any(Function) });
+  await drained();
+});
+
 /** 首次握手异常时容器可能尚未渲染。只有在最初没有节点且无人占用时，才允许晚到的第一个节点接入。 */
 test('监控初次握手失败且容器稍后出现，仍按原编号恢复', async () => {
   const { request, start, containers, workers, show, release, sdk, drained } = monitorWall();

@@ -9,7 +9,9 @@ import type { TestWindow } from './legacy-port';
 
 type CancelTiming = '重试间隔原号关闭' | '重建等首帧原号关闭';
 type MonitorFault = '断线恢复' | '释放不重拨' | CancelTiming;
-type Scenario = MonitorFault | '首次握手失败' | '首次构造失败' | '收包线程运行异常' | '并发启动' | '暂停恢复';
+// 拆窗后断线单独检查真实 DOM 与首次释放，不进入保留其它路的并发启动报告。
+type Scenario =
+  MonitorFault | '拆窗后断线' | '首次握手失败' | '首次构造失败' | '收包线程运行异常' | '并发启动' | '暂停恢复';
 type Signal = { cid: string; video_ssrc: number; audio_ssrc: number; windowInfos: { playerContainerID: string } };
 type Link = {
   rtpHandleWorker: Worker;
@@ -367,11 +369,19 @@ export async function verifyMonitorRecovery(
   page: Page,
   scenario: Exclude<Scenario, '并发启动' | '暂停恢复' | CancelTiming>,
 ) {
+  let interrupted = 0;
+  // 只计固定标签。error 之后还会出现 close，两者不能重复报告，测试也不保存其它日志内容。
+  page.on('console', (message) => {
+    if (message.text().startsWith('[ICP][video-input]')) interrupted++;
+  });
   const { probe, read, requests } = await openMonitorHost(page, scenario, 1);
   try {
     const firstHandshake = scenario === '首次握手失败' || scenario === '首次构造失败';
     const exhausted = scenario === '释放不重拨';
+    const removed = scenario === '拆窗后断线';
     await expect.poll(async () => (await read()).visible, { timeout: 15000 }).toBe(1);
+    // 正常首画后先拆宿主，保留共享呼叫表中的通话。只让真实收包线程随后报告 error 和 1006。
+    if (removed) await page.locator('#screen-0').evaluate((node) => node.remove());
     if (!firstHandshake) {
       const rtp = page.workers().find((worker) => worker.url().startsWith('blob:'))!;
       if (scenario === '收包线程运行异常') {
@@ -383,6 +393,23 @@ export async function verifyMonitorRecovery(
           }, 0);
         });
       } else await rtp.evaluate(() => (self as unknown as { drop: () => void }).drop());
+    }
+    if (removed) {
+      // 容器已没有读者，第一次状态查询后应直接按原编号释放，不再等待第二次握手或首画。
+      await expect.poll(async () => (await read()).signals.length, { timeout: 10000 }).toBe(2);
+      await expect.poll(() => page.workers().length).toBe(0);
+      expect(await read()).toMatchObject({
+        retired: 1,
+        queries: 1,
+        responses: ['0'],
+        signals: [
+          [301, undefined],
+          [305, '0001'],
+        ],
+      });
+      expect((await read()).starts).toHaveLength(1);
+      expect(interrupted).toBe(1);
+      return;
     }
     if (exhausted) {
       await expect.poll(async () => (await read()).retired, { timeout: 10000 }).toBe(3);

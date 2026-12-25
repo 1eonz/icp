@@ -24,6 +24,13 @@ const counters = [
   'durationMs',
   'packets',
   'decoderPackets',
+  // 音频包数来自去标识后的录制摘要，PCM 块数来自页面接收。不同音频设备只记录播放器读回的增益。
+  'audioPackets',
+  'sourceMismatches',
+  'pcmuSubmitted',
+  'pcmBlocks',
+  'pcmSamples',
+  'audioGain',
   'positionMs',
   'decoded',
   'received',

@@ -2,6 +2,7 @@
 import { expect, test, vi } from 'vitest';
 import { createH264Assembler } from '../../src/runtime/media/h264-assembler';
 import { memoryBlock } from '../e2e/ladder-memory';
+import { conferenceAnnexB } from '../baseline/conference-ffmpeg';
 
 /** 构造可指定序号、时间戳、结束位的模拟包。非零字节偏移能检查误读整个底层数组的问题。 */
 function packet(seq: number, time: number, end: boolean, ...payload: number[]) {
@@ -54,6 +55,37 @@ test('丢包或残缺分片后等待完整参数和关键帧，不能让不完�
   push(packet(15, 21600, true, 65, 2));
   expect(received.map((frame) => frame.time)).toEqual([0, 14400]);
   expect(reject).not.toHaveBeenCalled();
+});
+
+/** 独立标准解码对照用视频时间戳划分完整组，无视音频和错误 Marker，末组没有下一时间戳时不补送。 */
+test('会议复核只拼接从完整参数开始的连续视频组，音频插在分片之间也不进入 Annex B', () => {
+  const packets = [
+    packet(45, 99, true, 65, 0),
+    packet(46, 3000, true, 103, 1),
+    packet(47, 3000, true, 104, 2),
+    packet(48, 3000, false, 124, 133, 3),
+    packet(99, 9600, true, 65, 99),
+    packet(49, 3000, false, 124, 69, 4),
+    packet(50, 6000, false, 65, 5),
+    packet(51, 9000, true, 65, 6),
+  ];
+  packets[4]![1] = 128;
+  /** 文件相对时刻已在读入时验证。这里仅为每个包补齐外层 12 字节，以检查独立副本上的组帧。 */
+  function body() {
+    const parts = packets.map((bytes) => {
+      const header = Buffer.alloc(12);
+      header.writeUInt32LE(bytes.length);
+      return Buffer.concat([header, bytes]);
+    });
+    return new Uint8Array(Buffer.concat(parts)).buffer;
+  }
+  expect(conferenceAnnexB(body())).toEqual({
+    groups: 2,
+    keyFrames: 1,
+    bytes: Buffer.from([0, 0, 0, 1, 103, 1, 0, 0, 0, 1, 104, 2, 0, 0, 0, 1, 101, 3, 4, 0, 0, 0, 1, 65, 5]),
+  });
+  packets[5]![13] = 5;
+  expect(() => conferenceAnnexB(body())).toThrow('未成图');
 });
 
 test('切换来源或输入越界只上报一次，不拼接到下一帧', () => {

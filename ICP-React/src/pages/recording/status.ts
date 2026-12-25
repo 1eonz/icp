@@ -71,7 +71,9 @@ export function replayTail(rows: readonly ReplayStats[], inputEndedMs: number, n
       (row) =>
         row.lastReportMs > inputEndedMs &&
         !row.pending &&
-        Math.max(row.lastPacketMs, row.lastDecodeMs, row.lastReceivedMs, row.lastDrawMs) <= quietBefore,
+        // 会议最后一个包也可能是声音，保留其 PCM 到达后的观察时间，不让视频先结束触发提前关窗。
+        Math.max(row.lastPacketMs, row.lastDecodeMs, row.lastReceivedMs, row.lastDrawMs, row.lastPcmMs ?? 0) <=
+          quietBefore,
     );
   if (quiet) return 'complete';
   return nowMs - inputEndedMs >= 10000 ? 'timeout' : 'waiting';

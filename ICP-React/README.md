@@ -36,7 +36,7 @@ npm run preview:integrated
 
 #### 使用本机录制对照帧率
 
-只测视频时，在 `ICP-React/` 下运行 `npm run build:integrated`、`npm run verify:integrated`、`npm run preview:recording`，打开[独立录制页](http://127.0.0.1:4518/sdk/recording/)。该入口只提供经核验的多窗口组合及内存中的回放页，不需要构建 Demo 或加载 UMP。`ICP_PORT` 和 `ICP_BASE` 可改变端口和子目录，按命令显示的地址访问。
+测试监控视频或会议下行时，在 `ICP-React/` 下运行 `npm run build:integrated`、`npm run verify:integrated`、`npm run preview:recording`，打开[独立录制页](http://127.0.0.1:4518/sdk/recording/)。该入口只提供经核验的多窗口组合及内存中的回放页，不需要构建 Demo 或加载 UMP。`ICP_PORT` 和 `ICP_BASE` 可改变端口和子目录，按命令显示的地址访问。
 
 在已核验完整 Demo 的机器上，`npm run preview:integrated` 也提供工作台的“录制回放”入口。在受控环境同时选中 `index.json` 和同批任意几路 `rtp_*.bin`。页面按索引顺序编号，不显示文件名、号码和原始同步源。停止保留最后一组读数，清空释放文件。普通预览和交付用的 SDK 包没有该页面。
 
@@ -46,6 +46,33 @@ npm run preview:integrated
 4. 停止后点“保存本轮统计”。`icp-replay-stats.json` 只包含核验过的组合版本、本轮参数、匿名路号、负载类型、尺寸、计数与相对耗时。先核对 `sdkId` 与页头、终端打印的组合目录名一致。使用 `pt`、`durationMs` 和 `packets` 确认对照各路的输入条件，PT 102 为 H.264，PT 104 为 H.265。仅将 `completed` 为真、`hidden`、`paused`、`layoutChanged` 都为假的完整跑次用于前台稳态对照。`codec` 记录最后一次送达的类型，`wasmFrames` 与 `webCodecsFrames` 分别统计两类送达数。核对 `canvasWidth`、`canvasHeight`、`sampled`、`meanFps`、`meanRenderMs`、`ackMs`、`maxGapMs`。确认 ≥40 ms、≥50 ms 分别对应 25 和 20 fps 的名义帧间隔，两者不能相加。浏览器外另记机器配置、浏览器版本。
 
 查看 `dropped` 中的 `dropBefore5Ms` 和 `dropAtLeast40Ms`，可区分上一张等确认不足 5 ms 和至少 40 ms 时各丢了多少张。其余为 5 至不足 40 ms。多张输出可能在同一次确认前被丢弃，不能将这些张数当作慢确认次数。独立回放在响应副本中关闭调试保存，无需清除原站的设置。
+
+**会议录制**支持一条 H.264 合成图和同连接的 PCMU 混音。每次选文件、换起始路或改变路数都恢复静音，仍会解码声音。在允许播放现场谈话的环境里，可于开播前勾选“播放会议声音”。播放器无法确认静音时会中止本轮。内容只在本机使用，切勿上传录制、原始索引、截图、声音或带身份信息的日志。回放只模拟下行，不登录、不建会、不启用采集。需要复核实际 3003/3006 的等比与铺满时，另跑下方的合成图测试。
+
+按 `audioPackets`（文件混音包）、`pcmuSubmitted`（送入软解）和 `pcmBlocks`（页面收到的 114）依次看缺口。每块为 8 kHz 单声道 160 个 Int16 样本，`pcmSamples` 应为块数的 160 倍。`audioGain` 是播放器读回的增益，零表示静音。送达和增益都无法证明声卡实际听感。起播时原链路仅暂存最近 10 包且每包最多 200 ms，末尾请等页面正常收尾后再比较。`sourceMismatches` 是实收源与登记源不同的轨道数，取值 0～2。原同步源不会写入统计。
+
+```powershell
+# 将变量指向同一批会议的本机目录，目录中只需 index.json 和配套的 rtp_*.bin。
+$conference = '../docs/doc/doc/mock-recording/record-20261225-conf-0959'
+npm run verify:recording -- $conference
+# 两个版本的原生软解逐包对照画面和 PCM，不输出原始内容。
+npm run test:recording-codec -- $conference
+# 同一组合和原始采集节奏，两次都静音。交换顺序重复，避免把系统负载差异当成优化。
+npm run test:recording -- $conference --full --direct-video
+npm run test:recording -- $conference --full
+# 单独核对起播时有多少混音在等待、实际补投多少、未提交多少。
+npm run test:recording -- $conference --full --probe-audio
+# 自动探测组按最终实际解码类型记录，WebCodecs 不能单独证明硬件加速。
+npm run test:recording -- $conference --full --auto
+# 用合成白图检查实画黑边，无需上述文件或摄像头。
+npm run test:integrated -- --grep 会议合成图
+# 可选，本机需有可信 FFmpeg。未加入 PATH 时用 ICP_FFMPEG 指向可执行文件。
+node tests/baseline/conference-ffmpeg.ts $conference
+```
+
+`--direct-video` 只在单路会议 WASM 整段对照的测试响应中把短等待预算设为 0，不改变磁盘上的 SDK。默认预算为 12 ms，实际执行还受任务调度影响。独立 FFmpeg 检查仅支持本批视频序号连续、单 NAL 或 FU-A 的会议文件。它按视频时标重组，跳过开头缺少参数的预测片，末组无后续时标则不提交。严格解码只输出计数，不生成音视频文件。见[会议复核](../docs/media-review.md#一键组会与下行合成图)。
+
+`--probe-audio` 只在单路整段回放的收包线程测试副本里计数。`held` 是解码器就绪前尝试暂存的包数，`forwarded` 是首次就绪时实际补投的包数，差值 `missed` 必须等于文件混音包数减去 `pcmuSubmitted`。缺少就绪、解码线程换代、多次补投或数字不符都会报错。请与 `--controls`、`--repeat` 和 `--probe-tail` 分开运行。
 
 在 `ICP-React` 下还可用 Windows 命令复测。素材仅在本机显式选择。`--mixed16` 额外比对[这批匿名统计](mock/recordings/mixed16.json)，换批时去掉。`--from` 从 1 计，`--count` 限制本次路数，`--batch` 指每批并发，不指定时逐路测试。命令行在选择文件前和开播前检查本机预算。完整 16 路启动需可提交余量至少 10,240 MiB，可用物理内存至少 5,376 MiB。未达到时停止该档，不自动降档。`test:recording` 因预算不足退出时返回 2，其它校验或播放失败返回 1。浏览器手动选择文件时无法读取 Windows 提交余量，测试 16 路前请用 `npm run test:wall16 -- --integrated --preflight` 预检。
 

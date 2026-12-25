@@ -1,5 +1,5 @@
 /**
- * 浏览器校验线程与 Node 离线检查共用的 ICPRTP01 读入器。只接受本批 12 字节固定头的视频 RTP。
+ * 浏览器校验线程与 Node 离线检查共用的 ICPRTP01 读入器。支持固定头的监控视频和会议 H.264 + PCMU。
  * 录制头含通话号、号码和原始同步源，绝不能把它当成可展示的 mock 配置或写入错误消息。
  * 每次只读取一路，校验完在私有副本上替换同步源。浏览器只拿到无文件名的包体 Blob 和统计摘要。
  */
@@ -14,7 +14,9 @@ interface IndexEntry {
   file: string;
   cid: string;
   callee: string;
-  ssrc: string[];
+  ssrc: string[] | number[];
+  // 会议录制器的 pts 是按 RTP 负载类型统计的包数，不是音视频的呈现时标。
+  pts?: { 0: number; 102: number };
   packets: number;
   bytes: number;
   durationMs: number;
@@ -35,6 +37,11 @@ export interface RecordingSummary {
   markers: number;
   firstConfigMs: number | null;
   configs: number;
+  /** 仅会议有下列数字。packets、bytes 和 durationMs 覆盖整路，时标、Marker、参数集与序号断点仍按视频统计。 */
+  audioPackets?: number;
+  audioSequenceBreaks?: number;
+  /** 实收与信令不一致的轨数，取值 0～2。禁止把原同步源编号写入摘要。 */
+  sourceMismatches?: number;
 }
 
 export interface RecordingRoute {
@@ -45,6 +52,11 @@ export interface RecordingRoute {
 /** 每路预留相邻的两枚本地同步源编号。媒体包和模拟开通参数必须用同一个视频编号。 */
 export function mockVideoSsrc(route: number) {
   return 0x51000000 + route * 2;
+}
+
+/** 每路音频使用紧随视频的独立编号。两个轨道的序列号与时标彼此无关。 */
+export function mockAudioSsrc(route: number) {
+  return mockVideoSsrc(route) + 1;
 }
 
 /** 仅允许本模块的固定错误传到命令行和页面。系统异常、JSON 解析失败都可能带有敏感原文。 */
@@ -66,6 +78,46 @@ function readJson(bytes: Uint8Array) {
   throw new RecordingError('录制索引或内嵌头不是有效的 JSON 对象');
 }
 
+/** 仅接受实测的两个负载。两个正整数之和还须与整路总包数一致，不能靠忽略其它轨道通过核验。 */
+function validCounts(value: unknown, total: number): value is NonNullable<IndexEntry['pts']> {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 2) return false;
+  const counts = value as Record<string, number>;
+  const audio = counts[0];
+  const video = counts[102];
+  return (
+    typeof audio === 'number' &&
+    Number.isSafeInteger(audio) &&
+    audio > 0 &&
+    typeof video === 'number' &&
+    Number.isSafeInteger(video) &&
+    video > 0 &&
+    audio + video === total
+  );
+}
+
+/**
+ * 监控仍用两个字符串源，不能因为支持会议就允许任意 SSRC（同步源标识）进入监控。
+ * 会议记录前两项是信令登记值，录制器会追加实际看到的源。每轨只接受一个实收源，合计最多四项。
+ */
+function validSources(entry: IndexEntry) {
+  const { ssrc, pts } = entry;
+  if (!Array.isArray(ssrc)) return false;
+  if (pts === undefined) {
+    return (
+      ssrc.length === 2 &&
+      ssrc.every((value) => typeof value === 'string' && /^\d+$/.test(value) && Number(value) <= 0xffffffff) &&
+      ssrc[0] !== ssrc[1]
+    );
+  }
+  return (
+    validCounts(pts, entry.packets) &&
+    ssrc.length >= 2 &&
+    ssrc.length <= 4 &&
+    ssrc.every((value) => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff) &&
+    new Set<number | string>(ssrc).size === ssrc.length
+  );
+}
+
 /** 本批索引按 1 至 16 路排列，严格核对编号与文件的一一对应，禁止从其它批次借同名文件补齐。 */
 function readIndex(bytes: ArrayBuffer) {
   const index = readJson(new Uint8Array(bytes));
@@ -82,10 +134,7 @@ function readIndex(bytes: ArrayBuffer) {
         /^\d+$/.test(item.cid) &&
         item.file === 'rtp_' + item.cid + '.bin' &&
         !names.has(item.file) &&
-        Array.isArray(item.ssrc) &&
-        item.ssrc.length === 2 &&
-        item.ssrc.every((value) => typeof value === 'string' && /^\d+$/.test(value) && Number(value) <= 0xffffffff) &&
-        item.ssrc[0] !== item.ssrc[1] &&
+        validSources(item) &&
         typeof item.callee === 'string' &&
         Number.isSafeInteger(item.packets) &&
         item.packets > 0 &&
@@ -100,6 +149,54 @@ function readIndex(bytes: ArrayBuffer) {
   return routes as IndexEntry[];
 }
 
+/** 索引、内嵌头必须描述同一路。两种录制器的字段不同，不能凭文件名猜测，也不能在校验失败时换一种解析。 */
+function videoPayload(header: Record<string, unknown>, entry: IndexEntry, error: string): 102 | 104 {
+  const { ssrc, pts } = entry;
+  requireValid(
+    header.cid === entry.cid &&
+      header.callee === entry.callee &&
+      header.packets === entry.packets &&
+      header.bytes === entry.bytes &&
+      Array.isArray(header.ssrc) &&
+      header.ssrc.length === ssrc.length &&
+      header.ssrc.every((value, i) => value === ssrc[i]),
+    error + '内嵌头与索引不一致',
+  );
+  if (pts) {
+    requireValid(
+      validCounts(header.pts, entry.packets) &&
+        header.pts[102] === pts[102] &&
+        header.pts[0] === pts[0] &&
+        header.video_ssrc === String(ssrc[0]) &&
+        header.audio_ssrc === String(ssrc[1]),
+      error + '会议负载计数或登记源不一致',
+    );
+    return 102;
+  }
+  requireValid(
+    header.video === ssrc[0] && header.audio === ssrc[1] && header.pts === undefined,
+    error + '监控登记源不一致',
+  );
+  requireValid(header.videoPt === '102' || header.videoPt === '104', error + '视频负载类型不受支持');
+  return header.videoPt === '102' ? 102 : 104;
+}
+
+/** 两条轨道分别绑定首个实收源并检查 16 位序号回绕。未登记源、串轨或中途换源时拒绝整路。 */
+function trackPacket(track: Track, source: number, sequence: number, error: string) {
+  track.source ??= source;
+  requireValid(track.source === source, error + '轨道同步源不匹配');
+  if (track.lastSequence !== undefined && sequence !== ((track.lastSequence + 1) & 0xffff)) track.breaks++;
+  track.lastSequence = sequence;
+  track.packets++;
+}
+
+interface Track {
+  source?: number;
+  lastSequence?: number;
+  packets: number;
+  breaks: number;
+}
+
 /** 一次走完实际包边界。外层长度和相对时间为小端，RTP 序号、时标、同步源按网络字节序读取。 */
 function inspectRoute(buffer: ArrayBuffer, entry: IndexEntry, route: number, keepBody: boolean): RecordingRoute {
   const view = new DataView(buffer);
@@ -111,22 +208,12 @@ function inspectRoute(buffer: ArrayBuffer, entry: IndexEntry, route: number, kee
   const size = view.getUint32(8, true);
   const start = 12 + size;
   requireValid(size <= maxJsonBytes && start <= buffer.byteLength, error + '录制头越界');
-  const header = readJson(new Uint8Array(buffer, 12, size));
-  requireValid(
-    header.cid === entry.cid &&
-      header.callee === entry.callee &&
-      header.packets === entry.packets &&
-      header.bytes === entry.bytes &&
-      header.video === entry.ssrc[0] &&
-      header.audio === entry.ssrc[1] &&
-      Array.isArray(header.ssrc) &&
-      header.ssrc.length === 2 &&
-      header.ssrc.every((value, i) => value === entry.ssrc[i]),
-    error + '内嵌头与索引不一致',
-  );
-  requireValid(header.videoPt === '102' || header.videoPt === '104', error + '视频负载类型不受支持');
-  const pt = header.videoPt === '102' ? 102 : 104;
-  const original = Number(header.video);
+  const pt = videoPayload(readJson(new Uint8Array(buffer, 12, size)), entry, error);
+  const sources = new Set(entry.ssrc.map(Number));
+  const video: Track = { packets: 0, breaks: 0 };
+  const audio: Track = { packets: 0, breaks: 0 };
+  // 纯监控必须逐包命中信令的视频源。会议按 PT 分轨，再在白名单内核对真实下行，绝不改写线上信令。
+  if (!entry.pts) video.source = Number(entry.ssrc[0]);
   const stats: RecordingSummary = {
     route,
     pt,
@@ -141,7 +228,7 @@ function inspectRoute(buffer: ArrayBuffer, entry: IndexEntry, route: number, kee
     configs: 0,
   };
   let lastMs = 0;
-  let lastSequence = -1;
+  let lastVideoMs = 0;
   let lastTimestamp = -1;
   let offset = start;
   while (offset < buffer.byteLength) {
@@ -156,31 +243,49 @@ function inspectRoute(buffer: ArrayBuffer, entry: IndexEntry, route: number, kee
     );
     requireValid(Number.isFinite(ms) && ms >= lastMs && (stats.packets > 0 || ms === 0), error + '相对时间无效或倒退');
     const type = view.getUint8(offset + 1);
+    const payload = type & 127;
+    const source = view.getUint32(offset + 8);
+    // 会议混音是 8 kHz 单声道 PCMU。每包 20 ms，即 160 个字节加 12 字节固定头。
+    const isAudio = !!entry.pts && payload === 0 && length === 172;
     requireValid(
-      view.getUint8(offset) === 0x80 && (type & 127) === pt && view.getUint32(offset + 8) === original,
-      error + 'RTP 头、视频负载或同步源不匹配',
+      view.getUint8(offset) === 0x80 && (payload === pt || isAudio) && sources.has(source),
+      error + 'RTP 头、负载或同步源不匹配',
     );
-    const seq = view.getUint16(offset + 2);
-    const stamp = view.getUint32(offset + 4);
-    if (lastSequence >= 0 && seq !== ((lastSequence + 1) & 0xffff)) stats.sequenceBreaks++;
-    // 同一时间戳可能出现多个 Marker。这里只计时标段及参数集起点，不把它们当成成功解码的画面数。
-    if (stamp !== lastTimestamp) stats.timestamps++;
-    if (type & 128) stats.markers++;
-    const nal = view.getUint8(offset + 12);
-    if (pt === 102 ? (nal & 31) === 7 : ((nal >> 1) & 63) === 32) {
-      stats.firstConfigMs ??= Math.round(ms);
-      stats.configs++;
+    trackPacket(isAudio ? audio : video, source, view.getUint16(offset + 2), error);
+    if (!isAudio) {
+      // 视频按 90 kHz 时标分段。音频时钟独立，也不能用中间的音频包掩盖长时间没有视频的空窗。
+      const stamp = view.getUint32(offset + 4);
+      if (stamp !== lastTimestamp) stats.timestamps++;
+      if (type & 128) stats.markers++;
+      const nal = view.getUint8(offset + 12);
+      if (pt === 102 ? (nal & 31) === 7 : ((nal >> 1) & 63) === 32) {
+        stats.firstConfigMs ??= Math.round(ms);
+        stats.configs++;
+      }
+      if (video.packets > 1) stats.maxGapMs = Math.max(stats.maxGapMs, Math.round(ms - lastVideoMs));
+      lastVideoMs = ms;
+      lastTimestamp = stamp;
     }
-    if (keepBody) view.setUint32(offset + 8, mockVideoSsrc(route));
-    stats.maxGapMs = Math.max(stats.maxGapMs, Math.round(ms - lastMs));
+    if (keepBody) view.setUint32(offset + 8, isAudio ? mockAudioSsrc(route) : mockVideoSsrc(route));
     stats.packets++;
     stats.bytes += length;
-    lastSequence = seq;
-    lastTimestamp = stamp;
     lastMs = ms;
     offset += length;
   }
   stats.durationMs = Math.round(lastMs);
+  stats.sequenceBreaks = video.breaks;
+  if (entry.pts) {
+    requireValid(
+      audio.packets === entry.pts[0] &&
+        video.packets === entry.pts[102] &&
+        audio.source !== video.source &&
+        entry.ssrc.slice(2).every((id) => id === audio.source || id === video.source),
+      error + '会议音视频包数或实收源不一致',
+    );
+    stats.audioPackets = audio.packets;
+    stats.audioSequenceBreaks = audio.breaks;
+    stats.sourceMismatches = Number(video.source !== entry.ssrc[0]) + Number(audio.source !== entry.ssrc[1]);
+  }
   requireValid(
     stats.packets === entry.packets && stats.bytes === entry.bytes && stats.durationMs === entry.durationMs,
     error + '包数、字节数或时长与索引不一致',

@@ -1,5 +1,5 @@
 /**
- * 独立本地视频 mock。React 仅负责选择、控制、稳定容器和低频摘要。
+ * 独立本地音视频 mock。React 仅负责选择、控制、稳定容器和低频摘要。
  * 文件内容只由校验与播放任务持有，换批、停止和离页分别撤销对应所有者。
  */
 import { useEffect, useRef, useState } from 'react';
@@ -27,6 +27,8 @@ function RecordingPage() {
   const [count, setCount] = useState(1);
   const [wasm, setWasm] = useState(true);
   const [repeat, setRepeat] = useState(false);
+  // 现场混音可能包含谈话。每次换批都回到静音，播放过程中不更改本轮的测量条件。
+  const [playAudio, setPlayAudio] = useState(false);
   const [tile, setTile] = useState(false);
   // 四格以上默认收起逐项读数。只改变同一批宿主的布局，展开详情不销毁或新建媒体会话。
   const [details, setDetails] = useState(false);
@@ -83,6 +85,16 @@ function RecordingPage() {
       setPhase('ready');
       const h264 = list.filter((r) => r.pt === 102).length;
       const breaks = list.reduce((sum, r) => sum + r.sequenceBreaks, 0);
+      const audio = list.reduce((sum, r) => sum + (r.audioPackets ?? 0), 0);
+      const audioBreaks = list.reduce((sum, r) => sum + (r.audioSequenceBreaks ?? 0), 0);
+      const mismatches = list.reduce((sum, r) => sum + (r.sourceMismatches ?? 0), 0);
+      if (audio) {
+        setMessage(
+          `已校验 ${list.length} 路，PCMU 混音 ${audio} 包，视频序号断点 ${breaks} 处，音频序号断点 ${audioBreaks} 处。` +
+            (mismatches ? `${mismatches} 条轨道与登记源不同，已按实收源分轨。` : ''),
+        );
+        return;
+      }
       setMessage(
         '已校验 ' +
           list.length +
@@ -113,14 +125,24 @@ function RecordingPage() {
     setMessage(text);
   }
 
+  /** 起始下标从零计。换路或扩大播放范围时，上一组的出声选择、数字和下载链接都不能带给新组。 */
+  function selectRoutes(first: number, size: number) {
+    setStart(first);
+    setCount(size);
+    setPlayAudio(false);
+    setReport('');
+    setSamples([]);
+    // 只选部分文件时路号不必连续。按原索引显示第一路，避免把前一轮的结束或失败提示留给新选择。
+    const source = files.current[first];
+    if (source) setMessage('已选择 ' + size + ' 路，从第 ' + source.summary.route + ' 路开始');
+  }
+
   /** 放弃本批文件和显示摘要，重新选择时从第一项和单路开始。 */
   function reset() {
     files.current = [];
     stop('请选择 index.json 和本批一个或多个 .bin 文件');
     setRoutes([]);
-    setStart(0);
-    setCount(1);
-    setSamples([]);
+    selectRoutes(0, 1);
   }
 
   /** 每圈重新建链，避免把录制末尾与起点的时间戳、序号突变误当作连续的 RTP。 */
@@ -163,7 +185,7 @@ function RecordingPage() {
             return;
           }
           try {
-            control.current = playRecording(adapter, sources, wasm, fullTexture);
+            control.current = playRecording(adapter, sources, wasm, fullTexture, playAudio);
             conditions.current = {
               sdkId,
               wasm,
@@ -262,7 +284,7 @@ function RecordingPage() {
         <small>{sdkId}</small>
         {document.getElementById('root')?.dataset.workbench === '1' && <a href="../multi/index.html">返回离线工作台</a>}
       </header>
-      <p>仅在本机处理 ICPRTP01 视频。画面仍含原始内容，请在受控环境使用。建议先单路，再按可用内存增加路数。</p>
+      <p>仅在本机处理 ICPRTP01 监控和会议录制。画面和声音含原始内容，请在受控环境使用。会议声音默认静音。</p>
       <section className="controls" aria-label="回放设置">
         <input
           hidden
@@ -281,12 +303,7 @@ function RecordingPage() {
           <select
             disabled={active || !routes.length}
             value={start}
-            onChange={(event) => {
-              setStart(Number(event.target.value));
-              setCount(1);
-              setReport('');
-              setSamples([]);
-            }}
+            onChange={(event) => selectRoutes(Number(event.target.value), 1)}
           >
             {routes.map((row, i) => (
               <option key={row.route} value={i}>
@@ -300,11 +317,7 @@ function RecordingPage() {
           <select
             value={count}
             disabled={active || !routes.length}
-            onChange={(event) => {
-              setCount(Number(event.target.value));
-              setReport('');
-              setSamples([]);
-            }}
+            onChange={(event) => selectRoutes(start, Number(event.target.value))}
           >
             {Array.from({ length: Math.max(1, routes.length - start) }, (_, i) => (
               <option key={i} value={i + 1}>
@@ -333,6 +346,17 @@ function RecordingPage() {
           />
           循环重开
         </label>
+        {selected.some((route) => route.audioPackets) && (
+          <label>
+            <input
+              type="checkbox"
+              disabled={active}
+              checked={playAudio}
+              onChange={(event) => setPlayAudio(event.target.checked)}
+            />
+            播放会议声音
+          </label>
+        )}
         <label>
           <input
             type="checkbox"

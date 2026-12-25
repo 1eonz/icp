@@ -199,6 +199,131 @@ test('冷启动音频取最近十包和 200 毫秒的交集，端口重建不重
   expect(played).toHaveLength(11);
 });
 
+/** 110 首次失败后需要先发 127。两者都被拒绝时，停止前不能丢失已排队的完整帧或不断自唤醒。 */
+test.each(['继续收包', '重新就绪', '直接退出'])('关键帧请求也投递失败时保持静止，%s', (event) => {
+  const sent: number[] = [];
+  const queue = new VideoPackets({
+    send(_bytes, timestamp) {
+      sent.push(timestamp);
+      if (timestamp === 3000) throw new Error('模拟视频转移失败');
+    },
+    waitKeyFrame() {
+      sent.push(-1);
+      if (sent.length === 2) throw new Error('模拟控制消息失败');
+    },
+  });
+  queue.resume();
+  queue.write(packet(3000, true));
+  queue.write(packet(6000, true));
+  vi.advanceTimersByTime(20);
+  expect(sent).toEqual([3000, -1]);
+  expect(vi.getTimerCount()).toBe(0);
+  // 退出后仍模拟一次迟到的就绪通知，已销毁的队列不能被 resume 重新激活。
+  if (event === '直接退出') queue.destroy();
+  if (event === '继续收包') queue.write(packet(9000, true));
+  else queue.resume();
+  vi.advanceTimersByTime(30);
+  const results: Record<string, number[]> = {
+    继续收包: [3000, -1, -1, 6000, 9000],
+    重新就绪: [3000, -1, -1, 6000],
+    直接退出: [3000, -1],
+  };
+  expect(sent).toEqual(results[event]);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+/**
+ * 按原 3、4、11 消息开通本地连接，主动推进六分钟。只有异常连接才记录一次视频收发进度，
+ * 并分别验证正常转交、解码未就绪、转移失败和混音仍在到达时的时钟。原 7、8 不得携带这些数字。
+ */
+test.each(['先报错', '直接关闭', '未就绪', '投递失败', '正常关闭', '主动停止', '纯声音', '日志异常'])(
+  '视频异常诊断不改变媒体关闭和端口转交，%s',
+  async (kind) => {
+    const code = modules.rtp.map((name) => readFileSync('src/sdk/noplugin/rtp/' + name + '.js', 'utf8')).join('\n;\n');
+    const postMessage = vi.fn();
+    const info = vi.fn(() => {
+      if (kind === '日志异常') throw new Error('控制台被禁用');
+    });
+    const self = { postMessage, onmessage: undefined as unknown as (event: object) => Promise<void> };
+    // 仅接收 SDK 安装的处理器，无浏览器网络请求。主动停止时模拟同步触发异常关闭的宿主。
+    class Socket {
+      onmessage!: (event: { data: ArrayBuffer }) => void;
+      onerror!: (event: object) => void;
+      onclose!: (event: object) => void;
+      close() {
+        this.onclose({ code: 1006 });
+      }
+    }
+    const socket = new Socket();
+    runInNewContext(code, {
+      self,
+      performance,
+      Uint8Array,
+      ArrayBuffer,
+      WebSocket: class {
+        constructor() {
+          return socket;
+        }
+      },
+      console: { info, log: vi.fn(), error: vi.fn() },
+      icpTransportLifecycle: transport,
+    });
+    const port = {
+      onmessage: null as null | ((event: { data: object }) => void),
+      start: vi.fn(),
+      close: vi.fn(),
+      postMessage: vi.fn(({ data }: { data: ArrayBuffer }, transfer: ArrayBuffer[]) => {
+        if (kind === '投递失败') throw new Error('端口已退出');
+        structuredClone(data, { transfer });
+      }),
+    };
+    const cid = '00017';
+    const websocketParam = { cid, type: 'audioAndVideo', wssUrl: 'wss://127.0.0.1:1' };
+    await self.onmessage({ data: { type: 3, port } });
+    await self.onmessage({ data: { type: 4, websocketParam } });
+    if (kind !== '未就绪') port.onmessage!({ data: { type: 11 } });
+    if (kind !== '纯声音') {
+      socket.onmessage({ data: packet(0, true).buffer });
+      vi.advanceTimersByTime(10);
+      const next = packet(3000, true);
+      next[1] = 104 | 128;
+      socket.onmessage({ data: next.buffer });
+    }
+    vi.advanceTimersByTime(360000);
+    // 声音在关闭前一瞬间到达，不能把上一次视频的接收或成功转交时刻改成现在。
+    if (kind !== '投递失败') socket.onmessage({ data: new Uint8Array(172).buffer });
+    expect(info).not.toHaveBeenCalled();
+    expect(postMessage).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    if (kind === '主动停止') await self.onmessage({ data: { type: 101 } });
+    else {
+      if (kind === '先报错') socket.onerror({ type: 'error' });
+      socket.onclose({ code: kind === '正常关闭' ? 1000 : 1006 });
+    }
+    expect(postMessage).toHaveBeenCalledTimes(kind === '先报错' ? 2 : 1);
+    expect(postMessage).toHaveBeenLastCalledWith({
+      type: 7,
+      cid,
+      data: { cid, code: kind === '正常关闭' ? 1000 : 1006 },
+    });
+    if (kind === '先报错')
+      expect(postMessage.mock.calls[0]![0]).toEqual({ type: 8, cid, data: { cid, type: 'error' } });
+    if (['主动停止', '正常关闭', '纯声音'].includes(kind)) return expect(info).not.toHaveBeenCalled();
+    const forwarded = kind !== '未就绪' && kind !== '投递失败';
+    expect(info).toHaveBeenCalledExactlyOnceWith(
+      '[ICP][video-input]',
+      JSON.stringify({
+        phase: kind === '先报错' ? 'error' : 'close',
+        received: 2,
+        posted: forwarded ? 2 : 0,
+        sinceReceiveMs: 360000,
+        sincePostMs: forwarded ? 360000 : null,
+        decoderReady: kind !== '未就绪',
+      }),
+    );
+  },
+);
+
 /**
  * 模拟同一 WebSocket 持续送音，第四次故障与页端下发新端口之间存在空隙。
  * 原端口收到 133 后应暂停下发，新的 11 只能补一次，普通重绑和挂断必须丢弃旧代声音。

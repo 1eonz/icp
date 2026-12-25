@@ -1,4 +1,18 @@
 /** 视频点呼与会议的媒体建立。等待容器、申请采集、登记媒体和交出预览分开判断，异步返回必须仍属于本次连接。 */
+
+/**
+ * 3003 和 3006 都能开通会议，需按共享线程给出的通话类型判断，不能靠操作号或会议号猜测。
+ * 多窗口旧包在会议窗口未指定时由播放器保持比例。若继承全局的 1，16:9 合成图会被拉满非等比容器。
+ * 窗口显式值（含数字 0 和字符串 '1'）仍最优先，其它业务沿用全局回退，不改写上级入参。
+ */
+function resolveVideoResizeMode(value) {
+  const mode = value.windowInfos?.videoResizeMode;
+  if (mode !== undefined) return parseInt(mode);
+  const conference = value.callStatusMgr?.VIDEOCONF;
+  if (cloudICP.config.mode === 'explore_more' && conference != null && value.call?.callType == conference) return 0;
+  return parseInt(cloudICP.config.videoResizeMode);
+}
+
 /**
  * 视频点呼、监控和会议按原操作选择上下行。连接持有预览、采集器和播放器，配置对象同时交给解码线程。
  * 设备、容器或解码能力异步返回时先核对本代连接，已取消的请求返回 null。
@@ -140,11 +154,7 @@ ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_3003_3006 = async function (_medi
   mspPlayConfig.rtpConfig = { cid: value['cid'] };
   mspPlayConfig.videoFormat = value['videopttype'] == '102' ? 'h264' : 'h265'; // h264 或 h265，目前仅支持这两个
   mspPlayConfig.videoPtType = parseInt(value['videopttype']);
-  // 业务未在 windowInfo 里指定画面适配模式时（如选看会议多画面），回退到全局配置，与视频监控、视频点呼的取值方式一致
-  const windowVideoResizeMode = value.windowInfos ? value.windowInfos['videoResizeMode'] : undefined;
-  mspPlayConfig.videoResizeMode = parseInt(
-    undefined !== windowVideoResizeMode ? windowVideoResizeMode : cloudICP.config['videoResizeMode'],
-  );
+  mspPlayConfig.videoResizeMode = resolveVideoResizeMode(value);
   mspPlayConfig.playerDebug = {
     isSavedReceivedPCM: sessionStorage.getItem('isDebug') == 1 ? true : false,
   };

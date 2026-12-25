@@ -1,0 +1,17 @@
+/*
+ * 只有组合预览会给多窗口工作台增加第四个动作“录制回放”。此样式与入口标记一起装配，
+ * 不进入普通工作台或交付的 SDK。限定在实际含回放链接的工具栏，切到原版联调时仍用原布局。
+ */
+@media (max-width: 760px) {
+  #root[data-recording='1'] div:has(> a[href='../recording/']) {
+    grid-template-columns: max-content repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* 320 像素下保留全部动作文字和 38 像素点击高度，只收起已有文字说明的装饰图标。 */
+@media (max-width: 360px) {
+  #root[data-recording='1'] div:has(> a[href='../recording/']) > a .anticon,
+  #root[data-recording='1'] div:has(> a[href='../recording/']) > button .anticon-play-circle {
+    display: none;
+  }
+}

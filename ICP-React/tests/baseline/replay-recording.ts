@@ -24,6 +24,31 @@ function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw new LocalFailure(message);
 }
 
+/**
+ * 单路会议专用的起播观察。只在测试响应中数首次就绪前暂存的混音和就绪时实际补投的混音。
+ * 原方法仍负责 10 包和 200 ms 双限，观察器不复制或访问包体。若有换代或多次就绪，外层拒绝归因。
+ */
+function observeStartingAudio(resources: Map<string, Buffer>) {
+  const path = 'sdk/recording/js/worker/rtp.original.js';
+  const script = resources.get(path);
+  check(
+    script && script.includes('const startingAudio = new icpTransportLifecycle.StartingAudio();'),
+    '起播语音入口已改变',
+  );
+  const observer = [
+    'let replayHeld = 0;',
+    'const holdAudio = startingAudio.hold.bind(startingAudio);',
+    'const flushAudio = startingAudio.flush.bind(startingAudio);',
+    'startingAudio.hold = (bytes, time) => { replayHeld++; holdAudio(bytes, time); };',
+    'startingAudio.flush = (now, send) => {',
+    '  let forwarded = 0;',
+    '  flushAudio(now, (bytes, time) => { send(bytes, time); forwarded++; });',
+    '  console.info("ICP_AUDIO_START=" + replayHeld + "," + forwarded);',
+    '};',
+  ];
+  resources.set(path, Buffer.concat([script, Buffer.from('\n' + observer.join('\n') + '\n')]));
+}
+
 /** 只在本机临时端口服务当前核验组合。批间先停止、检查资源归零，再交给下一批文件。 */
 async function run() {
   const { values, positionals } = parseArgs({
@@ -40,12 +65,14 @@ async function run() {
       controls: { type: 'boolean' },
       repeat: { type: 'boolean' },
       'probe-tail': { type: 'boolean' },
+      'probe-audio': { type: 'boolean' },
+      'direct-video': { type: 'boolean' },
     },
   });
   const batch = Number(values.batch);
   check(
     positionals.length === 1 && Number.isInteger(batch) && batch >= 1 && batch <= 16,
-    '用法：npm run test:recording -- <目录> [--batch=1] [--from=1] [--count=16] [--mixed16] [--full] [--tile] [--auto] [--full-texture] [--controls] [--repeat] [--probe-tail]',
+    '用法：npm run test:recording -- <目录> [--batch=1] [--from=1] [--count=16] [--mixed16] [--full] [--tile] [--auto] [--full-texture] [--controls] [--repeat] [--probe-tail] [--probe-audio] [--direct-video]',
   );
   check(!(values.full && values.repeat), '整段收尾和循环重开需分别验证');
   // 与独立显示对照共用宽度变量。只在明确指定 --tile 时改变测试页的 CSS 上限，
@@ -84,6 +111,27 @@ async function run() {
   const base = '/icp-test/';
   const resources = await previewResources('recording');
   if (probe) installTailProbe(resources, summaries[0]!.packets);
+  const audioProbe = values['probe-audio'];
+  if (audioProbe) {
+    check(
+      batch === 1 && count === 1 && summaries[0]!.audioPackets && values.full && !values.controls && !probe,
+      '起播语音观察只允许单路会议整段回放，不能同时操作或排空尾帧',
+    );
+    observeStartingAudio(resources);
+  }
+  // 同一组合、同一套回放计数的直送对照。仅修改本次测试内存中的响应，禁止引入业务开关或覆盖原 SDK。
+  // 锚点不唯一时拒绝测量，防止源代码改变后把两次相同的短等待误标为对照。
+  if (values['direct-video']) {
+    check(
+      count === 1 && batch === 1 && summaries[0]!.audioPackets && values.full && !values.auto && !values.controls,
+      '视频直送对照只允许单路会议 WASM 整段回放',
+    );
+    const path = 'sdk/recording/js/worker/video.play.worker.js';
+    const script = resources.get(path)?.toString('utf8');
+    const budget = 'const VIDEO_ACK_GRACE_MS = 12;';
+    check(script && script.split(budget).length === 2, '视频短等待预算与对照条件不一致');
+    resources.set(path, Buffer.from(script.replace(budget, 'const VIDEO_ACK_GRACE_MS = 0;')));
+  }
   const server = createPreview(base, resources, true);
   const memory = watchMemory();
   let browser: Browser | undefined;
@@ -107,6 +155,7 @@ async function run() {
     let failures = 0;
     let decodingErrors = 0;
     const tailSamples: NonNullable<ReturnType<typeof readTailProbe>>[] = [];
+    const audioStart: { held: number; forwarded: number }[] = [];
     await page.context().route('**/*', (route) => {
       if (
         route
@@ -134,6 +183,10 @@ async function run() {
     });
     // 只累计缺少参考信息的底层诊断，不能复制附有调试信息的控制台原文。
     page.on('console', (message) => {
+      if (audioProbe) {
+        const counts = /^ICP_AUDIO_START=(\d+),(\d+)$/.exec(message.text());
+        if (counts) audioStart.push({ held: Number(counts[1]), forwarded: Number(counts[2]) });
+      }
       if (probe) {
         const tail = readTailProbe(message.text());
         if (tail) tailSamples.push(tail);
@@ -147,6 +200,7 @@ async function run() {
     });
     let mode = '首画短测';
     if (probe) mode = '尾帧排空对照，不用于帧率比较';
+    else if (values['direct-video']) mode = '整段，视频直送对照（仅测试响应等待 0 ms）';
     else if (values.repeat) mode = '循环重开';
     else if (values.full) mode = '整段';
     console.log(engine, browser.version(), values.auto ? '自动探测' : 'WASM', mode);
@@ -239,6 +293,10 @@ async function run() {
         .locator('input[type=file]')
         .setInputFiles([indexFile, ...selected.map((name) => resolve(directory, name))]);
       await page.waitForFunction(() => document.querySelector('[role=status]')?.textContent?.startsWith('已校验'));
+      if (rows.some((row) => row.audioPackets)) {
+        // 真实混音仅做无声回归。开播前检查选择状态，停止后还要检查实际播放器的读回值。
+        check(!(await page.getByRole('checkbox', { name: '播放会议声音' }).isChecked()), '会议回放没有默认静音');
+      }
       await checkMemory(rows.length, '启动前');
       await page.getByRole('combobox', { name: '路数' }).selectOption(String(rows.length));
       if (rows.length > 1) await checkWall();
@@ -262,7 +320,7 @@ async function run() {
         await page.waitForTimeout(1200);
         const next = await samples();
         check(
-          paused.every((row, i) => row.packets === next[i]?.packets),
+          paused.every((row, i) => row.packets === next[i]?.packets && row.pcmBlocks === next[i]?.pcmBlocks),
           '暂停后仍在持续送包',
         );
         await page.getByRole('button', { name: '继续输入' }).click();
@@ -315,6 +373,20 @@ async function run() {
       if (!values.full) await stop.click();
       if (rows.length > 1) await checkWall();
       const results = await samples();
+      if (audioProbe) {
+        // 音频在视频之前单独补投。只有每个未提交的音频包都能由起播保护解释，才接受这轮测量。
+        const item = results[0];
+        const audio = rows[0]!.audioPackets!;
+        const sample = audioStart[0];
+        check(sample && audioStart.length === 1 && item?.restarts === '0', '没有取得单代起播语音计数');
+        const { held, forwarded } = sample;
+        const missed = held - forwarded;
+        check(
+          held <= audio && forwarded <= Math.min(held, 10) && missed === audio - Number(item.pcmuSubmitted),
+          '未提交的混音包与起播保护计数不一致',
+        );
+        console.log('起播混音核对', JSON.stringify({ held, forwarded, missed }));
+      }
       if (probe) {
         // 限制单次观测且必须全部走同一代 WebCodecs，原始解码与排空后的合计也应和最后一轮采样相符。
         const row = results[0];
@@ -338,7 +410,14 @@ async function run() {
         results.length === rows.length &&
           results.every((item, i) => {
             const row = rows[i]!;
+            // 纯监控不得意外带出音频。启动保护可舍弃过期语音，所有已送达的块必须恰好是 20 ms 的 PCM。
+            const blocks = Number(item.pcmBlocks);
+            const audioValid = row.audioPackets
+              ? blocks > 0 && blocks <= row.audioPackets && item.audioGain === '0'
+              : blocks === 0 && item.audioGain === undefined;
             return (
+              audioValid &&
+              Number(item.pcmSamples) === blocks * 160 &&
               Number(item.route) === row.route &&
               Number(item.drawn) > 0 &&
               Number(item.drawn) <= Number(item.received) &&
@@ -355,6 +434,9 @@ async function run() {
               (!values.full ||
                 (Number(item.packets) === row.packets &&
                   Number(item.decoderPackets) <= row.packets &&
+                  // 只在整段排空后核对两端的独立采样。音频少于文件包数的部分须能在进解码端之前解释。
+                  Number(item.pcmuSubmitted) === blocks &&
+                  (row.audioPackets ?? 0) - blocks <= row.packets - Number(item.decoderPackets) &&
                   Number(item.decoded) === Number(item.received) + Number(item.dropped)))
             );
           }),
@@ -389,6 +471,12 @@ async function run() {
               entry.route === Number(row.route) &&
               entry.pt === rows[i]!.pt &&
               entry.durationMs === rows[i]!.durationMs &&
+              entry.audioPackets === (rows[i]!.audioPackets ?? 0) &&
+              entry.sourceMismatches === (rows[i]!.sourceMismatches ?? 0) &&
+              entry.pcmuSubmitted === Number(row.pcmuSubmitted) &&
+              entry.pcmBlocks === Number(row.pcmBlocks) &&
+              entry.pcmSamples === Number(row.pcmSamples) &&
+              entry.audioGain === (rows[i]!.audioPackets ? 0 : null) &&
               entry.dropBefore5Ms === Number(row.dropBefore5Ms) &&
               entry.dropAtLeast40Ms === Number(row.dropAtLeast40Ms) &&
               entry.dropBefore5Ms + entry.dropAtLeast40Ms <= entry.dropped &&

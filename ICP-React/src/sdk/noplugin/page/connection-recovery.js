@@ -47,15 +47,22 @@ function rememberInterruptedMonitor(link) {
   const { cid } = link;
   const previous = icpMediaRecoveries.get(cid);
   if (previous) return previous.source === link ? previous : undefined;
-  const owner = _mediaWssMap.get(cid)?.connect;
+  const entry = _mediaWssMap.get(cid);
+  const owner = entry?.connect;
   const opening = icpConnectingMedia.get(cid);
   if ((owner && owner !== link) || (opening && opening !== link)) return;
   const containerId = link.monitorRequest.playerContainerID;
+  // 上级可能先拆窗、后收到媒体错误，此时再按 id 查询会得到空值或新一代窗口。
+  // 先取播放器实际挂载的节点。stop 会清空该引用，因此必须在第一次 error 或 close 拆表之前取出。
+  const player = owner === link ? entry.player : null;
+  const container = player?.containerBox ?? document.getElementById(containerId);
   const task = {
     source: link,
     shared: link.curFlag === 'waitclose' || link.videoPlayers?.length > 1,
     containerId,
-    container: document.getElementById(containerId),
+    container,
+    // 外部播放器可以不暴露 containerBox。已登记却找不到节点，不能按首次握手尚未渲染来认领下一扇窗口。
+    lostContainer: !!player && !container,
   };
   if (!icpMediaRecoveries.size) window.addEventListener('pagehide', stopMediaRecoveries);
   icpMediaRecoveries.set(cid, task);
@@ -65,6 +72,7 @@ function rememberInterruptedMonitor(link) {
 /** 上级可以替换原节点，也可以把原节点原样借给别的 cid。两种情况都不能让旧路重新挂载。 */
 function ownsMonitorContainer(task) {
   if (!task) return true;
+  if (task.lostContainer) return false;
   const { containerId, container, source } = task;
   const current = document.getElementById(containerId);
   if (container && current !== container) return false;

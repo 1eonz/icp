@@ -88,6 +88,8 @@ self.onmessage = async function MessageHander(event) {
           cid: g_websocketParam.cid,
           data: Object.assign(eventToPlainData(event), { cid: g_websocketParam.cid }),
         });
+        // 先保持原关闭通知，再记录本地进度。正常关闭与主动停流不报告。
+        if (event.code !== 1000) reportInterruptedVideo('close');
       };
 
       //监听sdkServer websocket发生异常、错误
@@ -97,6 +99,8 @@ self.onmessage = async function MessageHander(event) {
           cid: g_websocketParam.cid,
           data: Object.assign(eventToPlainData(event), { cid: g_websocketParam.cid }),
         });
+        // 部分浏览器先 error，随后线程可能已被回收。与后来的 close 共用一次记录。
+        reportInterruptedVideo('error');
       };
 
       _mediaSDKServerWs.onmessage = receiveMediaPacket;

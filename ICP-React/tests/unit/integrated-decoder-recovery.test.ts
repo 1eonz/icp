@@ -96,6 +96,134 @@ function decoderThread(recording = false) {
   };
 }
 
+/**
+ * 用 110 的真实入口模拟突发下行。只替代原生同步组帧动作，时标切换时按 i32 回调上一张，
+ * 交付、130 回执、音频分流和定时器都执行正式分片。标记值记录实际送入堆的顺序。
+ */
+async function burstStream(negotiate = true) {
+  const { read, send, config, messages } = decoderThread();
+  await send(config());
+  read(`
+    const trace = [];
+    let stamp = 0xffffff00;
+    decoderInput.push = (instance, cid, packet) => {
+      trace.push(packet[13]);
+      if ((packet[1] & 127) !== 102 || rtpTimestamp(packet) === stamp) return;
+      stamp = rtpTimestamp(packet);
+      handleYUVData(0, 6, 0, 2, 2, stamp | 0);
+    };
+    handleYUVData(0, 6, 0, 2, 2, 0);
+  `);
+  if (negotiate) await send({ type: 130, seq: 1 });
+  read('handleYUVData(0, 6, 0, 2, 2, stamp | 0)');
+  const receive = read('workerPort.onmessage');
+  /** 音频和视频的序号独立，末字节仅作测试标记。可省略收包时刻以覆盖旧端口。 */
+  function packet(tag: number, timestamp: number, pt = 102, timed = true) {
+    const bytes = new Uint8Array(14);
+    bytes.set([128, pt | 128]);
+    new DataView(bytes.buffer).setUint32(4, timestamp);
+    bytes.set([0x41, tag], 12);
+    const receivedAtMs = timed ? performance.timeOrigin + performance.now() : undefined;
+    receive({ data: { type: 110, data: bytes.buffer, receivedAtMs } });
+  }
+  return { packet, read, send, trace: read('trace') as number[], images: () => messages.filter((m) => m.type === 112) };
+}
+
+test('混音随到随解，回绕前的同组分片直送，匹配回执后同批多帧仍共用原截止时刻', async () => {
+  const { packet, read, send, trace, images } = await burstStream();
+  packet(1, 0, 0);
+  packet(2, 0xffffff00);
+  vi.advanceTimersByTime(2);
+  packet(3, 0);
+  packet(4, 0);
+  packet(5, 3000);
+  packet(6, 160, 0);
+  expect(trace).toEqual([1, 2, 6]);
+  await send({ type: 130, seq: 1 });
+  await send({ type: 131, seq: 2 });
+  expect(read('g_rtpCacheBuffer.length')).toBe(3);
+  vi.advanceTimersByTime(4);
+  await send({ type: 130, seq: 2 });
+  await send({ type: 130, seq: 2 });
+  expect(trace).toEqual([1, 2, 6, 3, 4]);
+  expect(images()).toHaveLength(3);
+  vi.advanceTimersByTime(5);
+  expect(read('g_rtpCacheBuffer.length')).toBe(1);
+  // 送出第 2 张满 12 ms 就排空，第 3 张仍在途。迟到的确认不能再送一次第 5 包。
+  vi.advanceTimersByTime(1);
+  expect(trace).toEqual([1, 2, 6, 3, 4, 5]);
+  expect(read('g_yuvDropCount')).toBe(1);
+  await send({ type: 130, seq: 3 });
+  vi.advanceTimersByTime(30);
+  expect(images()).toHaveLength(3);
+  expect(trace).toHaveLength(6);
+});
+
+test('页面无响应时第 64 包整批放行，后台计时器被延后仍由新包检查期限', async () => {
+  const { packet, read, trace } = await burstStream();
+  packet(0, 0, 0);
+  for (let tag = 1; tag <= 63; tag++) packet(tag, 3000);
+  expect(trace).toEqual([0]);
+  packet(64, 3000);
+  expect(trace).toEqual(Array.from({ length: 65 }, (_, index) => index));
+  expect(read('videoAckWait')).toBeNull();
+  packet(65, 6000);
+  read('clearTimeout(videoAckWait.timer)');
+  vi.advanceTimersByTime(50);
+  packet(66, 9000);
+  expect(trace.slice(-2)).toEqual([65, 66]);
+  expect(read('videoAckWait')).toBeNull();
+  expect(read('g_yuvInFlightSeq')).toBe(2);
+});
+
+test.each(['挂断', '自愈', '换端口'])('%s 时撤销等待，原代定时器与迟到确认都不能补解旧包', async (action) => {
+  const { packet, read, send, trace } = await burstStream();
+  packet(1, 0, 0);
+  packet(2, 3000);
+  expect(read('g_rtpCacheBuffer.length')).toBe(1);
+  if (action === '挂断') await send({ type: 101 }, [{ postMessage: vi.fn(), close: vi.fn() }]);
+  if (action === '自愈') read("startWorkerRecovery('controlled')");
+  if (action === '换端口') await send({ type: 3, port: { start: vi.fn(), close: vi.fn() } });
+  await vi.advanceTimersByTimeAsync(0);
+  await send({ type: 130, seq: 2 });
+  await vi.advanceTimersByTimeAsync(25);
+  expect(read('g_rtpCacheBuffer.length')).toBe(0);
+  expect(read('videoAckWait')).toBeNull();
+  expect(trace).toEqual([1]);
+});
+
+/** 仅在已确认可控的编码与线程组合上等待，其余档位仍由原生入口按到达顺序同步消费。 */
+test.each(['纯视频', '旧端口', '无回执', 'PCMA', 'AMR', 'H.265', 'WebCodecs', 'pthread'])(
+  '%s 路径保持直送',
+  async (kind) => {
+    const { packet, read, trace } = await burstStream(kind !== '无回执');
+    if (kind === 'H.265') read('g_videoPtType = 104');
+    if (kind === 'WebCodecs') read('g_iDecodeType = 0');
+    if (kind === 'pthread') read('g_ptWorkers.push({ gen: g_initGeneration, loaded: true })');
+    const otherAudio: Record<string, number> = { PCMA: 8, AMR: 114 };
+    const audioPt = otherAudio[kind] ?? 0;
+    if (kind !== '纯视频') packet(1, 0, audioPt, kind !== '旧端口');
+    packet(2, 3000, kind === 'H.265' ? 104 : 102);
+    expect(trace.at(-1)).toBe(2);
+    expect(read('videoAckWait')).toBeNull();
+  },
+);
+
+/** 回放只计已分流到软解入口的 PCMU。不能把整个 110 入包数或其它音频负载都当成会议混音。 */
+test('会议回放对照分开统计所有入包与实际 PCMU 提交，不复制音频字节', async () => {
+  const { read, send, config, messages } = decoderThread(true);
+  await send(config());
+  read('decoderInput.push = () => {}');
+  const deliver = read('workerPort.onmessage');
+  for (const pt of [0, 128, 8, 114, 102]) {
+    const bytes = new Uint8Array(14);
+    bytes.set([128, pt]);
+    deliver({ data: { type: 110, data: bytes.buffer } });
+  }
+  vi.advanceTimersByTime(500);
+  expect(messages.at(-1)).toMatchObject({ recordingStats: { decoderPackets: 5, pcmuSubmitted: 2 } });
+});
+
 /** 在真实分片的两种输出上复现连续出帧。过期和重复回执不能多计，丢弃的边界与确认时长分别核验。 */
 test.each([
   { type: 112, ack: 130, output: 'handleYUVData(0,6,0,2,2,0)' },

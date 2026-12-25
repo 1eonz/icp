@@ -2,7 +2,8 @@
  * 本机组合预览专用的导入与布局回归。只给合成的录制头与孤立参数包，不打开 16 个解码器。
  * 真实录制的首画、回执和退出由显式选择目录且关闭截图和追踪的 test:recording 单独验证。
  */
-import { expect, test } from '@playwright/test';
+import { expect, test, type BrowserContext } from '@playwright/test';
+import { conferenceRecording } from '../baseline/conference-recording';
 
 /** 每路只有一个时刻为零的固定头包。故意带入不能出现在页面上的模拟号码和通话号。 */
 function exampleFiles() {
@@ -43,25 +44,108 @@ function exampleFiles() {
   ];
 }
 
+/** 只允许请求当前预览的静态资源。拦截意外启动的真实信令和网络请求，测试结束时还要核对计数。 */
+async function restrictReplay(context: BrowserContext, baseURL: string) {
+  let unexpected = 0;
+  await context.route('**/*', (route) => {
+    const request = route.request();
+    if (request.method() === 'GET' && request.url().startsWith(baseURL)) return route.continue();
+    unexpected++;
+    return route.abort();
+  });
+  await context.routeWebSocket('**/*', (socket) => {
+    unexpected++;
+    return socket.close();
+  });
+  return () => unexpected;
+}
+
 // 其它站点没有录制入口，也无需把未运行的本机专用用例计为跳过。
 if (process.env.ICP_TEST_RECORDING) {
+  test('@recording-ui 会议回放只对本次选择开启增益，换路和扩大范围恢复静音', async ({ page, context, baseURL }) => {
+    const unexpected = await restrictReplay(context, baseURL!);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.name));
+    await page.goto('sdk/recording/');
+    // 两路都用 0xff 静音，不含真实语音。占位 NAL 不用于出图，测试只检查 SDK 音量和退出。
+    const routes = [conferenceRecording(), conferenceRecording('92101')];
+    const index = { format: 'ICPRTP01', routes: routes.map((item) => item.entry) };
+    await page
+      .locator('input[type=file]')
+      .setInputFiles([
+        { name: 'index.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(index)) },
+        ...routes.map((item) => item.files()[1]!),
+      ]);
+    const audio = page.getByRole('checkbox', { name: '播放会议声音' });
+    const start = page.getByRole('button', { name: '开始回放' });
+    const tile = page.locator('article');
+    await expect(page.getByRole('status')).toContainText('PCMU 混音 6 包');
+    // 会议控制区多出一项授权，小屏时允许纵向滚动，不能截掉右边的按钮或统计。
+    for (const width of [320, 390]) {
+      await page.setViewportSize({ width, height: 568 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+    await audio.check();
+    await page.getByRole('combobox', { name: '路数' }).selectOption('2');
+    await expect(audio).not.toBeChecked();
+    await page.getByRole('combobox', { name: '路数' }).selectOption('1');
+    await audio.check();
+    await start.click();
+    await expect(audio).toBeDisabled();
+    await expect(tile).toHaveAttribute('data-audio-gain', '0.5');
+    await expect(start).toBeEnabled();
+    await expect(page.locator('article canvas')).toHaveCount(0);
+    await page.getByRole('combobox', { name: '起始路' }).selectOption('1');
+    await expect(audio).not.toBeChecked();
+    await expect(page.getByRole('status')).toHaveText('已选择 1 路，从第 2 路开始');
+    await expect(page.getByRole('link', { name: '保存本轮统计' })).toHaveCount(0);
+    await start.click();
+    await expect(tile).toHaveAttribute('data-audio-gain', '0');
+    await expect(start).toBeEnabled();
+    await expect(page.locator('article canvas')).toHaveCount(0);
+    await expect.poll(() => page.workers().length).toBe(0);
+    // 只干预本页合成回放的一次音量读写，命中后立即恢复。每种失败均须在首块混音前退出，不能留下空画布。
+    for (const reason of ['无效读数', '节点抛错', '静音失败']) {
+      await page.evaluate((reason) => {
+        type Player = { getVolume(): number; volume(value: number): Error | undefined };
+        const { prototype } = (window as unknown as { MspPlayer: { prototype: Player } }).MspPlayer;
+        const { getVolume, volume } = prototype;
+        if (reason === '静音失败') {
+          prototype.volume = () => {
+            prototype.volume = volume;
+            return new Error('模拟静音失败');
+          };
+        } else {
+          prototype.getVolume = () => {
+            prototype.getVolume = getVolume;
+            if (reason === '节点抛错') throw new Error('模拟读取失败');
+            return Number.NaN;
+          };
+        }
+      }, reason);
+      await start.click();
+      await expect(page.getByRole('status')).toContainText('媒体链路异常');
+      await expect(tile).toHaveAttribute('data-pcm-blocks', '0');
+      await expect(page.locator('article canvas')).toHaveCount(0);
+      await expect.poll(() => page.workers().length).toBe(0);
+    }
+    // 重用同一宿主，重新取得正常播放器。旧轮不能在迟到的清理回调里拆掉新路。
+    await start.click();
+    await expect(tile).toHaveAttribute('data-audio-gain', '0');
+    await expect(page.getByRole('status')).toContainText('回放结束');
+    await expect(page.locator('article canvas')).toHaveCount(0);
+    await expect.poll(() => page.workers().length).toBe(0);
+    expect(errors).toEqual([]);
+    expect(unexpected()).toBe(0);
+  });
+
   test('@recording-ui 组合回放拒绝无效选择，16 格同屏，详情复用原宿主且清空不留文件', async ({
     page,
     context,
     baseURL,
   }) => {
     const path = baseURL + 'sdk/recording/';
-    let unexpected = 0;
-    await context.route('**/*', (route) => {
-      const request = route.request();
-      if (request.method() === 'GET' && request.url().startsWith(baseURL!)) return route.continue();
-      unexpected++;
-      return route.abort();
-    });
-    await context.routeWebSocket('**/*', (socket) => {
-      unexpected++;
-      return socket.close();
-    });
+    const unexpected = await restrictReplay(context, baseURL!);
     const standalone = process.env.ICP_TEST_RECORDING === 'recording-ui';
     let panel = page;
     if (standalone) {
@@ -72,6 +156,19 @@ if (process.env.ICP_TEST_RECORDING) {
       }
     } else {
       await page.goto('sdk/multi/index.html');
+      // 在最窄支持尺寸下，四项动作共用同一行，保持所有文字和登录入口可见，不能以隐藏回放入口通过。
+      await page.setViewportSize({ width: 320, height: 568 });
+      const replay = page.getByRole('link', { name: '录制回放' });
+      await expect(replay).toBeInViewport({ ratio: 1 });
+      await expect(page.getByRole('button', { name: '离线登录', exact: true })).toBeInViewport({ ratio: 1 });
+      const actions = await replay.evaluate((node) =>
+        Array.from(node.parentElement!.querySelectorAll<HTMLElement>(':scope > a, :scope > button'), (item) => {
+          const rect = item.getBoundingClientRect();
+          return { top: Math.round(rect.top), height: rect.height, fits: item.scrollWidth <= item.clientWidth };
+        }),
+      );
+      expect(actions).toHaveLength(4);
+      expect(actions.every((item) => item.fits && item.height >= 38 && item.top === actions[0]!.top)).toBe(true);
       [panel] = await Promise.all([context.waitForEvent('page'), page.getByRole('link', { name: '录制回放' }).click()]);
     }
     await expect(panel).toHaveURL(path);
@@ -89,9 +186,23 @@ if (process.env.ICP_TEST_RECORDING) {
     await input.setInputFiles([files[0]!]);
     await expect(panel.getByRole('status')).toContainText('请同时选择');
     await expect(start).toBeDisabled();
+    // 合成音频先到，两个实收源和登记值不同。换批时撤回上次的出声选择，且不显示文件名或身份。
+    const audio = panel.getByRole('checkbox', { name: '播放会议声音' });
+    const conference = conferenceRecording().files();
+    await input.setInputFiles(conference);
+    await expect(panel.getByRole('status')).toContainText('PCMU 混音 3 包');
+    await expect(panel.getByRole('status')).toContainText('2 条轨道与登记源不同');
+    await expect(panel.locator('article')).toContainText('H.264 + PCMU');
+    await expect(panel.locator('body')).not.toContainText(/private-name|92100|rtp_/);
+    await expect(audio).not.toBeChecked();
+    await audio.check();
+    await input.setInputFiles(conference);
+    await expect(panel.getByRole('status')).toContainText('PCMU 混音 3 包');
+    await expect(audio).not.toBeChecked();
     await input.setInputFiles(files);
     await expect(panel.getByRole('status')).toHaveText('已校验 16 路，H.264 共 6 路，H.265 共 10 路，序号断点 0 处');
     await expect(start).toBeEnabled();
+    await expect(audio).toHaveCount(0);
     await expect(panel.getByRole('link', { name: '保存本轮统计' })).toHaveCount(0);
     await expect(input).toHaveValue('');
     await panel.setViewportSize({ width: 1920, height: 889 });
@@ -129,6 +240,6 @@ if (process.env.ICP_TEST_RECORDING) {
       await back.click();
       await expect(panel).toHaveURL(baseURL + 'sdk/multi/index.html');
     }
-    expect(unexpected).toBe(0);
+    expect(unexpected()).toBe(0);
   });
 }

@@ -28,17 +28,29 @@ async function decoder(folder: string, binary: Buffer, output: (...args: number[
   });
   const input = createRtpInput();
   const callback = wasm.addFunction(output, 'viiiiii');
+  // PCMU 每个 20 ms 包解出 160 个 Int16 采样。原生回调的第三参为呼叫号，每次只保留当前块供比对。
+  const pcm = Buffer.alloc(320);
+  let blocks = 0;
+  const audio = wasm.addFunction((pointer, bytes, id) => {
+    if (id !== cid || bytes !== pcm.length || pointer <= 0 || pointer + bytes > wasm.HEAP8.byteLength)
+      throw new RecordingError('混音回调的呼叫号或采样范围异常');
+    pcm.set(wasm.HEAP8.subarray(pointer, pointer + bytes));
+    blocks++;
+  }, 'viii');
   for (const flag of [101, 102, 103]) wasm._SetWasmLogFlag(flag, 0);
   return {
     wasm,
+    pcm,
     /** 先前一路已正常停止。使用新的软解上下文，不沿用任何音视频参考。 */
     start() {
       diagnostics = 0;
-      wasm._InitDecoder(0, callback, 0, 0);
+      wasm._InitDecoder(0, callback, audio, 0);
     },
     /** 输入按正常 Worker 的可见区借用，原生统计指针只在返回前转为字符串。 */
     push(packet: Uint8Array) {
+      blocks = 0;
       input.push(wasm, cid, packet);
+      if (blocks !== Number((packet[1]! & 127) === 0)) throw new RecordingError('逐包混音回调次数异常');
       return wasm.UTF8ToString(wasm._GetVideoStatistics(cid));
     },
     /** 停止后组帧尾包和统计都应消失。原生回调表由本轮最后一条路完成后统一撤销。 */
@@ -53,6 +65,8 @@ async function decoder(folder: string, binary: Buffer, output: (...args: number[
       input.release();
       wasm._StopRTPParse(cid);
       wasm.removeFunction(callback);
+      wasm.removeFunction(audio);
+      pcm.fill(0);
     },
   };
 }
@@ -122,6 +136,7 @@ async function compare(directory: string) {
       const view = new DataView(data);
       let count = 0;
       let packets = 0;
+      let pcmBlocks = 0;
       let lastOutputAt: number | undefined;
       let sameTime = 0;
       let within5Ms = 0;
@@ -136,7 +151,13 @@ async function compare(directory: string) {
         const packet = new Uint8Array(data, offset + 12, length);
         const previous = control.push(packet);
         const actual = current.push(packet);
-        if (!previous.startsWith(cid + '|') || previous !== actual || emitted !== compared)
+        const audio = (packet[1]! & 127) === 0;
+        // 录制可能以混音开始，尚无视频统计。视频出现后仍核对每包的码率、帧率、丢包率和出图次数。
+        if (audio) {
+          if (emitted || !control.pcm.equals(current.pcm)) throw new RecordingError('新旧版混音样本或出图次序不一致');
+          pcmBlocks++;
+        }
+        if ((packets + 1 > pcmBlocks && !previous.startsWith(cid + '|')) || previous !== actual || emitted !== compared)
           throw new RecordingError('第 ' + route.summary.route + ' 路统计或出帧次数不一致');
         // 用触发输出的输入包在文件中的采集时刻度量突发。两张解码输出可能由同一包触发，
         // 也可能被间隔很短的两个包触发。5 ms 只是分布统计，不能当作浏览器确认时限或实际解码耗时。
@@ -156,10 +177,12 @@ async function compare(directory: string) {
       const before = control.stop();
       const after = current.stop();
       if (!count || packets !== route.summary.packets) throw new RecordingError('存在未出图或未读完整的路');
+      if (pcmBlocks !== (route.summary.audioPackets ?? 0)) throw new RecordingError('混音块数与索引不一致');
       const row = {
         route: route.summary.route,
         packets,
         frames: count,
+        pcmBlocks,
         before,
         after,
         sameTime,

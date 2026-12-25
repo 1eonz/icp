@@ -47,6 +47,8 @@ self.onmessage = async function MessageHander(event) {
         // 只认当前在途帧的 ack：超时放行后到达的迟到 ack 不得解除新帧的限制
         if (undefined === event.data.seq || event.data.seq === g_yuvInFlightSeq) {
           g_yuvInFlight = false;
+          // 先归还在途资格，再交出短暂等待的压缩输入。解码可同步发出新一张，之后不能再清标志。
+          resumeVideoAfterAck();
         }
         break;
       }

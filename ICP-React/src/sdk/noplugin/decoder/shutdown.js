@@ -5,6 +5,8 @@
 
 /** 同一线程恢复后从首帧重新校时。序号只递增，避免恢复前旧 130/131 解锁恢复后的新帧。 */
 function clearDecoderFlow() {
+  // 清除异步唤醒后再放弃压缩包，防止旧代定时器碰到重开的解码器。
+  cancelVideoAckWait();
   g_rtpCacheBuffer.length = 0;
   previewAccess.reset();
   g_realtimeDropping = false;

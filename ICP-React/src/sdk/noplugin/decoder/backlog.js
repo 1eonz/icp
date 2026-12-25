@@ -169,20 +169,71 @@ function realtimeRtpInputGuard(packet, receivedAtMs) {
   return realtimeRtpDropDecision(packet, waitMs, role, nowMs, overloaded, first);
 }
 
+// 会议 H.264 的相邻视频时标可能在 5 ms 内连续到达。给已发的 I420 留出短暂的确认时间，
+// 预算从该张送出起算，不能每来一片重新续期。12 ms 小于本批 PCMU 一个 20 ms 包的周期。
+// 只留压缩包，64 × 1500 字节以内，远小于一张 1080p 原图，也小于单次 128 包的出队上限。
+const VIDEO_ACK_GRACE_MS = 12;
+const VIDEO_ACK_MAX_PACKETS = 64;
+let videoAckWait = null;
+
+/** 只撤销本代的单次等待。停止和换端口时由调用方丢弃旧输入，不能在已释放的堆上补解。 */
+function cancelVideoAckWait() {
+  if (!videoAckWait) return;
+  clearTimeout(videoAckWait.timer);
+  videoAckWait = null;
+}
+
+/** 后台定时器可能延后。每个后续输入都检查同一截止时间和包数，任一到限就按原顺序立即送入。 */
+function submitVideoPacket(packet) {
+  g_rtpCacheBuffer.push(packet);
+  if (!videoAckWait) return drainRtpCacheBuffer();
+  if (g_rtpCacheBuffer.length >= VIDEO_ACK_MAX_PACKETS || performance.now() >= videoAckWait.deadlineMs) {
+    resumeVideoAfterAck(true);
+  }
+}
+
+/** 匹配的确认允许下一张进入原生解码，但不能为同批后续帧重开预算。超时或满队列时整批放行。 */
+function resumeVideoAfterAck(expired = false) {
+  if (!videoAckWait) return;
+  const deadlineMs = expired ? 0 : videoAckWait.deadlineMs;
+  cancelVideoAckWait();
+  if (!g_decoderRetiring && g_rtpDecoderIsInit) drainRtpCacheBuffer(deadlineMs);
+}
+
 /**
- * 收包回调内同步交出 WASM 输入。后台标签页的定时器可能长期被节流，不另建循环。
- * 输入已经在唯一入口按整帧作过判断，出队时不能用同一个时钟偏差再次截断这张图。
+ * 只对收到带时刻 PCMU 的 H.264 单线程软解连接生效。RtpFrame.push 在时标变化时才解上一张，
+ * 同一时标的后续分片仍直接交给原生组帧器。新时标过早到达时暂留压缩包，给 130 回执处理机会。
+ * 音频不进此队列。无确认旧页面、WebCodecs、纯视频和已超预算的慢页面仍直接送入并沿用原丢帧规则。
  */
-function drainRtpCacheBuffer() {
+function waitForVideoAck(packet, batchDeadlineMs) {
+  if (!hasTimedPcmu || g_videoPtType !== 102 || g_iDecodeType !== 1 || g_ptWorkers.length) return false;
+  if (!batchDeadlineMs || !g_yuvInFlight || !g_yuvThrottleEnabled) return false;
+  // WASM 的 i32 回调可能给出负数，统一当成无符号 90 kHz 时标后再和网络序比较。
+  if (rtpTimestamp(packet) === g_afterDecodeTimestamp >>> 0) return false;
+  const deadlineMs = Math.min(batchDeadlineMs, g_yuvInFlightSince + VIDEO_ACK_GRACE_MS);
+  const remainingMs = deadlineMs - performance.now();
+  if (remainingMs <= 0) return false;
+  const timer = setTimeout(() => {
+    if (videoAckWait?.timer === timer) resumeVideoAfterAck(true);
+  }, remainingMs);
+  videoAckWait = { timer, deadlineMs };
+  return true;
+}
+
+/** 输入已在唯一入口按整帧作过判断，出队时不能用同一个时钟偏差再次截断这张图。 */
+function drainRtpCacheBuffer(batchDeadlineMs = Infinity) {
   if (null == wasmInstance) return;
   let drained = 0;
   while (null != wasmInstance && g_rtpCacheBuffer.length > 0 && drained++ < 128) {
+    if (waitForVideoAck(g_rtpCacheBuffer[0], batchDeadlineMs)) return;
     const rtpData = g_rtpCacheBuffer.shift();
     if (!rtpData) break;
     // 排队期间解码器可能刚启动并新建了线程（线程池在解码器启动时才扩充）。
     // 以真正送入 wasm 的时刻为准再判断一次，否则主线程会等一个还没启动的解码线程而卡死
     if (pthreadPendingCount() > 0) {
       pthreadReholdPacket(rtpData);
+      // 兼容其它旧胶水在首个压缩包中才创建线程的情况。这一批剩余包也要先于后到的包归入等待队列。
+      while (g_rtpCacheBuffer.length) pthreadReholdPacket(g_rtpCacheBuffer.shift());
       return;
     }
     const lastDataLen = rtpData.byteLength;

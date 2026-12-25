@@ -3,6 +3,33 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { mediaPage, resetMediaPage } from './media-page';
 afterEach(resetMediaPage);
 
+/**
+ * 现场窗口为 927×640，合成视频为 16:9。旧会议未指定窗口模式时保持比例。
+ * 通过完整的 3003/3006 开通路径检查实际传给播放器和解码器的配置，不能改写信令对象或全局值。
+ */
+test.each([
+  [3003, 8, undefined, 0],
+  [3006, '8', undefined, 0],
+  [3003, 8, '1', 1],
+  [3006, 8, 1, 1],
+  [3006, 8, '0', 0],
+  [3003, 8, 0, 0],
+  [3003, 4, undefined, 1],
+  [3006, 1, undefined, 1],
+  [3003, 4, 0, 0],
+] as const)('操作 %i，业务 %s，窗口适配 %s，播放器使用 %i', async (rsp, callType, mode, expected) => {
+  const { context, open, read, sdk, value } = mediaPage();
+  context.cloudICP.config.videoResizeMode = '1';
+  const windowInfos = Object.freeze({
+    playerContainerID: 'box',
+    ...(mode === undefined ? {} : { videoResizeMode: mode }),
+  });
+  await open({ rsp, call: { callType }, callStatusMgr: { VIDEO: 1, MONITOR: 4, VIDEOCONF: 8 }, windowInfos });
+  expect(read('_mediaWssMap.get(42).connect.mspPlayConfig.videoResizeMode')).toBe(expected);
+  expect(context.cloudICP.config.videoResizeMode).toBe('1');
+  sdk.closeMspPlayerAndDom(value.cid);
+});
+
 /** 同号已经建了收包线程但还没收到 open 时，正式表里没有它。旧的重试不得挤掉这条新连接。 */
 test('监控重试遇到尚未挂载的新通话时取消，建链结束和停止后不保留等待记录', async () => {
   const { read, start, value, workers, links, sdk } = mediaPage();

@@ -2,7 +2,7 @@
  * 隔离回放只使用组合预览的多窗口免插件媒体入口。没有登录、共享信令、采集或录制上传。
  * 页面仅接收低频数字快照。真实帧仍由 deliverDecodedFrame 在同步读者返回后负责关闭并回执。
  */
-import { mockVideoSsrc, type RecordingRoute } from './format';
+import { mockAudioSsrc, mockVideoSsrc, type RecordingRoute } from './format';
 import type { ReplayProgress } from './clock';
 
 /** 仅声明本地 mock 用到的旧对象字段。换解码线程时连接对象不变，挂断后原对象不可用于新路。 */
@@ -15,9 +15,19 @@ interface MediaLink {
   onclose: (event: { code: number; cid: number }) => void;
 }
 
+/** 回放只关心下行增益。保留 SDK 原来的三参开通和空播放器失败返回。 */
+type OpenPlayer = (
+  link: MediaLink,
+  data: object,
+  config: object,
+) => Promise<{
+  volume: (gain: number) => Error | undefined;
+  getVolume: () => number | Error;
+} | null>;
+
 interface NoPlugin {
-  hanndleData_3003_3006: unknown;
-  buildWebsocketCon: (data: object, type: string, handle: unknown) => MediaLink;
+  hanndleData_3003_3006: OpenPlayer;
+  buildWebsocketCon: (data: object, type: string, handle: OpenPlayer) => MediaLink;
   closeMspPlayerAndDom: (cid: number) => void;
 }
 
@@ -62,6 +72,15 @@ export interface ReplayStats extends ReplayProgress {
   dropBefore5Ms: number;
   dropAtLeast40Ms: number;
   decoderPackets: number;
+  /** 会议文件中的 PCMU 总包数。实际送达页面的 PCM 块另计，起播等待超时可能使后者少于文件包数。 */
+  audioPackets: number;
+  sourceMismatches: number;
+  /** 通过起播保护后送入原生解码的 PCMU 包数，采样来自当前解码线程。 */
+  pcmuSubmitted: number;
+  pcmBlocks: number;
+  pcmSamples: number;
+  lastPcmMs: number;
+  audioGain: number | null;
   lastPacketMs: number;
   lastReportMs: number;
   pending: boolean;
@@ -144,7 +163,7 @@ function observePage() {
   };
 }
 
-/** 只建纯监控所需的本地上下文，禁止真实重拨。能力探测、解码降级、ACK 与挂断走原多窗口逻辑。 */
+/** 只建本地接收上下文，禁止真实重拨。能力探测、解码降级、ACK 与挂断走原多窗口逻辑。 */
 export function loadReplaySdk() {
   if (loading) return loading;
   const url = new URL('./js/msp-plugin.js', location.href);
@@ -185,7 +204,7 @@ export function recordingHost(route: number) {
 }
 
 /** 一路独占一对工作线程。上报送入量、在途丢弃、送达和成功绘制，换代时用累计偏移避免负帧率。 */
-function openRoute(adapter: NoPlugin, source: RecordingRoute) {
+function openRoute(adapter: NoPlugin, source: RecordingRoute, playAudio: boolean) {
   const { summary, body } = source;
   const { route, pt } = summary;
   const cid = ++nextId;
@@ -207,6 +226,13 @@ function openRoute(adapter: NoPlugin, source: RecordingRoute) {
     dropBefore5Ms: 0,
     dropAtLeast40Ms: 0,
     decoderPackets: 0,
+    audioPackets: summary.audioPackets ?? 0,
+    sourceMismatches: summary.sourceMismatches ?? 0,
+    pcmuSubmitted: 0,
+    pcmBlocks: 0,
+    pcmSamples: 0,
+    lastPcmMs: 0,
+    audioGain: null,
     lastPacketMs: start,
     lastReportMs: 0,
     pending: false,
@@ -235,13 +261,35 @@ function openRoute(adapter: NoPlugin, source: RecordingRoute) {
     done: false,
     failed: false,
   };
+  // 即使是会议录制也只重放下行，不伪造会议信令或传入会触发上行采集的 call。
+  // 在开通返回和解码线程初始化之间设置增益。默认静音仍照常解码，避免意外播出现场谈话。
+  const openPlayback: OpenPlayer = (owner, data, config) =>
+    adapter.hanndleData_3003_3006(owner, data, config).then((player) => {
+      if (!player || owner.closedByRelease) return player;
+      try {
+        // 旧 API 可能返回 Error，也可能由已退出的音频节点抛错。只有读回有效增益才能交出播放器。
+        const failure = playAudio ? undefined : player.volume(0);
+        const gain = player.getVolume();
+        if (!failure && typeof gain === 'number' && Number.isFinite(gain) && gain >= 0 && (playAudio || gain === 0)) {
+          stats.audioGain = gain;
+          return player;
+        }
+      } catch {
+        // 下方统一中止开通。不能让静音失败的默认增益接收第一块混音。
+      }
+      stats.failed = true;
+      // 此刻原 3003 已登记播放器，外层开通等待表还没接到返回值。只按 cid 请求关闭会被延后，
+      // 返回 null 后等待表又会按未登记处理，留下画布和音频节点。走同一个实例退出入口先收回它们。
+      close();
+      return null;
+    });
   const channel = new MessageChannel();
   const link = adapter.buildWebsocketCon(
     {
       rsp: 3003,
       cid,
       video_ssrc: ssrc,
-      audio_ssrc: ssrc + 1,
+      audio_ssrc: mockAudioSsrc(route),
       server_video: '127.0.0.1,8443',
       websocketType: 'audioAndVideo',
       fmt: '4',
@@ -250,7 +298,7 @@ function openRoute(adapter: NoPlugin, source: RecordingRoute) {
       windowInfos: { playerContainerID: recordingHost(route), videoResizeMode: '0' },
     },
     'audioAndVideo',
-    adapter.hanndleData_3003_3006,
+    summary.audioPackets ? openPlayback : adapter.hanndleData_3003_3006,
   );
   let decoder: Worker | null = null;
   let priorDecoded = 0;
@@ -258,20 +306,35 @@ function openRoute(adapter: NoPlugin, source: RecordingRoute) {
   let priorBefore5Ms = 0;
   let priorAtLeast40Ms = 0;
   let priorPackets = 0;
+  let priorPcmu = 0;
   let sampleAt = start;
   let sampleDrawn = 0;
   let closed = false;
 
   /** 只读取当前代的低频累计量。旧端口已排队的消息不能覆盖新端口的首个样本。 */
   function observe(event: MessageEvent) {
+    if (event.target !== link.videoDecodeWorker || closed) return;
+    // .090 的 114 消息在主线程携带 8 kHz 单声道 Int16。只数块和采样点，不保留字节，也不把送达当作听感。
+    if (event.data?.type === 114) {
+      const { size, start } = event.data;
+      if (size !== 320 || start?.byteLength !== size) {
+        stats.failed = true;
+        return;
+      }
+      stats.pcmBlocks++;
+      stats.pcmSamples += size / Int16Array.BYTES_PER_ELEMENT;
+      stats.lastPcmMs = performance.now();
+      return;
+    }
     const data = event.data?.recordingStats;
-    if (!data || event.target !== link.videoDecodeWorker || closed) return;
+    if (!data) return;
     const now = performance.now();
     stats.lastReportMs = now;
     stats.pending = !!data.pending;
     const inputs = priorPackets + data.decoderPackets;
     if (stats.decoderPackets !== inputs) stats.lastPacketMs = now;
     stats.decoderPackets = inputs;
+    stats.pcmuSubmitted = priorPcmu + data.pcmuSubmitted;
     stats.ready = !!data.ready;
     stats.dropped = priorDropped + data.dropped;
     // 以丢弃时上一张的等待时长计数，与累计丢弃使用相同的代际边界。无需跨线程比较时间原点。
@@ -290,7 +353,7 @@ function openRoute(adapter: NoPlugin, source: RecordingRoute) {
 
   /** 允许原解码器因降级被替换。只随本路转移观察监听，不替换本来的 onmessage 或出错处理。 */
   function bindDecoder() {
-    if (link.videoDecodeWorker === decoder) return;
+    if (closed || link.videoDecodeWorker === decoder) return;
     if (decoder) {
       decoder.removeEventListener('message', observe);
       priorDecoded = stats.decoded;
@@ -299,6 +362,7 @@ function openRoute(adapter: NoPlugin, source: RecordingRoute) {
       priorAtLeast40Ms = stats.dropAtLeast40Ms;
       // 旧代最后一次上报与退出之间可能有未计入的尾数，只保留实际收到的计数，不跨代猜值。
       priorPackets = stats.decoderPackets;
+      priorPcmu = stats.pcmuSubmitted;
       stats.restarts++;
       stats.lastReportMs = 0;
       stats.pending = false;
@@ -384,7 +448,13 @@ function openRoute(adapter: NoPlugin, source: RecordingRoute) {
 }
 
 /** 先取得所有路的取消句柄，再由页面持有整批。一条同步失败时也必须撤掉已经打开的其余线程。 */
-export function playRecording(adapter: NoPlugin, sources: RecordingRoute[], wasm: boolean, fullTexture: boolean) {
+export function playRecording(
+  adapter: NoPlugin,
+  sources: RecordingRoute[],
+  wasm: boolean,
+  fullTexture: boolean,
+  playAudio = false,
+) {
   // 本文档只允许一个活动批次。这一开关仅由 recording-preview.ts 注入的对照分支读取。
   host.__icpReplayFullTexture = fullTexture;
   host.cloudICP.config.decodeType = wasm ? 1 : undefined;
@@ -399,7 +469,7 @@ export function playRecording(adapter: NoPlugin, sources: RecordingRoute[], wasm
     }
   }
   try {
-    for (const source of sources) active.push(openRoute(adapter, source));
+    for (const source of sources) active.push(openRoute(adapter, source, playAudio));
   } catch (error) {
     close();
     throw error;
