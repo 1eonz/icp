@@ -24,13 +24,15 @@ const beginOpenedMedia = (owner, param, cid) => {
 };
 
 /**
- * 播放器为空时，组呼 1006 的讲话人允许只有采集器，保留连接供 1011 放权后接收下行。
+ * 播放器为空时，组呼 1006 的讲话人允许只有采集器。若开通期间已收到 1012，则两端均空，只等下次 1011。
  * 其余空结果视为失败。等待期间断链可能先清过一次，被迟到创建流程补登记的采集器仍需退出。
  */
 const keepCaptureOnly = (state, owner, cid) => {
   const cancelled = owner.busnessType === 'audioAndVideo' && owner.skipDecoderStart && owner.closedByRelease;
   const entry = cancelled ? undefined : _mediaWssMap.get(cid);
-  if (entry?.connect === owner && state.link === owner && entry.capture && owner.readyState === 1) return true;
+  if (entry?.connect === owner && state.link === owner && owner.readyState === 1) {
+    if (entry.capture || openingVoiceControls.get(owner)?.role === null) return true;
+  }
   const expired = entry?.connect === owner && owner.readyState !== 1;
   // 采集器或宿主日志抛错时仍要执行后续归还步骤。清完后同步抛回第一处异常，保留原回调的错误语义。
   icpMediaLifecycle.finishMediaCleanup([
@@ -64,6 +66,8 @@ const completeOpenedMedia = (state, owner, param, config, player) => {
     retireConnectedMedia(state, owner, owner.cid, icpClosingLinks, owned);
   });
   if (!mounted) return;
+  // 原 1/2 号初始化和挂载全部成功后，才允许向本代线程投递提前到达的透传指令。
+  if (openingMediaSubscriptions.has(owner)) applyOpeningSubscription(owner);
   cloudICP.util.log(undefined, { logLevel: 'info', logMsg: 'video player mount over.' });
   const time = cloudICP.util.getCurrentDate();
   if (

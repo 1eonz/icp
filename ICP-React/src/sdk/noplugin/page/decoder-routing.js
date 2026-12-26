@@ -29,7 +29,8 @@ const routeDecoderMessage = (link, event, pageId) => {
     case ACTION_MSG_TYPE.DATA_TYPE.AUDIO_DATA: {
       // 透传回调可能改写数据或同步挂断。先保留本批听众，交给外部的是一份独立副本。
       const listeners = icpMediaLifecycle.capturePcmListeners(link);
-      if (data.cid) notifyDecodedMedia(data.cid, 'PCM', new Uint8Array(data.start));
+      // 114 未开启透传时省略 cid。原请求可以带数字 0，不能把它当成未订阅，也不把编号转换成字符串。
+      if (data.cid != null) notifyDecodedMedia(data.cid, 'PCM', new Uint8Array(data.start));
       if (!link.closedByRelease) icpMediaLifecycle.playDecodedPcm(link, listeners, data);
       break;
     }
@@ -67,12 +68,7 @@ const routeDecoderMessage = (link, event, pageId) => {
   }
 };
 
-/** 多窗口的透传订阅优先使用函数表，未登记时仍投递旧 MSPNotify 分支。 */
+/** 保留原应用层编号、格式和同步时机。订阅者已移除时不再访问不存在的旧事件表。 */
 const notifyDecodedMedia = (cid, format, data) => {
-  const event = { eventName: 'onMediaNotify', rsp: '0', value: { cid, format, data } };
-  if (cloudICP.config.mode.includes('explore_more') && typeof funcMap[mediadataFuncId] === 'function') {
-    funcMap[mediadataFuncId](event);
-  } else {
-    cloudICP.dispatch.event.EVENT_LIST.MSPNotify.onMediaNotify(event);
-  }
+  deliverMediaNotice({ eventName: 'onMediaNotify', rsp: '0', value: { cid, format, data } });
 };

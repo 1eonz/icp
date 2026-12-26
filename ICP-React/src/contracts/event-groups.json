@@ -149,7 +149,10 @@
     "OnHideVideoWindowResult": false,
     "OnWindowOnTopResult": false,
     "OnWindowDragEnableResult": false,
-    "OnWindowShowBorderResult": false
+    "OnWindowShowBorderResult": false,
+    "OnSendToDTMFResult": false,
+    "OnSetMediaModeResult": false,
+    "onMediaNotify": false
   },
   "AINotify": {
     "OnAIAbstract": false,

@@ -40,6 +40,8 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
   let disposed = false;
   const releases = createUmpReleases();
   const publish = (changes: Partial<typeof state>) => {
+    // 主从标签都可能先登出、再收到迟到包。登录状态每次切换都要清空批次，避免把旧包记到下一会话。
+    if (changes.isLoggedIn !== undefined && state.isLoggedIn !== changes.isLoggedIn) observeApi?.resetMedia();
     state = { ...state, ...changes };
     report?.({ kind: 'state', state });
   };
@@ -60,6 +62,8 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
   /** 局部模块断线仍要向日志分发。只有确认会话结束时才撤销延迟释放并清空登录态。 */
   function notify(name: string, data: Fields) {
     if (disposed) return;
+    // 退出后旧播放器的最后一次事件不能写入登录页，尤其不能误报新账号的设备授权失败。
+    if (name === 'onMediaNotify' && !state.isLoggedIn) return;
     const cid = fields(data.value).cid;
     if (cid != null && (name === 'OnCallRelease' || name === 'OnDialOutFailure')) releases.cancel(String(cid));
     if (endsSession(name, data)) {
@@ -88,7 +92,7 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
       return;
     }
     if (!observeApi) {
-      observeApi = subscribeEvents((config) => events.register?.(config), notify);
+      observeApi = subscribeEvents((config) => events.register?.(config), notify, 'sdk', env?.mode);
     }
     publish({ status: 'ready', isLoggedIn: state.isLoggedIn || Boolean(inherited && data.rsp === '0') });
   }
@@ -205,6 +209,7 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
       releases.cancel();
       window.clearTimeout(guard);
       legacy.myWorker?.port.removeEventListener('message', onLifecycle);
+      observeApi?.close();
       observeApi = undefined;
       report = undefined;
       // 原 SDK 负责 beforeunload 的页面注销。此处不能登出、关闭共享端口或终止其它标签使用的线程。

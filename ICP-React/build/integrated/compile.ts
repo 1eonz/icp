@@ -161,6 +161,12 @@ export async function compileIntegrated() {
       // 页端仅在会议窗口缺省时保持比例。监控异常关闭后只允许重用实挂节点，避免关窗后再次建链。
       'conference-default-contain',
       'monitor-recovery-mounted-container',
+      // 透传沿用原 122 和 114/124。多窗口识别公开持续订阅，组呼换权不丢订阅，压缩回调按下行格式标记。
+      'media-event-subscription',
+      'compressed-video-format',
+      // 控制和设备授权可能早于通话登记。只在本代处理开通取消、换权、失败通知及收包线程本地退出。
+      'opening-call-controls',
+      'local-input-and-receiver-failure',
       // 仅在有视频的异常连接首次报错或关闭时记录接收与转交间隔，不增加内部事件或改变重拨判断。
       'interrupted-video-input-log',
       // 127 投递抛错时保留原队首，等下一次输入再尝试，避免没有数据时零延时空转。

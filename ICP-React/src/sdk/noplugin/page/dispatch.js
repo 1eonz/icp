@@ -55,29 +55,51 @@ ICP_Dispatch_Util.prototype.startMedia = async function (params) {
   }
 };
 
+/** 音视频采集仅对外报告设备错误类别或 SDK 固定提示。未知错误用业务提示，不能带出设备名、地址或异常正文。 */
+function captureFailureReason(error, message, fallback) {
+  switch (error?.name) {
+    case 'NotAllowedError':
+      return '用户拒绝访问媒体设备';
+    case 'NotFoundError':
+      return '未找到指定的媒体设备';
+    case 'OverconstrainedError':
+    case 'ConstraintNotSatisfiedError':
+      return '无法满足指定的媒体约束';
+  }
+  if (message === '资源文件加载失败') return message;
+  return fallback;
+}
+
 /**
- * 复用原 3003/3006 容器缺失时的页面失败通知。调用方只传当前媒体的编号、固定原因和适用的窗口，
- * 不向服务器上报，不生成新的消息号，不消费一次性操作回执。上级可以在回调内决定关闭或重新开通。
- * 优先使用多窗口持续订阅，其次才尝试旧事件表。宿主回调抛错也不能再走第二条路或打断资源释放。
+ * 透传和失败通知都用原 MSPNotify 持续订阅。.090 的公开 register 先写 eventType + eventName，
+ * sendMsg2ShareWorker 就不会再分配数字编号。每包重新取当前登记，避免换回调后继续向旧订阅者交付。
+ * 旧数字键优先，其次为公开字符串键和旧事件表。同步调用最多一次，未登记返回 false，不影响本地播放。
+ */
+function deliverMediaNotice(event) {
+  if (cloudICP.config.mode.includes('explore_more') && typeof funcMap !== 'undefined') {
+    const id =
+      typeof mediadataFuncId !== 'undefined' && typeof funcMap[mediadataFuncId] === 'function'
+        ? mediadataFuncId
+        : 'MSPNotifyonMediaNotify';
+    if (typeof funcMap[id] === 'function') {
+      funcMap[id](event);
+      return true;
+    }
+  }
+  const legacy = cloudICP.dispatch.event?.EVENT_LIST?.MSPNotify;
+  if (typeof legacy?.onMediaNotify !== 'function') return false;
+  legacy.onMediaNotify(event);
+  return true;
+}
+
+/**
+ * 沿用原 3003/3006 页面失败通知。只传本路编号、固定原因和适用的窗口，不生成信令或消费操作回执。
+ * 上级可以同步关闭或重开。回调抛错时不再调用另一份登记，也不能打断本路的资源释放。
  */
 function notifyLocalMediaFailure(value) {
-  const event = { eventName: 'onMediaNotify', rsp: '-1', value };
   try {
-    if (cloudICP.config.mode.includes('explore_more')) {
-      // .090 的 event.register 在发送前已经写入 eventType + eventName，部分宿主因此不会进入
-      // 分配数字编号的分支。保留原编号优先级，字符串登记只作补充，同一失败绝不重复投递。
-      const id =
-        typeof mediadataFuncId !== 'undefined' && typeof funcMap[mediadataFuncId] === 'function'
-          ? mediadataFuncId
-          : 'MSPNotifyonMediaNotify';
-      if (typeof funcMap[id] === 'function') {
-        funcMap[id](event);
-        return;
-      }
-    }
-    const onMediaNotify = cloudICP.dispatch.event?.EVENT_LIST?.MSPNotify?.onMediaNotify;
-    if (typeof onMediaNotify === 'function') onMediaNotify(event);
-    else console.warn('[onMediaNotify] 未登记媒体失败回调，cid=', value.cid);
+    if (!deliverMediaNotice({ eventName: 'onMediaNotify', rsp: '-1', value }))
+      console.warn('[onMediaNotify] 未登记媒体失败回调，cid=', value.cid);
   } catch {
     console.warn('[onMediaNotify] 上级媒体失败回调异常，cid=', value.cid);
   }

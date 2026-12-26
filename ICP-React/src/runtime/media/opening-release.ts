@@ -16,7 +16,7 @@ interface Link {
   /** 仅在建链已取消，且尚未投递编解码初始化时标记。组合候选跳过启动并直接回收闲置解码线程。 */
   skipDecoderStart?: boolean;
   /** 由组合候选或隔离测试在异步边界调用，原运行文件不识别此属性。 */
-  checkOpening?: (capture?: Capture, phase?: 'wait' | 'commit', preview?: Preview) => boolean;
+  checkOpening?: (capture?: Capture | null, phase?: 'wait' | 'commit', preview?: Preview) => boolean;
   onclose?: (event: unknown) => void;
   onerror?: (event: unknown) => void;
 }
@@ -151,7 +151,9 @@ export function installOpeningRelease(
           capture?.stop();
           return false;
         }
-        if (capture) entry.capture = capture;
+        // 组呼授权期间换权时，旧采集由原处理器接回并立即停止。显式 null 才移交，普通复查不改变归属。
+        if (voice && capture === null) entry.capture = undefined;
+        else if (capture) entry.capture = capture;
         // 保留原入口没有标明阶段时的延后释放语义。语音处理器不会收到视频等待点。
         if (video && phase) entry.videoWaiting = phase === 'wait';
         if (video && preview) entry.preview = preview;
@@ -178,7 +180,7 @@ export function installOpeningRelease(
         (player) => {
           delete connection.checkOpening;
           if (opening.get(cid) !== entry) return;
-          // 只有本次连接、同一采集器已登记的 1006 能保留空播放器。点呼仍必须返回下行实例。
+          // 只保留本代已登记的 1006 讲话人或明确放权的空闲组呼。点呼仍必须返回下行实例。
           const captureOnly =
             voice &&
             String(params.rsp) === '1006' &&

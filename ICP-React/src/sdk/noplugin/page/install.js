@@ -1,6 +1,6 @@
 /**
  * 等原型全部登记后再安装建链与提前释放保护。只接管既有多窗口免插件模式，不替换其它模式的入口。
- * 1006 只有采集器时也可以建链成功，必须同时核对连接、采集器和当前通话表记录。
+ * 1006 只有采集器或已收到无人占权时也可建链成功，必须同时核对连接、话权和当前通话表记录。
  */
 icpMediaLifecycle.bindMediaOpening(
   ICPSDK_Dispatch_NoPlugin.prototype,
@@ -9,9 +9,10 @@ icpMediaLifecycle.bindMediaOpening(
   () => typeof cloudICP !== 'undefined' && cloudICP?.config?.mode === 'explore_more',
   (cid, link, capture) => {
     const item = _mediaWssMap.get(cid);
-    return (
-      !!capture && item?.capture === capture && item.connect === link && link.readyState === 1 && !link.closedByRelease
-    );
+    if (item?.connect !== link || link.readyState !== 1 || link.closedByRelease) return false;
+    if (capture) return item.capture === capture;
+    // 只承认原 1006 在登记前已被 1012 撤销的空闲组呼，不放宽其它空播放器失败判定。
+    return openingVoiceControls.get(link)?.role === null && item.capture === null && item.player === null;
   },
 );
 
@@ -64,9 +65,9 @@ function installMediaSession(local, ...args) {
     // 断线后尚无播放器的窗口也要响应原编号。撤销查询和所有后续尝试，保留正常业务挂断的唯一入口。
     cancelMediaRecovery(cid);
     const pending = icpConnectingMedia.get(cid);
-    if (pending?.monitorRequest && pending.openedAt == null && !pending.closedByRelease) {
-      // 收包线程仍在等待握手，尚未创建播放器。按本代连接立即关闭，正常的 onclose 会清理等待表，
-      // 不必等到 60 秒兜底，也不能在已经取消的窗口中重新启动解码器。
+    if (pending && pending.openedAt == null && !pending.closedByRelease) {
+      // 组呼、点呼和会议也可能先挂断、后握手。只关闭本代，迟到的 open 不能重发回执或申请设备。
+      // 已经打开的连接仍由原等待表区分授权、播放器登记和挂载，不能抢先销毁正在构造的对象。
       closeRecoveryLink(pending);
       return;
     }

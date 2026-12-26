@@ -72,6 +72,8 @@ ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_3003_3006 = async function (_medi
       if (_mediaSDKServerWs.checkOpening?.(undefined, 'wait') === false) return null;
     }
     console.log('创建播放器时间戳:\t', Date.now());
+    // 内置采集器在 init 结算前调用 onError。仅保留本次可公开的原因，等确认连接仍有效再通知。
+    let captureFailure = '视频采集初始化失败';
     VideoCapture = new window.VideoCapture({
       // 设置语言为中文
       lang: 'zh',
@@ -87,9 +89,10 @@ ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_3003_3006 = async function (_medi
         downloadPCMAndH265: sessionStorage.getItem('isDebug') == 1 ? true : false,
         rtpARMDataChunks: sessionStorage.getItem('isDebug') == 1 ? true : false,
       },
-      // 处理错误
+      // 运行中也可能报告设备错误。不能由此直接推断初始化失败或释放下行播放器。
       onError: (message, error) => {
-        console.error('采集错误:', message, error);
+        captureFailure = captureFailureReason(error, message, '视频采集初始化失败');
+        console.error('采集错误:', captureFailure);
       },
       // 处理成功
       onSuccess: (message) => {
@@ -119,7 +122,7 @@ ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_3003_3006 = async function (_medi
     icpMediaLifecycle.bindCaptureSendGate(VideoCapture, value['cid'], _mediaWssMap);
     // 初始化并开始采集
     if (_mediaSDKServerWs.checkOpening?.() === false) return null;
-    await VideoCapture.init({
+    const initialized = await VideoCapture.init({
       // 无摄像头设备时可通过 cloudICP.config.enableFakeCamera=true 声明外部注入了虚拟视频源（demo 模拟摄像头）
       video:
         opt == 'audioAccept'
@@ -144,7 +147,17 @@ ICPSDK_Dispatch_NoPlugin.prototype.hanndleData_3003_3006 = async function (_medi
     });
 
     if (_mediaSDKServerWs.checkOpening?.() === false) return null;
-    VideoCapture.start();
+    // 内置 init 明确失败或浏览器不支持时保留下行；旧包装成功时可不返回值，抛错仍交给原开通回滚。
+    if (initialized === false || VideoCapture.ifEnvironmentOk === false) {
+      const desc = VideoCapture.ifEnvironmentOk === false ? '浏览器不支持 getUserMedia API' : captureFailure;
+      const notice = { cid: value.cid, desc };
+      if (playerContainerID != null) notice.playerContainerID = playerContainerID;
+      notifyLocalMediaFailure(notice);
+      // 上级可同步挂断或重用同号。此时不能再为旧通话申请解码器或挂载画布。
+      if (_mediaSDKServerWs.checkOpening?.() === false || _mediaSDKServerWs.closedByRelease) return null;
+    } else {
+      VideoCapture.start();
+    }
   }
   // 初始化 MspPlayer
   mspPlayConfig.containerBox = playerContainerID;

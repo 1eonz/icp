@@ -123,7 +123,8 @@ export default function Editor({
   // 离线多窗口查询后，先展示可以执行的下一步。调试人员仍可直接修改原 JSON 并再次发送。
   const guideDevices = hasDevices && canLocateCamera(state);
   const allowed = entry.sample.modes.includes(state.mode);
-  const events = eventsFor(entry);
+  // 二次拨号和透传开关的事件随模式而异。工作台展示与实际登记共用同一模式判断。
+  const events = eventsFor(entry, state.mode);
   const simple = quick && !advanced;
   // 已在本格通话时，优先突出实际结束动作。仍保留重复调用入口，便于按旧版复现容器冲突的回执。
   const emphasizeStop = simple && !!showStop && canLocateCamera(state);
@@ -241,6 +242,11 @@ export default function Editor({
       </div>
       {monitor && advanced && (
         <p className={styles.info}>本次以 JSON 中的号码和容器为准。更换设备后可点击「按快捷参数重填」。</p>
+      )}
+      {!mock && state.profile === 'sdk' && method === 'device.sendDTMF' && state.mode === 'explore_more' && (
+        <p className={styles.info}>
+          当前免插件版即使没有可用录音器也可能返回成功，连续拨号可能返回 -4。请核实对端是否收到按键。
+        </p>
       )}
       {(phone || conference) && (
         <p className={styles.info}>

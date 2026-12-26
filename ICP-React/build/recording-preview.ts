@@ -20,7 +20,8 @@ type RecordingSdk = { resources: ReadonlyMap<string, Buffer>; id: string };
 function disableReplayCapture(script: string) {
   const debug = "sessionStorage.getItem('isDebug')";
   const log = "sessionStorage.getItem('isLog')";
-  if (script.split(debug).length - 1 !== 22 || script.split(log).length - 1 !== 2)
+  // 1006 与 1011 复用采集和播放构造入口，合并了四处重复读取。仍逐一核准其余开关数量再全部禁用。
+  if (script.split(debug).length - 1 !== 18 || script.split(log).length - 1 !== 2)
     throw new Error('回放页调试开关位置发生变化');
   const local = script.replaceAll(debug, '0').replaceAll(log, 'null');
   new Script(local);

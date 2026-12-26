@@ -1,8 +1,9 @@
 /** 原生 SDK 薄适配。只调用原来的 dispatch，不实现服务器、MSP、媒体或跨标签协议。 */
-import { fields, type Action, type Fields } from '@/contracts/runtime';
+import { fields, type Action, type Fields, type Mode } from '@/contracts/runtime';
 import type { ApiEntry, DemoProfile } from '@/contracts/mock';
 import { eventsFor } from '@/contracts/events';
 import type { SdkInstance } from './loader';
+import { createMediaSummary } from './media-summary';
 
 export const lifecycleEvents = [
   ['VoiceNotify', 'OnDialOutProceeding'],
@@ -35,12 +36,16 @@ export function subscribeEvents(
   register: Register,
   notify: (name: string, data: Fields) => void,
   profile: DemoProfile = 'sdk',
+  mode?: Mode,
 ) {
   const registered = new Set<string>();
+  const media = createMediaSummary((summary) => notify('onMediaNotify', summary));
   function observe(eventType: string, eventName: string) {
     const key = eventType + eventName;
     if (registered.has(key)) return;
-    register({ eventType, eventName, callback: (data: unknown) => notify(eventName, fields(data)) });
+    // 公开媒体回调可能复用同一个事件对象。绝不把它或底层视图交给 React 日志和通话状态。
+    const callback = eventName === 'onMediaNotify' ? media.receive : (data: unknown) => notify(eventName, fields(data));
+    register({ eventType, eventName, callback });
     registered.add(key);
   }
   for (const [type, name] of lifecycleEvents) {
@@ -48,12 +53,15 @@ export function subscribeEvents(
     if (profile === 'ump' && name === 'OnModifyPasswordNotify') continue;
     observe(type, name);
   }
-  return (entry: ApiEntry) => {
-    for (const event of eventsFor(entry)) {
+  // 免插件来电可能先于主动业务调用。只监听页面失败和用户明确开启后的数据，不主动调用透传开关。
+  if (profile === 'sdk' && mode === 'explore_more') observe('MSPNotify', 'onMediaNotify');
+  function watch(entry: ApiEntry) {
+    for (const event of eventsFor(entry, mode)) {
       if (profile === 'ump' && !event.forwardedByUmp) continue;
       observe(event.eventType, event.eventName);
     }
-  };
+  }
+  return Object.assign(watch, { resetMedia: media.reset, close: media.close });
 }
 
 /**

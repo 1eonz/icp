@@ -9,8 +9,10 @@ function publishCompressedFrame(bytes, frametype) {
   }
   if (g_getMediaDataJson && (g_getMediaDataJson.dataType == '1' || g_getMediaDataJson.dataType == '2')) {
     const data = new Int8Array(bytes);
-    // 透传格式沿用旧 videoFormat 的比较规则，不将 videoPtType 的数字语义悄悄带入旧回调。
-    const format = mspPlayConfig.videoFormat == 102 ? 'H264' : 'H265';
+    // 3003/3006 传入的是编码名 'h264' / 'h265'，旧宿主也会直接传数字或字符串负载编号。
+    // 只识别这两种已知写法，保持旧枚举和压缩字节不变，不能把会议中某个摄像头的编码当作下行格式。
+    const videoFormat = mspPlayConfig.videoFormat;
+    const format = videoFormat === 'h264' || videoFormat == 102 ? 'H264' : 'H265';
     self.postMessage(
       { type: ACTION_MSG_TYPE.DATA_TYPE.CALLBACK_VIDEO_STREAM_DATA, data, cid: g_getMediaDataJson.cid, format },
       [data.buffer],

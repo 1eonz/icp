@@ -16,23 +16,25 @@ ICPSDK_Dispatch_NoPlugin.prototype.stopAllRingtones_wrequst = function () {
   }
 };
 
-/** 按旧 cid 查找当前采集器，未登记时不影响同一页面的其他呼叫。 */
+/** 组呼 1012 与半双工停麦使用原类型 cid，已收到建链但尚未登记时也要撤销本路的开麦。 */
 ICPSDK_Dispatch_NoPlugin.prototype.stopCaptureByCid_wrequst = function (value) {
   if (!value || !_mediaWssMap || typeof _mediaWssMap.has !== 'function') {
     console.warn('[stopCaptureByCid] 参数错误或 _mediaWssMap 不存在');
     return;
   }
-  const cid = value.value || value;
+  const cid = value.value ?? value;
   if (_mediaWssMap.has(cid)) {
     const mediaObj = _mediaWssMap.get(cid);
-    mediaObj?.connect?.cancelVoiceOpening?.();
-    if (mediaObj && mediaObj.capture) {
-      mediaObj.capture.stop();
+    // 36 来自组呼放权和半双工停麦，不能停掉已复用同号的视频点呼或会议的音视频采集。
+    if (mediaObj?.type === 'audioAndVideo') return;
+    // 临时抢权和原麦可能同时存在。先封住旧上行再分别停止，保留本路实例供 2045 复用。
+    if (mediaObj) withdrawVoiceInput(mediaObj);
+    if (mediaObj?.capture) {
       console.log('[stopCaptureByCid] 停止并清除采集设备：', cid);
     } else {
       console.warn('[stopCaptureByCid] 找不到 capture 对象：', cid);
     }
-  } else {
+  } else if (!changeOpeningVoice(cid)) {
     console.warn('[stopCaptureByCid] cid 不存在于 _mediaWssMap：', cid);
   }
 };

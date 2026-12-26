@@ -56,6 +56,10 @@ interface Plan {
   intervalSeconds: number;
   monitor: ApiEntry;
   release: ApiEntry;
+  /** 同步回执可能在 invoke 返回操作号之前要求停止。等登记本路后立即释放，不遗漏在途成员。 */
+  invoking?: boolean;
+  stopAfterInvoke?: boolean;
+  stopReason?: string;
 }
 
 /** 一个页面仅持有一份计划。低频进度并入会话快照，不额外注册 SDK 事件。 */
@@ -111,11 +115,17 @@ export class VideoPolling {
     return this.session.getSnapshot().calls.filter((call) => this.ids.has(call.id));
   }
 
+  /** 外部订阅可以在发布状态时同步停止、登出或重启。原操作栈不再调度，避免覆盖新一代的释放定时器。 */
+  private publishProgress(next: PollState) {
+    const generation = this.generation;
+    this.publish(next);
+    return this.plan && generation === this.generation;
+  }
+
   /** 新一轮只从已清空的挂载点开始。每次调度只发一路，避免同时实例化多份解码器。 */
   private begin(cycle: number) {
     this.ids.clear();
-    this.publish({ ...idlePoll, phase: 'starting', cycle, message: '逐路启动中' });
-    this.launch();
+    if (this.publishProgress({ ...idlePoll, phase: 'starting', cycle, message: '逐路启动中' })) this.launch();
   }
 
   /** 复用旧页面的短参数。嵌套 mode 为窗口选项，全局模式仍是 explore_more。
@@ -124,26 +134,44 @@ export class VideoPolling {
   private launch = () => {
     const plan = this.plan!;
     const index = this.ids.size;
-    const id = this.session.invoke(plan.monitor, {
-      to: plan.targets[index],
-      playerContainerID: pollHosts[index],
-      monitorParam: {
-        fmt: plan.format,
-        mute: '0',
-        confirm: '0',
-        camera: '0',
-        mode: 'wssflow',
-        videooffer: '3',
-        videoResizeMode: 0,
-      },
-    });
-    if (this.plan !== plan) return;
-    if (!id) {
+    const target = plan.targets[index]!;
+    const host = pollHosts[index]!;
+    const state = this.session.getSnapshot();
+    if (state.status !== 'ready' || !state.isLoggedIn || state.authBusy || state.mode !== 'explore_more')
+      return this.block('登录或运行状态已变化，请检查后停止轮巡');
+    // 一秒错峰和轮次清理之间，普通监控、电话、会议或旧播放器都可能先占用资源。
+    // 只查下一格和关联目标，不能把本轮已播放的窗口视作冲突，更不能代替其它业务挂断。
+    const occupied = state.calls.some(
+      (call) => isActive(call) && (call.preview || call.target === target || call.container === host),
+    );
+    if (occupied || !this.free([host])) {
+      plan.stopReason = '目标或窗口已被占用，轮巡已停止';
       this.release(false);
       return;
     }
-    this.ids.add(id);
-    this.publish({ ...this.session.getSnapshot().poll, launched: this.ids.size });
+    let id: string | undefined;
+    plan.invoking = true;
+    try {
+      id = this.session.invoke(plan.monitor, {
+        to: target,
+        playerContainerID: host,
+        monitorParam: {
+          fmt: plan.format,
+          mute: '0',
+          confirm: '0',
+          camera: '0',
+          mode: 'wssflow',
+          videooffer: '3',
+          videoResizeMode: 0,
+        },
+      });
+    } finally {
+      plan.invoking = false;
+    }
+    if (this.plan !== plan) return;
+    if (id) this.ids.add(id);
+    if (!id || plan.stopAfterInvoke) return this.release(false);
+    if (!this.publishProgress({ ...this.session.getSnapshot().poll, launched: this.ids.size })) return;
     if (this.ids.size < plan.targets.length) return this.schedule(staggerMs, this.launch);
     this.deadline = performance.now() + replyWaitMs;
     this.awaitReplies();
@@ -155,28 +183,35 @@ export class VideoPolling {
     const left = this.deadline - performance.now();
     if (pending && left > 0) return this.schedule(Math.min(checkMs, left), this.awaitReplies);
     this.deadline = performance.now() + this.plan!.intervalSeconds * 1000;
-    this.publish({
+    const current = this.publishProgress({
       ...this.session.getSnapshot().poll,
       phase: 'running',
       message: pending ? '部分回执超时' : '轮巡中',
     });
-    this.countDown();
+    if (current) this.countDown();
   };
 
   /** 按预定结束时间更新整秒显示，避免多次短暂停顿不断延后释放。 */
   private countDown = () => {
     const left = this.deadline - performance.now();
     if (left <= 0) return this.release(true);
-    this.publish({ ...this.session.getSnapshot().poll, remainingSeconds: Math.ceil(left / 1000) });
-    this.schedule(Math.min(1000, left), this.countDown);
+    const current = this.publishProgress({
+      ...this.session.getSnapshot().poll,
+      remainingSeconds: Math.ceil(left / 1000),
+    });
+    if (current) this.schedule(Math.min(1000, left), this.countDown);
   };
 
   /** 释放期间点击停止只撤销下一轮。超时后允许手动复查，已有请求仍由会话层去重。 */
   stop = () => {
     if (!this.plan) return;
+    if (this.plan.invoking) {
+      this.plan.stopAfterInvoke = true;
+      return;
+    }
     const { poll } = this.session.getSnapshot();
     if (poll.phase === 'releasing') {
-      this.publish({ ...poll, restart: false });
+      if (poll.restart) this.publish({ ...poll, restart: false });
       return;
     }
     this.release(false);
@@ -187,10 +222,13 @@ export class VideoPolling {
     this.generation++;
     clearTimeout(this.timer);
     const { poll } = this.session.getSnapshot();
-    this.publish({ ...poll, phase: 'releasing', restart, remainingSeconds: 0, message: '等待释放事件' });
+    if (!this.publishProgress({ ...poll, phase: 'releasing', restart, remainingSeconds: 0, message: '等待释放事件' }))
+      return;
     const plan = this.plan!;
-    for (const call of this.members()) this.session.stop(call, plan.release);
-    if (this.plan !== plan) return;
+    for (const call of this.members()) {
+      this.session.stop(call, plan.release);
+      if (this.plan !== plan) return;
+    }
     this.deadline = performance.now() + releaseWaitMs;
     this.awaitRelease();
   }
@@ -201,7 +239,7 @@ export class VideoPolling {
       if (performance.now() >= this.deadline) return this.block('释放未确认，请检查通话事件');
       return this.schedule(checkMs, this.awaitRelease);
     }
-    this.publish({ ...this.session.getSnapshot().poll, message: '等待播放器清理' });
+    if (!this.publishProgress({ ...this.session.getSnapshot().poll, message: '等待播放器清理' })) return;
     this.deadline = performance.now() + cleanupWaitMs;
     this.schedule(checkMs, this.awaitCleanup);
   };
@@ -214,8 +252,9 @@ export class VideoPolling {
     }
     const { poll } = this.session.getSnapshot();
     if (poll.restart) return this.begin(poll.cycle + 1);
+    const message = this.plan?.stopReason || '已停止';
     this.reset();
-    this.publish({ ...idlePoll, message: '已停止' });
+    this.publish({ ...idlePoll, message });
   };
 
   /** 异常时保留操作号和释放入口，不再自动执行任何打开或释放动作。 */

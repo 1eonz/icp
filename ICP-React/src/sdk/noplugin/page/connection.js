@@ -6,7 +6,7 @@
 /** 视频先把两端分别交给收包和解码线程，再发送建链消息。只有音频时无解码线程、无 MessageChannel。 */
 const startMediaTransport = (state, param, type, target, hanndleData) => {
   const { channel, rtpHandleWorker, videoDecodeWorker } = state.link;
-  if (canRetryMonitorHandshake(state.link)) {
+  if (cloudICP.config?.mode === 'explore_more') {
     // 这里处理收包 Worker 本身的致命异常。脚本未加载时没有套接字，开通后未捕获异常又会让
     // transport.js 自行退出，两种情况都可能收不到 close。普通 WebSocket error 仍由 8 和 7 先后处理。
     // 必须核对线程对象。上级主动停止或同号换代后，迟到异常不得替新连接发起重建或释放。
@@ -14,8 +14,21 @@ const startMediaTransport = (state, param, type, target, hanndleData) => {
       const owner = state.link;
       if (!owner || owner.closedByRelease || owner.rtpHandleWorker !== rtpHandleWorker) return;
       error.preventDefault?.();
-      const localFailure = state.opened ? 'rtp-worker-exit' : 'rtp-worker-load';
-      owner.onclose({ cid: owner.cid, localFailure });
+      if (canRetryMonitorHandshake(owner)) {
+        const localFailure = state.opened ? 'rtp-worker-exit' : 'rtp-worker-load';
+        owner.onclose({ cid: owner.cid, localFailure });
+        return;
+      }
+      // 其它业务或已关闭重建的监控只能在本机收尾。沿用本地主动关闭标记，不把线程异常当成
+      // 服务器断线去查通话、释放或重拨。清理回调可能同步换代，不能把错误通知给同号的新路。
+      const cid = owner.cid;
+      try {
+        closeRecoveryLink(owner);
+      } finally {
+        if (!hasNewMediaConnection(cid)) {
+          notifyLocalMediaFailure({ cid, desc: state.opened ? '媒体收包线程异常退出' : '媒体收包线程加载失败' });
+        }
+      }
     };
   }
   if (channel) {

@@ -1,17 +1,20 @@
 /** 停止振铃与发送双音多频信号。保留原业务应答与错误码，声音设备能力由相邻模块处理。 */
 ICPSDK_Dispatch_NoPlugin.prototype.stopAllRingingAndCloseConnections_wrequst = function () {
-  // 停止所有振铃
+  // 先对铃声、重建、握手、授权和已登记话路一起取快照。任何 stop 都可能同步重开同号通话，
+  // 不能在执行到下一路时才按 cid 查找并无条件关闭新一代。
+  const steps = [];
   if (Array.isArray(ringingList)) {
-    // 关闭会同步从列表移除，遍历快照以免跳过相邻铃声。
-    ringingList.slice().forEach((item) => {
-      if (item?.cid != null) {
+    for (const item of ringingList) {
+      if (item?.cid == null) continue;
+      steps.push(() => {
+        if (!ringingList.includes(item)) return;
         cloudICP.dispatch.noplugin.closeRingtone(item.cid);
         cloudICP.dispatch.util.log(undefined, {
           logLevel: 'info',
           logMsg: '[stopAllRingingAndCloseConnections] 停止振铃:' + item.cid,
         });
-      }
-    });
+      });
+    }
   } else {
     cloudICP.dispatch.util.log(undefined, {
       logLevel: 'warn',
@@ -19,28 +22,30 @@ ICPSDK_Dispatch_NoPlugin.prototype.stopAllRingingAndCloseConnections_wrequst = f
     });
   }
 
-  // 断线与重试之间没有播放器，正在握手的监控也还没有进入正式表。一键关闭必须同时覆盖这两段。
-  const cidSet = new Set(icpMediaRecoveries.keys());
-  for (const [cid, link] of icpConnectingMedia) {
-    if (link.monitorRequest) cidSet.add(cid);
-  }
+  // 未登记时通过建链实例或重建任务识别归属，已登记的共享窗口还要区分每一个通话表项。
+  const ownerOf = (cid) => icpConnectingMedia.get(cid) ?? _mediaWssMap?.get(cid) ?? icpMediaRecoveries.get(cid);
+  const cids = new Set([...icpMediaRecoveries.keys(), ...icpConnectingMedia.keys()]);
   if (_mediaWssMap && typeof _mediaWssMap.forEach === 'function') {
-    _mediaWssMap.forEach((value, key) => {
-      cidSet.add(key);
-    });
+    _mediaWssMap.forEach((_, cid) => cids.add(cid));
   } else {
     cloudICP.dispatch.util.log(undefined, {
       logLevel: 'warn',
       logMsg: '[stopAllRingingAndCloseConnections] _mediaWssMap 不存在或不支持 forEach',
     });
   }
-  for (let cid of cidSet) {
-    cloudICP.dispatch.noplugin.closeMspPlayerAndDom(cid);
-    cloudICP.dispatch.util.log(undefined, {
-      logLevel: 'info',
-      logMsg: '[stopAllRingingAndCloseConnections] 释放业务cid(' + cid + ')资源, 关闭连接websocket!',
+  for (const cid of cids) {
+    const owner = ownerOf(cid);
+    steps.push(() => {
+      if (!owner || ownerOf(cid) !== owner) return;
+      cloudICP.dispatch.noplugin.closeMspPlayerAndDom(cid);
+      cloudICP.dispatch.util.log(undefined, {
+        logLevel: 'info',
+        logMsg: '[stopAllRingingAndCloseConnections] 释放业务cid(' + cid + ')资源, 关闭连接websocket!',
+      });
     });
   }
+  // 某一路宿主回调失败仍须停止其它音视频。所有步骤结束后保留第一处同步异常交给原调用方。
+  icpMediaLifecycle.finishMediaCleanup(steps);
   cloudICP.dispatch.util.log(undefined, { logLevel: 'info', logMsg: '[stopAllRingingAndCloseConnections] 完成' });
 };
 
