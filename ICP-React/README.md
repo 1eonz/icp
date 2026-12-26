@@ -34,6 +34,8 @@ npm run preview:integrated
 
 打开[多窗口工作台](http://127.0.0.1:4517/sdk/multi/index.html)查看参数、发起调用并观察回执和后续事件。第一次可以先打开[离线演示](http://127.0.0.1:4517/sdk/multi/index.html?demo=1)，等首路显示“首绘”后选“园区大道”并点“开始监控”。两格都出图后释放窗口 2，观察窗口 1 仍在播放。该页使用模拟业务与校准图，适合熟悉步骤。要检查 SDK 实际媒体路径，在[监控模拟器](http://127.0.0.1:4517/sdk/multi/mock-monitor.html)选择「打包产物链」。独立 [UMP](http://127.0.0.1:4517/ump/standalone/index.html) 仍用原件。普通 `npm run dev` 和 `npm run preview` 保留锁定运行件。调试结束先停止媒体，关闭同源标签，再用 Ctrl+C 停止本地服务。
 
+使用原版 SDK 联调时，多窗口免插件握手成功后工作台即登记 `MSPNotify.onMediaNotify`，不会自动开启透传。需要检查实际数据时，对已建立的通话显式调用 `device.setMediaMode`。插件模式还会监听 `OnSetMediaModeResult`。工作台每秒汇总各格式的通知次数，`typedBytes` 只计能确认的二进制长度。失败立即单列，原始字节、设备和通话编号不进入这份摘要。本地采集失败后下行仍可能正常，请分别观察数据与通话释放。见[检视与验证](../docs/validation.md#跨业务开通与媒体透传)。
+
 #### 使用本机录制对照帧率
 
 测试监控视频或会议下行时，在 `ICP-React/` 下运行 `npm run build:integrated`、`npm run verify:integrated`、`npm run preview:recording`，打开[独立录制页](http://127.0.0.1:4518/sdk/recording/)。该入口只提供经核验的多窗口组合及内存中的回放页，不需要构建 Demo 或加载 UMP。`ICP_PORT` 和 `ICP_BASE` 可改变端口和子目录，按命令显示的地址访问。
@@ -64,6 +66,18 @@ npm run test:recording -- $conference --full
 npm run test:recording -- $conference --full --probe-audio
 # 自动探测组按最终实际解码类型记录，WebCodecs 不能单独证明硬件加速。
 npm run test:recording -- $conference --full --auto
+# 逐条比对解码线程的媒体输出与页面通知。命令行只打印计数，回放仍保持静音。
+npm run test:recording -- $conference --auto --probe-media
+# 从已校验的会议混音分出 PT 0，逐次完整回放组呼、2003 和 2007。每种约一分钟。
+npm run test:recording -- $conference --probe-voice
+# 权限由本机替身明确拒绝。分别把相同下行交给视频点呼和会议，检查失败后仍能出画、送达混音。
+npm run test:recording -- $conference --probe-call=video --auto --probe-media
+npm run test:recording -- $conference --probe-call=conference --auto --probe-media
+# 独立上级页由公开 register 登记，用合成 PCMU 检查重注册、组呼换权和停止。
+npm run test:integrated -- --grep 公开媒体订阅 --trace=off --workers=1
+# 十域操作号静态对照和三种模式的模拟回执。无需本机录制，不连接登录、短信或其它真实服务。
+npm test -- tests/unit/sdk-business-routing.test.ts
+npm run test:integrated -- --grep 十域 --trace=off --workers=1
 # 用合成白图检查实画黑边，无需上述文件或摄像头。
 npm run test:integrated -- --grep 会议合成图
 # 可选，本机需有可信 FFmpeg。未加入 PATH 时用 ICP_FFMPEG 指向可执行文件。
@@ -73,6 +87,12 @@ node tests/baseline/conference-ffmpeg.ts $conference
 `--direct-video` 只在单路会议 WASM 整段对照的测试响应中把短等待预算设为 0，不改变磁盘上的 SDK。默认预算为 12 ms，实际执行还受任务调度影响。独立 FFmpeg 检查仅支持本批视频序号连续、单 NAL 或 FU-A 的会议文件。它按视频时标重组，跳过开头缺少参数的预测片，末组无后续时标则不提交。严格解码只输出计数，不生成音视频文件。见[会议复核](../docs/media-review.md#一键组会与下行合成图)。
 
 `--probe-audio` 只在单路整段回放的收包线程测试副本里计数。`held` 是解码器就绪前尝试暂存的包数，`forwarded` 是首次就绪时实际补投的包数，差值 `missed` 必须等于文件混音包数减去 `pcmuSubmitted`。缺少就绪、解码线程换代、多次补投或数字不符都会报错。请与 `--controls`、`--repeat` 和 `--probe-tail` 分开运行。
+
+`--probe-media` 从本地合成编号登记后开启透传，逐路核对 PCM 和压缩视频的编号、格式、类型、字节与回调次数。可配合 `--mixed16` 或 `--full`，与并发、循环、交互和尾帧实验分开。回放页不登录，只检查本机事件表。出现 `webCodecsFrames` 时必须有压缩回调。若只走 WASM，`compressed: 0` 仅表示本次没有取得压缩输出。计数起点晚于握手，短测页面还会按周期采样，不能用总包数减去回调数计算丢包。见[透传说明](../docs/video-monitor.md#87-画面正常为什么上级收到的编码会不对)。
+
+`--probe-voice` 仅支持单路会议，不能与循环、交互或排空尾帧合用。先按所选模式检查视频，停止并确认线程退出后，将已替换同步源的混音按录制的到达间隔交给真实收包线程和页端语音解码器。三次都播完整条混音，组呼中途换一次远端讲话人，点呼在握手期先停麦。每次读回零增益后才送包。只核对本机合成控制下的下行，不能由此推断实际呼叫信令或扬声器听感。预期每次 `sent` 和 `delivered` 均等于该段混音包数，`invalid` 和 `requests` 均为 0。
+
+`--probe-call=video` 和 `--probe-call=conference` 分别模拟 3003 视频点呼和 3006 会议。测试仅对单路带混音的会议录制补充业务类型，在浏览器内固定拒绝设备申请。每次应有一次本地模拟请求、一次脱敏失败，采集启动次数和 `invalid` 均为 0。可另加 `--full` 核对整段。与 `--probe-voice`、循环、交互和尾帧实验分开运行。普通回放不会进入采集分支。
 
 在 `ICP-React` 下还可用 Windows 命令复测。素材仅在本机显式选择。`--mixed16` 额外比对[这批匿名统计](mock/recordings/mixed16.json)，换批时去掉。`--from` 从 1 计，`--count` 限制本次路数，`--batch` 指每批并发，不指定时逐路测试。命令行在选择文件前和开播前检查本机预算。完整 16 路启动需可提交余量至少 10,240 MiB，可用物理内存至少 5,376 MiB。未达到时停止该档，不自动降档。`test:recording` 因预算不足退出时返回 2，其它校验或播放失败返回 1。浏览器手动选择文件时无法读取 Windows 提交余量，测试 16 路前请用 `npm run test:wall16 -- --integrated --preflight` 预检。
 
@@ -87,6 +107,8 @@ npm run test:recording-ui -- --trace=off --workers=1
 npm run test:recording-codec -- $recording
 # 默认逐路首画。--auto 允许探测 WebCodecs，--controls 与 --repeat 用于操作和循环验证
 npm run test:recording -- $recording --mixed16
+# 分别观察 H.264、H.265 的实际解码路径，默认一次只打开一路。
+npm run test:recording -- $recording --mixed16 --auto --probe-media
 # 可选，单独检查 WebCodecs 在文件末尾是否仍有尚未输出的图像。仅此命令会主动排空，不能用来比较帧率
 npm run test:recording -- $recording --mixed16 --from=5 --count=1 --auto --full --tile --probe-tail
 # 两路同窗全段对照。实际环境余量足够时再去掉 --from 和 --count 并改为 --batch=16

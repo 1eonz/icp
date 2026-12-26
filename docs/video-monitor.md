@@ -879,6 +879,21 @@ I420 的亮度平面 Y 每个像素一字节，两个色度平面 U、V 的宽�
 
 这里不设新的故障倒计时。WebCodecs 看门狗要求最近仍有解复用输入才按输出停顿处理，WASM 没有下一档可降。若 110 投递抛错，后续帧仍先请求等待关键帧。若这次 127 也抛错，[VideoPackets.drain](../ICP-React/src/sdk/noplugin/lifecycle/rtp-buffer.ts)保留未摘取的队首，等新输入或就绪再试，停止时清空。可在 `tests/unit/integrated-transport.test.ts` 观察双重失败后没有空转计时器。这条异常路径与现场长停顿的关联尚未证实。
 
+## 87. 画面正常，为什么上级收到的编码会不对
+
+以一键组会的下行为例。实时传输协议（RTP）包头的负载类型（PT）在本批信令里为 102，对应 H.264。合成画面里某台摄像头的入站编码可以是 H.265，页面收到的仍是会议服务输出的整幅 H.264。声画按各自的时钟推进，视频时标为 90 kHz，PCMU 混音为 8 kHz。不要用到达先后或同一个时间戳把两轨强行配对。
+
+1. [页端开通](../ICP-React/src/sdk/noplugin/page/video-call.js)把 `videopttype` 写成两种表示。解码配置的 `videoPtType` 是数字 102，`videoFormat` 是字符串 `'h264'`。旧透传只拿后者和数字 102 比较，错误地给有效字节贴上 H265 标签。播放器走另一条解码分支，所以仍可正常出图。
+2. WebCodecs 路径在专用解码线程中先解复用，即从 RTP 组装出压缩数据。[publishCompressedFrame](../ICP-React/src/sdk/noplugin/decoder/demux.js)只在开启相应透传时为 124 号消息复制当前有效段，按原合同转移独立的 `Int8Array`。WebAssembly（WASM）的堆由线程继续持有，后续解码会重复使用。只有软解像素输出时不能拿一张 I420 图像冒充压缩码流。
+3. 114 号消息携带脉冲编码调制（PCM）样本。每个 20 ms 的 PCMU 包解出 160 个单声道 16 位样本，共 320 字节。[页面分发](../ICP-React/src/sdk/noplugin/page/decoder-routing.js)把独立的 `Uint8Array` 交给上级。上级即使修改副本也不会改到本地播放，若在回调里挂断，后续播放会跳过已关闭的连接。
+4. [deliverMediaNotice](../ICP-React/src/sdk/noplugin/page/dispatch.js)逐次读取原数字键、公开事件注册键或历史事件表，命中一处就结束。业务连接已经发起而播放器尚未登记时，只保留该连接最后一次有效开关，成功挂载才发送 122。停止、换代或明确关闭后，旧请求不能跟到同号新通话。
+
+运行[本机透传对照](../ICP-React/README.md#使用本机录制对照帧率)，看 `pcm`、`compressed`、`delivered` 和 `invalid`。观察从本次订阅开始，前两项之和应等于成功通知次数，错误数应为 0。压缩数据可能包含参数集，不能把它的条数当作绘制帧数。纯语音另走 125 号消息和页端 WASM，使用[独立宿主](../ICP-React/tests/e2e/sdk-media-subscription.ts)验证真实注册、远端换人和停订。
+
+也可运行 `--probe-voice` 做[纯语音逐样本对照](../ICP-React/tests/baseline/recording-voice.ts)。浏览器只从已校验的包体中取 PT 0 的记录，沿用每包的到达毫秒、序号和时标。收包线程把独立 RTP 包用 125 交给主线程播放器，WASM 同步解码。测试在回调里用 G.711 μ 律规则独立展开这 160 个字节，与上级收到的 160 个 16 位有符号样本逐个比较。换人后仍须由原连接交给新播放器。每次挂断都等旧线程退出，三路结束后释放浏览器中的混音句柄。
+
+工作台日志的计数点又不同。[媒体摘要](../ICP-React/src/runtime/sdk/media-summary.ts)在页面合计一秒内各类成功通知，只有能确定字节数的数组视图和缓冲才计入 `typedBytes`。失败按原持续事件单独展示。假设开关回执已成功，仍须区分是否出现数据摘要、是否有本地失败以及通话是否实际释放。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。
