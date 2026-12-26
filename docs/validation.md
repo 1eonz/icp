@@ -110,6 +110,17 @@ Chrome 和 Firefox 各六次，合计核对 36,030 块、5,764,800 个有符号 
 - `npm run check` 中两份 TypeScript 配置、ESLint、Prettier 和 91 个文件的 886 项单测通过，随后 `verify:runtime` 因隔离缺少 `vendor/ump/js/huaweiSDK/lang.js` 而停止。`npm run build` 也在读取输入时停止。没有恢复该文件、禁用保护、跳过整站校验或将删除纳入提交。`npm run verify:demo` 通过的是此前已有的 80 件、3 页和 70 个锁定文件，不能据此验收新站点。
 - `npm run test:wall16 -- --integrated --preflight` 在独立回归前检查到可用物理内存 7,297 MiB、提交余量 5,280 MiB，后者低于完整链所需的 10,240 MiB，按保护规则返回 2。未降低门槛。16 路录制逐路首画和合成画面各有独立验证目标，均不能覆盖现场数分钟停顿或八小时同屏长稳。
 
+### 下一轮定向观察
+
+2026-12-26 · 在同一候选 `integrated-77c58e4db8ea1eebd9d3` 上继续观察，使用本地媒体和业务替身，不接真实服务器、MSP、设备或上级宿主。
+
+- Chrome 与 Firefox 各通过 `media-flow.spec.ts` 的“纯语音组呼换权、点呼同号重开和重新开麦”用例，确认 1006/1011 换权、同号重开和 2045 重开没有旧采集器上行或旧播放器回调。
+- Chrome 与 Firefox 各通过 `sdk-runtime.spec.ts` 的 3 项定向用例，覆盖纯上行组呼控制失败保留连接、公开媒体订阅重注册与关闭、拒绝麦克风后的两次独立失败通知。
+- `worker-transport.test.ts`、`events.test.ts`、`diagnostics.test.ts` 和 `video-polling.test.ts` 共 43 项通过。二次拨号仍保持旧版第二次 `-4` 和本地失败回调 `rsp='0'` 的兼容风险，日志按字段脱敏。
+- 已有构建产物预览页的轮巡用例在 Chrome 与 Firefox 各通过 2 项，覆盖跨轮复用挂载点、普通监控占用时停止不误释放、移动端输入及逐路启动中停止。开发服务器仍因缺少 `vendor/ump/js/huaweiSDK/lang.js` 无法启动，未恢复该文件或绕过运行时校验。
+
+本轮未观察到新的代码回归。以上结果仍属于本地替身观察，不能替代真实设备授权、上行音频、现场抢权时延和长时间并发测试。
+
 ### 一键组会与监控断线
 
 2026-12-25 · 多窗口 `026.100.090` · 从 `cc6efdb` 继续 · [现场证据与判断边界](media-review.md#一键组会与下行合成图) · [复测步骤](../ICP-React/README.md#使用本机录制对照帧率) · [分轨与显示](video-monitor.md#84-为什么会议小窗发白和整幅画面拉伸要分开查)
