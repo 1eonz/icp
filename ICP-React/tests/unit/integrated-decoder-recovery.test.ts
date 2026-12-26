@@ -537,6 +537,28 @@ test.each(['停止', '新规格'])('命令 2 同步遇到%s，旧结果不得重
   await send({ type: 101 });
 });
 
+/** 3003/3006 实际送入小写编码名，旧独立宿主也会传负载编号。两种写法都应报告帧自身的编码。 */
+test.each([
+  { pt: 102, name: 'h264', format: 'H264' },
+  { pt: 104, name: 'h265', format: 'H265' },
+  { pt: 102, name: 102, format: 'H264' },
+  { pt: 104, name: '104', format: 'H265' },
+])('透传保留 $name 的原始编码和纯数字字符串 cid，复位后仍一致', async ({ pt, name, format }) => {
+  const { send, read, config, subscribe, sample } = decoderThread();
+  const options = config();
+  await send({ ...options, mspPlayConfig: { ...options.mspPlayConfig, videoPtType: pt, videoFormat: name } });
+  await send({ ...subscribe, cid: '0016' });
+  const expected = [
+    { type: 114, cid: '0016', format: 'PCM' },
+    { type: 124, cid: '0016', format },
+  ];
+  expect(sample()).toEqual(expected);
+  read("startWorkerRecovery('test')");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sample()).toEqual(expected);
+  await send({ type: 101 });
+});
+
 test('同线程复位后恢复 114、124 与摄像头参数，最终停止不再重启', async () => {
   const { send, read, config, camera, subscribe, sample, initEncoder, close, messages } = decoderThread();
   await send(config());

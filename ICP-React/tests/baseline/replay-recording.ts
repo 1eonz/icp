@@ -7,12 +7,15 @@ import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import type { Browser } from '@playwright/test';
 import { recordingFiles } from '../../build/recording.ts';
-import { readRecording } from '../../src/runtime/mock/recording/format.ts';
+import { mockAudioSsrc, readRecording } from '../../src/runtime/mock/recording/format.ts';
 import { createPreview } from '../../build/preview.ts';
 import { previewResources } from '../../build/preview-resources.ts';
 import { project } from '../../build/runtime.ts';
 import { memoryBlock, watchMemory } from '../e2e/ladder-memory.ts';
 import { installTailProbe, readTailProbe } from './recording-tail.ts';
+import { observeMediaDelivery } from './recording-media.ts';
+import { observeRejectedCall } from './recording-call.ts';
+import { observeVoiceTrack, replayVoiceTrack } from './recording-voice.ts';
 import baseline from '../../mock/recordings/mixed16.json' with { type: 'json' };
 
 class LocalFailure extends Error {}
@@ -66,13 +69,16 @@ async function run() {
       repeat: { type: 'boolean' },
       'probe-tail': { type: 'boolean' },
       'probe-audio': { type: 'boolean' },
+      'probe-media': { type: 'boolean' },
+      'probe-voice': { type: 'boolean' },
+      'probe-call': { type: 'string' },
       'direct-video': { type: 'boolean' },
     },
   });
   const batch = Number(values.batch);
   check(
     positionals.length === 1 && Number.isInteger(batch) && batch >= 1 && batch <= 16,
-    '用法：npm run test:recording -- <目录> [--batch=1] [--from=1] [--count=16] [--mixed16] [--full] [--tile] [--auto] [--full-texture] [--controls] [--repeat] [--probe-tail] [--probe-audio] [--direct-video]',
+    '用法：npm run test:recording -- <目录> [--batch=1] [--from=1] [--count=16] [--mixed16] [--full] [--tile] [--auto] [--full-texture] [--controls] [--repeat] [--probe-tail] [--probe-audio] [--probe-media] [--probe-voice] [--probe-call=video|conference] [--direct-video]',
   );
   check(!(values.full && values.repeat), '整段收尾和循环重开需分别验证');
   // 与独立显示对照共用宽度变量。只在明确指定 --tile 时改变测试页的 CSS 上限，
@@ -98,6 +104,32 @@ async function run() {
   );
   const summaries = all.slice(first - 1, first - 1 + count);
   const probe = values['probe-tail'];
+  const mediaProbe = values['probe-media'];
+  const voiceProbe = values['probe-voice'];
+  const callProbe = values['probe-call'];
+  // 单独检验视频点呼或会议的采集失败。只用原本就带混音的单路下行，避免拿无音频的监控冒充通话。
+  check(callProbe === undefined || callProbe === 'video' || callProbe === 'conference', '请指定 video 或 conference');
+  if (callProbe)
+    check(
+      batch === 1 &&
+        count === 1 &&
+        summaries[0]!.audioPackets &&
+        !values.controls &&
+        !values.repeat &&
+        !probe &&
+        !voiceProbe,
+      '采集拒绝核验须单独使用单路会议，不能同测纯语音、循环、交互或尾帧',
+    );
+  if (voiceProbe)
+    check(
+      batch === 1 && count === 1 && summaries[0]!.audioPackets && !values.controls && !values.repeat && !probe,
+      '纯语音对照须使用单路会议，不同时循环、操作或排空尾帧',
+    );
+  if (mediaProbe)
+    check(
+      batch === 1 && !values.repeat && !values.controls && !probe,
+      '媒体订阅核验须逐路执行，不同时循环、操作或排空尾帧',
+    );
   if (probe)
     check(
       batch === 1 && count === 1 && values.full && values.auto && !values.controls && !values.repeat,
@@ -307,7 +339,11 @@ async function run() {
         await verifyReleased();
       }
       const initialErrors = decodingErrors;
+      // 只跟踪校验通过后的私有包体，媒体始终留在隔离浏览器内。自动化只取得句柄和最终统计。
+      const voice = voiceProbe ? await page.evaluateHandle(observeVoiceTrack) : undefined;
+      const call = callProbe ? await page.evaluateHandle(observeRejectedCall, callProbe === 'conference') : undefined;
       await start.click();
+      const media = mediaProbe ? await page.evaluateHandle(observeMediaDelivery, rows[0]!.pt) : undefined;
       const timeout = Math.max(...rows.map((row) => (values.full ? row.durationMs : row.firstConfigMs || 0))) + 25000;
       if (values.controls) {
         await page.waitForFunction(() => Number(document.querySelector('article')?.dataset.drawn) >= 5, null, {
@@ -373,6 +409,21 @@ async function run() {
       if (!values.full) await stop.click();
       if (rows.length > 1) await checkWall();
       const results = await samples();
+      if (media) {
+        const counts = await media.evaluate((read) => read());
+        await media.dispose();
+        console.log('媒体订阅核对', JSON.stringify(counts));
+        // 软解直接输出 I420，不能把没有解复用回调的路径冒充压缩透传成功。换代也不混算。
+        const row = results[0]!;
+        check(
+          row.restarts === '0' &&
+            counts.invalid === 0 &&
+            counts.delivered === counts.pcm + counts.compressed &&
+            (rows[0]!.audioPackets ? counts.pcm > 0 : counts.pcm === 0) &&
+            (!Number(row.webCodecsFrames) || counts.compressed > 0),
+          '单代透传的格式、字节、编号或通知数量不符',
+        );
+      }
       if (audioProbe) {
         // 音频在视频之前单独补投。只有每个未提交的音频包都能由起播保护解释，才接受这轮测量。
         const item = results[0];
@@ -444,6 +495,41 @@ async function run() {
       );
       check(!(await stop.isEnabled()), '结束后仍处于回放状态');
       await verifyReleased();
+      if (call) {
+        // 画布、线程、PCM 及静音沿用上面的实际检查。这里再对照设备请求、失败次数和本地预览的退出。
+        const stats = await call.evaluate((read) => read());
+        await call.dispose();
+        console.log('本机采集拒绝后下行核对', callProbe, JSON.stringify(stats));
+        check(
+          stats.openings === 1 && stats.requests === 1 && stats.failures === 1 && !stats.starts && !stats.invalid,
+          '视频采集拒绝、失败通知或挂断清理不符',
+        );
+      }
+      if (voice) {
+        const { audioPackets: packets, durationMs, route } = rows[0]!;
+        const ssrc = mockAudioSsrc(route);
+        const track = await voice.evaluateHandle((read, input) => read(input), { packets: packets!, ssrc });
+        await voice.dispose();
+        try {
+          // 先后复用同一份混音。每次只允许一只本地收包线程，结束后核对退出再进行下一次。
+          for (const rsp of [1006, 2003, 2007]) {
+            await checkMemory(1, '纯语音前');
+            const stats = await page.evaluate(replayVoiceTrack, { track, rsp, ssrc, durationMs });
+            console.log('纯语音逐样本核对', JSON.stringify(stats));
+            check(
+              stats.sent === packets &&
+                stats.delivered === packets &&
+                !stats.invalid &&
+                !stats.requests &&
+                stats.switched === Number(rsp === 1006),
+              '纯语音回调、换权或逐样本数据不符',
+            );
+            await verifyReleased();
+          }
+        } finally {
+          await track.dispose();
+        }
+      }
       // 只读取固定字段验证本地下载内容，不触发磁盘写入。停止后再换对照开关不应改写上一次条件。
       const save = page.getByRole('link', { name: '保存本轮统计' });
       await save.waitFor();

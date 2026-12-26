@@ -14,6 +14,8 @@ export interface TestWindow extends Window {
   wireRecords: WireRecord[];
   /** 仅独立宿主使用。把下一批合成请求暂存到指定数量，按请求下标生成失败码并倒序回送。 */
   reverseResponses?: string[];
+  /** 十域专项才按原始 SDK 的操作号顺序核对。握手、旧用例和没有合成标记的请求不进入此分支。 */
+  catalogOperations?: number[];
   deliverCall: (name: string, rsp: string) => void;
   deliverModule: (name: string, moduleType: string) => void;
   /** 仅监控故障隔离页显式登记。按真实共享线程的 13 / 6 下发开通、关闭和按原编号查询的通话表。 */
@@ -90,13 +92,23 @@ export function installPort(operations?: number[]) {
         }
         // 独立 SDK 宿主显式指定的合成业务才回送测试回执。旧页面继续使用下方各自的握手和事件脚本。
         // 在创建端口前已限定操作号，禁止将初始化、登录、媒体或其它未知调用的参数持久化。
-        if (operations?.includes(op) && [201, 204, 302, 305, 413, 417, 502, 508, 601, 701, 702, 902].includes(op)) {
+        // 十域专项复用同一条 MessageChannel，必须同时命中预期操作号、下标和测试标记才可登记参数。
+        // 只在隔离宿主内使用无业务含义的合成对象，不放宽其它用例的登录、设备与媒体参数记录范围。
+        const catalogRequest =
+          host.reverseResponses &&
+          host.catalogOperations?.[pending.length] === op &&
+          input.probe === 'local-business' &&
+          input.index === pending.length;
+        const sampleRequest =
+          operations?.includes(op) && [201, 204, 302, 305, 413, 417, 502, 508, 601, 701, 702, 902].includes(op);
+        if (catalogRequest || sampleRequest) {
           log.push({ ...packet, args: input });
           const responses = host.reverseResponses;
           if (responses) {
             pending.push({ rsp: responses[pending.length]!, funcId });
             if (pending.length === responses.length) {
               delete host.reverseResponses;
+              delete host.catalogOperations;
               // 同一端口按发送顺序交付，最后一项作结束标记。中途重复的单次回执不能影响其他请求。
               for (const item of pending.splice(0).reverse()) {
                 reply(item);

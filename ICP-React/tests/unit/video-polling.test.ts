@@ -157,3 +157,91 @@ test('释放期间停止，媒体映射晚清理必须手动复查', () => {
   expect(requests).toHaveLength(2);
   expect(snapshot().poll.phase).toBe('idle');
 });
+
+/** 每路错开一秒。后发目标可能先被普通监控占用，也可能已有电话或会议，不能重复申请或误挂别的窗口。 */
+test.each(['同号监控', '视频电话', '会议'] as const)('第二路发出前新增%s，只撤销已启动的轮巡成员', (business) => {
+  const { services, notify, requests, snapshot } = harness();
+  services.video.startPolling({ ...one, numbers: '0001 0002', count: 2 });
+  notify(0, 'OnCallConnect', '001', '0001');
+  if (business === '同号监控') services.video.monitor('0002', 0, '720P', 'normal');
+  else services.video.rehearse(business === '会议' ? 'conference' : 'video', '0003', 0, '720P', 'normal');
+  notify(1, 'OnCallConnect', '002', '0002');
+  vi.advanceTimersByTime(1000);
+  expect(requests.map((request) => request.entry.method)).toHaveLength(3);
+  expect(requests[2]?.input).toEqual({ cid: '001' });
+  notify(2, 'OnCallRelease', '001');
+  vi.advanceTimersByTime(20000);
+  expect(requests).toHaveLength(3);
+  expect(snapshot().calls.find((call) => call.cid === '002')?.status).toBe('connected');
+  expect(snapshot().poll.phase).toBe('idle');
+  expect(snapshot().poll.message).toContain('占用');
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+/** 页面没有记录的旧播放器也可能在一秒内占用下一个容器。只核验当前待发格，不把正在显示的第一格判为冲突。 */
+test('错峰中第二格被占用时，不再对该容器发起监控', () => {
+  let occupied = false;
+  const { services, requests, notify, snapshot } = harness(
+    'original',
+    (hosts) => !occupied || !hosts.includes('pollCell2'),
+  );
+  services.video.startPolling({ ...one, numbers: '0001 0002', count: 2 });
+  notify(0, 'OnCallConnect', '004', '0001');
+  occupied = true;
+  vi.advanceTimersByTime(1000);
+  expect(requests[1]?.input).toEqual({ cid: '004' });
+  notify(1, 'OnCallRelease', '004', '0001');
+  vi.advanceTimersByTime(20000);
+  expect(snapshot().poll.phase).toBe('idle');
+  expect(requests).toHaveLength(2);
+});
+
+/** 轮次间旧窗口已归还，但普通监控在等待清理时使用了同一目标。自动重开必须复查页面通话。 */
+test('轮次之间同目标被普通监控接管，不重复发起也不代替它释放', () => {
+  const { services, requests, notify, answer, snapshot } = harness('original', () => true);
+  services.video.startPolling(one);
+  answer(0, { rsp: '0' });
+  notify(0, 'OnCallConnect', 'old', one.numbers);
+  vi.advanceTimersByTime(5300);
+  notify(1, 'OnCallRelease', 'old', one.numbers);
+  services.video.monitor(one.numbers, 0, '720P', 'normal');
+  notify(2, 'OnCallConnect', 'current', one.numbers);
+  vi.advanceTimersByTime(20000);
+  expect(requests).toHaveLength(3);
+  expect(snapshot().poll.phase).toBe('idle');
+  expect(snapshot().calls.find((call) => call.cid === 'current')?.status).toBe('connected');
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+/** 页面订阅、同步回执或宿主按钮可在同一栈请求停止。原调用栈退出后不能覆盖停止定时器或遗漏已申请的通话。 */
+test.each(['首次发布', '请求登记', '已发一路', '倒计时'])('%s同步请求停止，计划不再启动或覆盖释放', (when) => {
+  const { services, requests, notify, answer, snapshot, session } = harness();
+  let stopped = false;
+  session.subscribe(() => {
+    const { poll, calls } = snapshot();
+    if (stopped) return;
+    const shouldStop = {
+      首次发布: poll.phase === 'starting',
+      请求登记: calls.length === 1,
+      已发一路: poll.launched === 1,
+      倒计时: poll.remainingSeconds === 5,
+    }[when];
+    if (!shouldStop) return;
+    stopped = true;
+    services.video.stopPolling();
+  });
+  const input = when === '倒计时' ? one : { ...one, numbers: '0001 0002', count: 2 };
+  services.video.startPolling(input);
+  if (when !== '首次发布') {
+    answer(0, { rsp: '0' });
+    notify(0, 'OnCallConnect', '006', one.numbers);
+    vi.advanceTimersByTime(300);
+    expect(requests[1]?.input).toEqual({ cid: '006' });
+    notify(1, 'OnCallRelease', '006');
+  }
+  vi.advanceTimersByTime(30000);
+  expect(stopped).toBe(true);
+  expect(requests).toHaveLength(when === '首次发布' ? 0 : 2);
+  expect(snapshot().poll.phase).toBe('idle');
+  expect(vi.getTimerCount()).toBe(0);
+});

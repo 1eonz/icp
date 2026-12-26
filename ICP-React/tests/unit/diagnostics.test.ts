@@ -43,3 +43,14 @@ test('离线短信的目标和正文在多层预览中也不进入日志，原�
   expect(log).not.toMatch(/8800002|模拟正文|模拟位置/);
   expect(input.content).toBe('模拟正文');
 });
+
+/** 二次拨号可用于输入分机等信息。手工 JSON 中的数字和设备事件中的字符串均不能落进可复制日志。 */
+test.each([true, false])('真实环境标记为 %s 时请求和事件均隐藏二次拨号按键', (real) => {
+  const data = { function: 7, value: { function: '#', functionCode: '9' }, rsp: '0' };
+  expect(JSON.parse(stringifyForDisplay(data, real))).toEqual({
+    function: '已隐藏',
+    value: { function: '已隐藏', functionCode: '已隐藏' },
+    rsp: '0',
+  });
+  expect(data.function).toBe(7);
+});

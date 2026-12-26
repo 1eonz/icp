@@ -7,6 +7,26 @@ import { mediaPage, resetMediaPage } from './media-page';
 
 afterEach(resetMediaPage);
 
+/** 明确关闭自动重建也应回收失去收包线程的监控。此处只允许页端失败通知，不能补发信令。 */
+test('关闭重连后收包线程异常只在本地退出并通知一次', async () => {
+  const { request, context, open, workers, callbacks, release, drained, postMessage } = monitorWall();
+  context.cloudICP.config.monitorAutoReconnect = false;
+  const notify = vi.fn();
+  callbacks[4] = notify;
+  const { player } = await open(request('0011'));
+  const fail = workers[0]!.onerror!;
+  fail(new Event('error'));
+  fail(new Event('error'));
+  // 持续订阅由上级持有，drained 只检查内部单次回调是否泄漏。
+  expect(callbacks[4]).toBe(notify);
+  delete callbacks[4];
+  await drained();
+  expect(player.stop).toHaveBeenCalledOnce();
+  expect(notify).toHaveBeenCalledOnce();
+  expect(postMessage).not.toHaveBeenCalled();
+  expect(release).not.toHaveBeenCalled();
+});
+
 type Cid = string | number;
 
 /** 一次创建一张空墙。容器对象固定，测试可单独更换节点，模拟上级复用槽位。 */

@@ -6,7 +6,8 @@ import { expect, test, type Page } from '@playwright/test';
 import { sha256, targets } from '../../build/runtime';
 import { installPort, type TestWindow } from './legacy-port';
 import { exerciseDeviceRefresh, exerciseSoundQuery } from './sdk-device-query';
-import { exerciseVoiceDenial, verifyDecoderFailureNotice } from './sdk-media-failure';
+import { exerciseCaptureDenial, verifyDecoderFailureNotice } from './sdk-media-failure';
+import { exerciseVoiceSubscription } from './sdk-media-subscription';
 import { exercisePendingWall } from './sdk-pending';
 import { exerciseOpeningWall } from './sdk-opening-wall';
 import { measureConferenceWindow } from './sdk-conference';
@@ -217,6 +218,77 @@ for (const mode of ['explore_more', 'window', 'wssflow'] as const) {
     expect(ops).not.toContain(101);
     expect(errors).toEqual([]);
   });
+
+  /** 目录调用只验证页端和共享端口契约。传入完全合成的参数，不使用样例业务内容或真实信令。 */
+  test('@media-sdk 十域 204 个请求倒序回执和三种缺参处理 ' + mode, async ({ page, baseURL }) => {
+    // 按需解析锁定版原件，独立宿主当前加载的版本只做被测方，不能同时作为操作号对照。
+    const { sdkBusinessBatch } = await import('../baseline/business-requests');
+    const items = sdkBusinessBatch().map(({ domain, method, op }, index) => ({
+      domain,
+      method,
+      op,
+      rsp: index % 2 ? '-2' : '0',
+      input: {
+        probe: 'local-business',
+        index,
+        tag: '000' + index,
+        flag: false,
+        limit: 0,
+        options: { filters: ['0', '2'] },
+        memo: null,
+      },
+    }));
+    const errors = await openHost(page, baseURL!, mode);
+    // 三个方法具有页端直连或唤起外部程序的路径，绝不提供地址、文件或链接。
+    const result = await page.evaluate((batch) => {
+      const host = window as unknown as Host;
+      const direct = [
+        ['auth', 'configSdkserverDNS'],
+        ['ai', 'audio2text'],
+        ['device', 'checkMSPIsInstall'],
+      ] as const;
+      const rejected = direct.map(([domain, method]) => {
+        const replies: string[] = [];
+        const input = { callback: (data: { rsp: string }) => replies.push(String(data.rsp)) };
+        const returned = host.localDispatch[domain]![method]!(input);
+        return { replies, empty: returned === undefined, assigned: 'funcId' in input };
+      });
+      // 每种模式各自发完一整批再答复。首项成功且最后到达，保证前面的重复失败都已经过同一端口。
+      host.catalogOperations = batch.map(({ op }) => op);
+      host.reverseResponses = batch.map(({ rsp }) => rsp);
+      const ids = batch.map(({ domain, method, op, input }) => {
+        const param = {
+          ...input,
+          callback: (data: { rsp: string }) => {
+            if ('funcId' in data) throw new Error('内部回调编号泄露 ' + op);
+            host.receipts.push({ op, rsp: data.rsp });
+          },
+        };
+        const returned = host.localDispatch[domain]![method]!(param);
+        if (returned !== undefined) throw new Error('同步返回不符 ' + op);
+        return (param as { funcId?: number }).funcId;
+      });
+      return { rejected, ids, immediate: host.receipts.length };
+    }, items);
+    expect(result.rejected).toEqual([['-2'], ['-2'], []].map((replies) => ({ replies, empty: true, assigned: false })));
+    expect(result.immediate).toBe(0);
+    expect(result.ids.every(Number.isInteger)).toBe(true);
+    expect(new Set(result.ids).size).toBe(items.length);
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as Host).receipts))
+      .toEqual(items.map(({ op, rsp }) => ({ op, rsp })).reverse());
+    const requests = await page.evaluate(() => (window as unknown as Host).wireRecords.slice(2));
+    expect(requests).toEqual(
+      items.map(({ op, input }, i) => ({
+        type: 'request',
+        op,
+        tab: 'local-test-tab',
+        funcId: result.ids[i],
+        args: input,
+      })),
+    );
+    expect(errors).toEqual([]);
+  });
 }
 
 /** 同一号码连续发起两次视频调用，和其它业务一起逆序结束。这里只检验路由，错误码为端口合成值。 */
@@ -322,7 +394,7 @@ if (integrated) {
   /** 1006 讲话人仍可保留纯上行连接。暂停和恢复均要立即失败，随后仍由原话权通知驱动重试。 */
   test('@media-sdk P2-3 纯上行组呼没有播放器时两次控制各失败一次且不关闭连接', async ({ page, baseURL }) => {
     const errors = await openHost(page, baseURL!);
-    const result = await page.evaluate(exerciseVoiceDenial, true);
+    const result = await page.evaluate(exerciseCaptureDenial, 'monitor' as const);
     expect(result.controls).toEqual([
       { rsp: '-7', desc: 'pauseMonitorVideo: The monitor does not exist' },
       { rsp: '-7', desc: 'pauseMonitorVideo: The monitor does not exist' },
@@ -367,10 +439,17 @@ if (integrated) {
     expect(errors).toEqual([]);
   });
 
+  /** 两个订阅者各收到两包，关闭后第五包只播放。使用真实页端解码器和旧 register 的字符串事件键。 */
+  test('@media-sdk 公开媒体订阅支持纯语音重注册、换权与关闭', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    expect(await page.evaluate(exerciseVoiceSubscription)).toEqual({ counts: [2, 2], invalid: 0, retired: 1 });
+    expect(errors).toEqual([]);
+  });
+
   /** 公开事件注册使用真实多窗口路由，不能用测试直接填充函数表代替。 */
   test('@media-sdk P1-3 拒绝麦克风后通过公开订阅收到两次独立失败', async ({ page, baseURL }) => {
     const errors = await openHost(page, baseURL!);
-    const result = await page.evaluate(exerciseVoiceDenial, false);
+    const result = await page.evaluate(exerciseCaptureDenial, 'group' as const);
     const notice = { eventName: 'onMediaNotify', rsp: '-1', value: { cid: '0016', desc: '用户拒绝访问媒体设备' } };
     expect(result).toEqual({
       requests: 2,
@@ -379,6 +458,28 @@ if (integrated) {
       retired: 1,
       controls: [],
       notices: [notice, notice],
+    });
+    expect(errors).toEqual([]);
+  });
+
+  /** 会议被拒绝使用本地输入，仍可在同一公开注册下接收下行，挂断后清理收包和解码两端。 */
+  test('@media-sdk 会议采集权限拒绝后保留下行和握手期订阅', async ({ page, baseURL }) => {
+    const errors = await openHost(page, baseURL!);
+    const result = await page.evaluate(exerciseCaptureDenial, 'conference' as const);
+    expect(result).toEqual({
+      requests: 1,
+      starts: 0,
+      connected: true,
+      retired: 2,
+      controls: [],
+      notices: [
+        {
+          eventName: 'onMediaNotify',
+          rsp: '-1',
+          value: { cid: '0016', desc: '用户拒绝访问媒体设备', playerContainerID: 'playerDiv1' },
+        },
+        { eventName: 'onMediaNotify', rsp: '0', value: { cid: '0016', format: 'H264', data: Int8Array.of(1, 2, 3) } },
+      ],
     });
     expect(errors).toEqual([]);
   });

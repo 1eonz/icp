@@ -74,9 +74,99 @@ test('UMP 只通过 sdkRegister 接受有转发点的通知，不回写底层同
   watch(command('conf.createConf').entry);
   watch(command('voice.hold').entry);
   watch(command('device.hideVideoWindow').entry);
+  watch(command('device.setMediaMode').entry);
+  watch(command('device.sendDTMF').entry);
   const names = register.mock.calls.map(([input]) => input.eventName);
   expect(names).toContain('OnCreateConfSuccess');
   expect(names).not.toContain('OnHoldSuccess');
   expect(names).not.toContain('OnHideVideoWindowResult');
   expect(names).not.toContain('OnModifyPasswordNotify');
+  expect(names).not.toContain('onMediaNotify');
+  expect(names).not.toContain('OnSetMediaModeResult');
+  expect(names).not.toContain('OnSendToDTMFResult');
+});
+
+/** 二次拨号的操作受理和按键结果是两个入口。只在有结果路径的模式下登记，重复拨号不覆盖原回调。 */
+test.each(['window', 'wssflow', 'explore_more', 'explore_one'] as const)('%s 按模式登记一次二次拨号结果', (mode) => {
+  const register = vi.fn();
+  const notify = vi.fn();
+  const watch = subscribeEvents(register, notify, 'sdk', mode);
+  const entry = command('device.sendDTMF').entry;
+  const eventName = 'OnSendToDTMFResult';
+  const results = () => register.mock.calls.filter(([event]) => event.eventName === eventName);
+  expect(results()).toHaveLength(0);
+  watch(entry);
+  watch(entry);
+  expect(results()).toHaveLength(mode === 'explore_one' ? 0 : 1);
+  if (mode === 'explore_one') return;
+  const event = results()[0]![0];
+  expect(event.eventType).toBe('MSPNotify');
+  const failure = { eventName, rsp: '-1' };
+  event.callback(failure);
+  expect(notify).toHaveBeenCalledExactlyOnceWith(eventName, failure);
+});
+
+/** 插件的 65561 返回开关结果，免插件直接发给当前页。两种数据通知同名，不能拿回执冒充收到媒体。 */
+test.each(['window', 'wssflow', 'explore_more', 'explore_one'] as const)('%s 按模式观察透传结果和后续数据', (mode) => {
+  const register = vi.fn();
+  const watch = subscribeEvents(register, vi.fn(), 'sdk', mode);
+  const entry = command('device.setMediaMode').entry;
+  const plugin = mode === 'window' || mode === 'wssflow';
+  // 免插件的容器、采集和解码失败可能早于第一次开关请求，包括被叫。插件仅在调用前登记。
+  const names = () => register.mock.calls.filter(([v]) => v.eventType === 'MSPNotify').map(([v]) => v.eventName);
+  expect(names()).toEqual(mode === 'explore_more' ? ['onMediaNotify'] : []);
+  watch(entry);
+  watch(entry);
+  // 插件额外观察开关结果，单窗口没有已核验的媒体事件。分开写出两条条件，保留登记先后顺序。
+  const expected: string[] = [];
+  if (plugin) expected.push('OnSetMediaModeResult');
+  if (plugin || mode === 'explore_more') expected.push('onMediaNotify');
+  expect(names()).toEqual(expected);
+  expect(eventsFor(entry, mode).map((event) => event.eventName)).toEqual(expected);
+});
+
+/** 只给 React 低频计数。即使插件携带未核验的文本或原始数组，日志、定时器和快照都不应缓存这些内容。 */
+test('真实媒体通知每秒汇总，失败立即显示固定原因，退出时撤销待发记录和旧回调', () => {
+  vi.useFakeTimers();
+  try {
+    const register = vi.fn();
+    const notify = vi.fn();
+    const watch = subscribeEvents(register, notify, 'sdk', 'explore_more');
+    const receive = register.mock.calls.find(([v]) => v.eventName === 'onMediaNotify')![0].callback;
+    const sample = { rsp: '0', value: { cid: 'private', format: 'PCM', data: new Uint8Array(320) } };
+    for (let i = 0; i < 50; i++) receive(sample);
+    receive({ rsp: '0', value: { format: 'H264', data: new Int8Array(7) } });
+    receive({ rsp: 0, value: { format: 'H265', data: new ArrayBuffer(16) } });
+    receive({ rsp: '0', value: { format: 'private', isdn: 'private', data: 'private' } });
+    expect(notify).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(1000);
+    expect(notify).toHaveBeenCalledExactlyOnceWith('onMediaNotify', {
+      rsp: '0',
+      summary: '媒体透传统计',
+      count: 53,
+      pcm: 50,
+      h264: 1,
+      h265: 1,
+      other: 1,
+      typedBytes: 16023,
+    });
+    receive({ rsp: '-1', value: { desc: '用户拒绝访问媒体设备', playerContainerID: 'private' } });
+    expect(notify).toHaveBeenLastCalledWith('onMediaNotify', { rsp: '-1', summary: '用户拒绝访问媒体设备' });
+    receive({ rsp: '-1', value: { desc: 'private' } });
+    expect(notify).toHaveBeenLastCalledWith('onMediaNotify', { rsp: '-1', summary: '媒体处理失败' });
+    receive(sample);
+    watch.resetMedia();
+    expect(vi.getTimerCount()).toBe(0);
+    receive(sample);
+    expect(vi.getTimerCount()).toBe(1);
+    watch.close();
+    receive(sample);
+    vi.advanceTimersByTime(2000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(notify).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(notify.mock.calls)).not.toContain('private');
+  } finally {
+    vi.useRealTimers();
+  }
 });

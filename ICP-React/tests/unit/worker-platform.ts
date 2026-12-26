@@ -5,6 +5,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { Script } from 'node:vm';
+import { legacySources } from '../../build/integrated/sources';
 import type { Fields } from '@/contracts/runtime';
 import { fields } from '@/contracts/runtime';
 
@@ -19,14 +20,26 @@ interface Port {
 }
 interface Scope {
   onconnect: (event: { ports: Port[] }) => void;
-  cloudICP: { dispatch: { webSocket: { _medisServerWs?: { send: (value: string) => void } } } };
+  cloudICP: {
+    dispatch: { webSocket: { _medisServerWs?: { send: (value: string) => void } } };
+    util: {
+      callStatusMgr: {
+        GROUP: number;
+        VIDEO: number;
+        VIDEOCONF: number;
+        MONITOR: number;
+        CONNECTING: number;
+        updateCallStatus(type: number, state: number, data: Fields): void;
+      };
+    };
+  };
 }
 
 /**
  * 每个用例启用独立上下文。定时器由 Vitest 虚拟时钟管理，便于精确检查间隔且不实际等几秒。
  * 站点原件通过 verify:runtime 单独校验。Worker 为经典脚本，必须避开 ESM 的模块作用域。
  */
-export function createOfflineWorker(profile: 'sdk' | 'ump') {
+export function createOfflineWorker(profile: 'sdk' | 'ump' | 'integrated') {
   const requests: OfflineRequest[] = [];
   const sockets: OfflineSocket[] = [];
   const replies: WorkerPacket[] = [];
@@ -102,7 +115,11 @@ export function createOfflineWorker(profile: 'sdk' | 'ump') {
     navigator: { onLine: true, userAgent: 'Offline', platform: 'Win32' },
   };
   const scope = globals as unknown as Scope;
-  const code = readFileSync('vendor/' + profile + '/js/huaweiSDK/worker.js', 'utf8');
+  // 组合侧执行与构建器相同的已核验源码序列。SDK 和 UMP 分别读取自己的原件，不能混用它们的业务实现。
+  const code =
+    profile === 'integrated'
+      ? legacySources().worker
+      : readFileSync('vendor/' + profile + '/js/huaweiSDK/worker.js', 'utf8');
   new Script(code, { filename: 'worker.js' }).runInNewContext(globals, { timeout: 3000 });
   const port: Port = {
     postMessage(message) {
@@ -144,5 +161,13 @@ export function createOfflineWorker(profile: 'sdk' | 'ump') {
       },
     };
   }
-  return { requests, sockets, commands, replies, request, tab, listenForMsp };
+  /** 只合成接通状态的输入，登记和查表均交给本版 Worker。组呼按组号记账，其余通话按 cid 记账。 */
+  function connectCall(kind: 'GROUP' | 'VIDEO' | 'VIDEOCONF' | 'MONITOR', cid: string) {
+    const manager = scope.cloudICP.util.callStatusMgr;
+    manager.updateCallStatus(manager[kind], manager.CONNECTING, {
+      grpid: '0073',
+      value: { cid, caller: '0001', callee: '0002', fmt: '4' },
+    });
+  }
+  return { requests, sockets, commands, replies, request, tab, listenForMsp, connectCall };
 }

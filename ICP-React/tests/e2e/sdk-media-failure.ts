@@ -5,18 +5,29 @@
 import { expect, type Page } from '@playwright/test';
 import { openMonitorHost } from './sdk-monitor';
 
-type Notice = { eventName: string; rsp: string; value: { cid: string; desc: string; playerContainerID?: string } };
+/** 同一持续事件既可能通知采集失败，也可能继续交付视频或音频。两种消息分别保留原始字段。 */
+type Notice = { eventName: 'onMediaNotify' } & (
+  | { rsp: '-1'; value: { cid: string; desc: string; playerContainerID?: string } }
+  | { rsp: '0'; value: { cid: string; format: string; data: Int8Array | Uint8Array } }
+);
 type Subscriber = {
   register(input: { eventType: string; eventName: string; callback: (notice: Notice) => void }): void;
 };
 
-/** 用两次明确拒绝证明 register 保留的是持续回调，2045 只能重新申请，不能在失败后启动采集。 */
-export async function exerciseVoiceDenial(checkMonitor: boolean) {
+/** 组呼连续拒绝两次，会议拒绝一次并保留下行。两者共用原 register，不能在失败后启动采集。 */
+export async function exerciseCaptureDenial(scenario: 'group' | 'monitor' | 'conference') {
+  const checkMonitor = scenario === 'monitor';
+  const conference = scenario === 'conference';
   class LocalReceiver {
-    onmessage!: (message: { data: { type: number; cid: string } }) => Promise<void>;
+    onmessage!: (message: {
+      target?: LocalReceiver;
+      data: { type: number; cid: string } & Record<string, unknown>;
+    }) => Promise<void>;
     retired = 0;
+    subscribed = false;
     /** 仅回复原本地停止端口，所有建链请求均留在测试页。 */
-    postMessage(message: { type: number }, ports?: MessagePort[]) {
+    postMessage(message: { type: number; switch?: string }, ports?: MessagePort[]) {
+      if (message.type === 122) this.subscribed = message.switch === '1';
       if (message.type !== 101) return;
       ports?.[0]?.postMessage(true);
       ports?.[0]?.close();
@@ -25,15 +36,22 @@ export async function exerciseVoiceDenial(checkMonitor: boolean) {
       this.retired++;
     }
   }
-  type Link = { rtpHandleWorker: LocalReceiver; readyState: number; closedByRelease?: boolean };
+  type Link = {
+    rtpHandleWorker: LocalReceiver;
+    videoDecodeWorker?: LocalReceiver;
+    readyState: number;
+    closedByRelease?: boolean;
+  };
   const host = window as unknown as {
     localDispatch: {
       event: Subscriber;
       util: { getSessionID(input: object): void };
-      device: { audioDevices: object[]; micPermission?: string };
+      device: { audioDevices: object[]; videoDevices: object[]; micPermission?: string };
       noplugin: {
         buildWebsocketCon(input: object, kind: string, create: unknown): Link;
         hanndleData_1006: unknown;
+        hanndleData_3003_3006: unknown;
+        setMediaMode(input: object): void;
         pauseMonitorVideo(input: object): void;
         hanndleData_2045(input: object): Promise<void>;
         closeMspPlayerAndDom(cid: string): void;
@@ -48,6 +66,7 @@ export async function exerciseVoiceDenial(checkMonitor: boolean) {
   const devices = navigator.mediaDevices;
   const get = devices.getUserMedia;
   const previous = device.audioDevices;
+  const cameras = device.videoDevices;
   const permission = device.micPermission;
   const capture = host.VideoCapture.prototype;
   const start = capture.start;
@@ -60,6 +79,7 @@ export async function exerciseVoiceDenial(checkMonitor: boolean) {
   try {
     window.Worker = LocalReceiver as unknown as typeof Worker;
     device.audioDevices = [{}];
+    if (conference) device.videoDevices = [{}];
     device.micPermission = 'prompt';
     devices.getUserMedia = async () => {
       requests++;
@@ -69,12 +89,30 @@ export async function exerciseVoiceDenial(checkMonitor: boolean) {
       starts++;
       return start.call(this);
     };
+    const input = conference
+      ? {
+          cid,
+          rsp: 3006,
+          call: { callType: 8 },
+          callStatusMgr: { VIDEO: 1, MONITOR: 4, VIDEOCONF: 8 },
+          fmt: '4',
+          audio: '0',
+          audio_ssrc: 42,
+          video_ssrc: 43,
+          videopttype: '102',
+          server_video: '127.0.0.1,8443',
+          windowInfos: { playerContainerID: 'playerDiv1' },
+        }
+      : { cid, rsp: 1006, user: 'local', speaker: 'local', audio: '0', audio_ssrc: 42, server: '127.0.0.1,8443' };
     const link = noplugin.buildWebsocketCon(
-      { cid, rsp: 1006, user: 'local', speaker: 'local', audio: '0', audio_ssrc: 42, server: '127.0.0.1,8443' },
-      'audio',
-      noplugin.hanndleData_1006,
+      input,
+      conference ? 'audioAndVideo' : 'audio',
+      conference ? noplugin.hanndleData_3003_3006 : noplugin.hanndleData_1006,
     );
     const worker = link.rtpHandleWorker;
+    const decoder = link.videoDecodeWorker;
+    // 模拟共享业务已经接通，解码器尚未挂载。失败通知之后仍应通过同一订阅收到成功的下行包。
+    if (conference) noplugin.setMediaMode({ value: { cid, type: '2', switch: '1' } });
     await worker.onmessage({ data: { type: 5, cid } });
     await new Promise((done) => setTimeout(done, 0));
     if (checkMonitor) {
@@ -90,15 +128,25 @@ export async function exerciseVoiceDenial(checkMonitor: boolean) {
       }
     }
     const connected = link.readyState === 1 && !link.closedByRelease;
-    await noplugin.hanndleData_2045({ cid });
+    if (conference) {
+      if (!decoder?.subscribed || !document.querySelector('#playerDiv1 canvas')) throw new Error('未保留会议下行');
+      // 仅验证真实页端收到 124 时的持续分发，字节为合成标记。实际压缩数据在本机录制回放单独比对。
+      await decoder.onmessage({
+        target: decoder,
+        data: { type: 124, cid, format: 'H264', data: Int8Array.of(1, 2, 3) },
+      });
+    } else await noplugin.hanndleData_2045({ cid });
     noplugin.closeMspPlayerAndDom(cid);
     const limit = performance.now() + 2000;
-    while (!worker.retired && performance.now() < limit) await new Promise((done) => setTimeout(done, 10));
-    return { requests, starts, connected, retired: worker.retired, controls, notices };
+    while ((!worker.retired || (decoder && !decoder.retired)) && performance.now() < limit)
+      await new Promise((done) => setTimeout(done, 10));
+    return { requests, starts, connected, retired: worker.retired + (decoder?.retired ?? 0), controls, notices };
   } finally {
+    noplugin.closeMspPlayerAndDom(cid);
     window.Worker = receiver;
     devices.getUserMedia = get;
     device.audioDevices = previous;
+    device.videoDevices = cameras;
     device.micPermission = permission;
     capture.start = start;
   }
