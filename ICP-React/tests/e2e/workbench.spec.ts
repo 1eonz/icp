@@ -1,6 +1,7 @@
 /** 在真实浏览器验证本地会话、画面和原运行文件。所有用例只访问本次 localhost 站点。 */
 import { test, expect, type Page } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
+import type { LegacyWindow } from '../../src/runtime/sdk/loader';
 import { measurePreviewWall } from './preview-wall';
 import { installPort, type TestWindow } from './legacy-port';
 
@@ -224,8 +225,49 @@ for (const [name, path] of [
       alias: true,
       worker: 'undefined',
     });
+    // 模拟取消离开后的同页操作。旧监听已经运行，不能留下包裹入口或因离页而主动创建共享线程。
+    const restored = await page.evaluate(() => {
+      const host = window as LegacyWindow;
+      const send = host.sendMsg2ShareWorker;
+      window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+      return typeof send === 'function' && send === host.sendMsg2ShareWorker && host.myWorker === undefined;
+    });
+    expect(restored).toBe(true);
+    // 再用真实文档导航覆盖原生事件时序，页面异常由通用 pageerror 断言捕获。
+    await page.reload();
+    await expect(page.getByRole('button', { name: /加载原/ })).toBeVisible();
   });
 }
+
+/** 只加载独立 UMP 的原脚本，不登录。用旧宿主的标记验证实际翻译，避免文件返回 200 但词典没有生效。 */
+test('UMP 原版词典按宿主语言切换，刷新后保留选择', async ({ page }) => {
+  const language = page.locator('#langSelect');
+  const label = page.locator('#legacy-host [data-i18n="Video_surveillance"]');
+
+  // React 页面没有旧版文案节点。每次进入都在隐藏宿主里提前放一项，让原 i18n-handler 自己完成首次渲染。
+  async function loadDictionary() {
+    await page.goto(ump + '?runtime=original');
+    await page.locator('#legacy-host').evaluate((host) => {
+      const item = document.createElement('span');
+      item.dataset.i18n = 'Video_surveillance';
+      host.appendChild(item);
+    });
+    await page.getByRole('button', { name: /加载原/ }).click();
+    await expect(page.getByText('原脚本已就绪')).toBeVisible();
+  }
+
+  await loadDictionary();
+  await expect(language).toHaveValue('1');
+  await expect(label).toHaveText('视频监控');
+  // 选择框仅供旧脚本使用，父节点始终隐藏。直接触发它的原生选择事件，不替换翻译函数或预写存储。
+  await language.selectOption('2', { force: true });
+  await expect(label).toHaveText('Video surveillance');
+  await loadDictionary();
+  await expect(language).toHaveValue('2');
+  await expect(label).toHaveText('Video surveillance');
+  await language.selectOption('1', { force: true });
+  await expect(label).toHaveText('视频监控');
+});
 
 test('手机布局不产生页面级横向滚动', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1071,6 +1113,11 @@ for (const [profile, path] of [
     await expect(page.getByText('未登录', { exact: true })).toBeVisible();
     await expect(page.getByTestId('camera-list').getByRole('button')).toHaveCount(0);
     if (profile === 'ump') await expect(page.getByRole('button', { name: '重新进入' })).toBeVisible();
+    // 登录态已失效，页面编号仍属于原共享线程。保留当前文档以便等到离线端口收到完整注销消息。
+    await page.evaluate(() => window.dispatchEvent(new Event('beforeunload')));
+    await expect
+      .poll(async () => (await read()).filter((row) => row.op === 3))
+      .toEqual([{ type: 'lifecycle', op: 3, tab: 'local-test-tab', args: { value: 'local-test-tab' } }]);
   });
 }
 

@@ -23,6 +23,11 @@ export type LegacyWindow = Window & {
   UMPSDK?: UmpConstructor;
   ICPUISDK?: UmpConstructor;
   myWorker?: SharedWorker;
+  /** 原经典脚本的握手编号和发送入口。只在工作台尚未收到编号就离开页面时使用。 */
+  tabPageId?: string | number;
+  sendMsg2ShareWorker?: (type: string, operation: number, value: unknown) => unknown;
+  MessageType?: { LIFECYCLE: string };
+  ReqEnum?: { LIFECYCLE: { DESTRUCTPAGE: number } };
   Config?: Fields;
   MspPlayer?: unknown;
   VideoCapture?: unknown;
@@ -30,6 +35,34 @@ export type LegacyWindow = Window & {
 };
 export const legacy = window as LegacyWindow;
 const registry = new Map<string, Promise<void>>();
+
+/**
+ * 原 ICPSDK_ALL 在加载时就监听离页，收到共享线程握手后才有 tabPageId。两者之间刷新时，
+ * 旧发送函数会在检查端口前读取 undefined.funcId。此时尚无可注销的编号，也不能伪造空编号发给其它页。
+ * 必须在插入脚本前登记，确保先于原脚本的离页监听运行。已有编号时完全沿用原注销和主从移交。
+ */
+function guardEarlyUnload() {
+  const send = legacy.sendMsg2ShareWorker;
+  const lifecycle = legacy.MessageType?.LIFECYCLE;
+  const destroy = legacy.ReqEnum?.LIFECYCLE?.DESTRUCTPAGE;
+  if (legacy.tabPageId !== undefined || !send || lifecycle === undefined || destroy === undefined) return;
+
+  // 原监听一旦请求销毁就立即归还入口。若其它监听阻止了后续监听并取消导航，下一任务也要恢复。
+  // 微任务可能在两个原生监听之间执行，提前归还会让刷新再次报错。不要覆盖宿主自行替换的新函数。
+  const restore = () => {
+    if (legacy.sendMsg2ShareWorker === guarded) legacy.sendMsg2ShareWorker = send;
+  };
+  const guarded: typeof send = function (this: unknown, type, operation, value) {
+    if (type === lifecycle && operation === destroy && value === undefined && legacy.tabPageId === undefined) {
+      restore();
+      return;
+    }
+    // 透传其它业务及注册时的空串，保留原参数对象、调用上下文、同步返回和异常。
+    return send.call(this, type, operation, value);
+  };
+  legacy.sendMsg2ShareWorker = guarded;
+  window.setTimeout(restore, 0);
+}
 
 /** 以文档为基准保存旧 URL。加载失败移除相应节点和缓存，成功的全局脚本绝不重复执行。 */
 function append(path: string): Promise<void> {
@@ -44,10 +77,15 @@ function append(path: string): Promise<void> {
     } else {
       el.async = false;
       el.src = url;
-      if (path.endsWith('/ICPSDK_ALL.js')) el.id = 'icpsdk-script';
+      if (path.endsWith('/ICPSDK_ALL.js')) {
+        el.id = 'icpsdk-script';
+        // 同一文档使用固定监听引用，重试不会重复登记。即使后续 UMP 资源仍在下载也允许安全离开。
+        window.addEventListener('beforeunload', guardEarlyUnload, true);
+      }
     }
     el.onload = () => resolve();
     el.onerror = () => {
+      if (el.id === 'icpsdk-script') window.removeEventListener('beforeunload', guardEarlyUnload, true);
       el.remove();
       registry.delete(url);
       reject(new Error('旧资源加载失败 ' + path));

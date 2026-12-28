@@ -64,6 +64,8 @@ export function installPort(operations?: number[]) {
         const { type, operateId: op, tabPageId, value } = JSON.parse(body);
         const { funcId, ...input } = value;
         const packet: WireRecord = { type, op, tab: tabPageId, funcId };
+        // 注销的 value 是握手分配的字符串，不能像普通业务参数一样展开。仅保留已知模拟编号供离页检查。
+        if (type === 'lifecycle' && op === 3 && value === tab) packet.args = { value: tab };
         if (host.mediaCalls && type === 'getCloudICP' && input.path === 'util.callStatusMgr.allCalls') {
           // 只回应一次本地结构读取，不能替页端拼接状态判断。普通宿主测试仍沿用原消息脚本。
           log.push(packet);

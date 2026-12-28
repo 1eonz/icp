@@ -158,6 +158,10 @@ WebCodecs 是浏览器提供的编解码接口。这里的 `VideoDecoder` 接收
 
 可以同时启动两路离线监控，放大画面，再从「单画面」切换 01 和 02。在 [Sample](../ICP-React/src/pages/workbench/components/monitor-wall.tsx) 中，画布属于当前通话，绘制任务只属于当前可见周期。查看 DOM 时两张画布都还在，隐藏那路的 `width` 已归零，统计角标只剩一组。切回四画面会从关键帧重启隐藏源，恢复每路独立的绘制统计。仅放大时没有源切换，Esc 恢复布局不会重新呼叫。
 
+**刷新时先看页面编号。** 工作台加载旧脚本时就注册了离页监听。此时共享业务线程可能还没有分配 `tabPageId`，用它发送页面注销会在准备参数时读到 `undefined.funcId`。工作台的 [guardEarlyUnload](../ICP-React/src/runtime/sdk/loader.ts) 在原监听之前检查编号，只在编号和销毁参数都未定义时略过这一次无效注销。此时没有登记到该编号的端口，也没有要按这个编号释放的视频。
+
+拿到编号后，即使账号已经离线，仍由原页端发出 `lifecycle` 的 3 号操作。[共享线程](../ICP-React/vendor/sdk/js/huaweiSDK/worker.js#L34905) 按页面编号查找端口和所属通话，再按每路的 `cid` 释放视频。可以在[工作台回归](../ICP-React/tests/e2e/workbench.spec.ts)里对照只加载脚本后刷新、登录失效后离页两个场景。后者在本地模拟端口核对一次注销，以及 `tabPageId` 和 `value` 中相同的编号。该检查只到页面发送端，不能据此推断真实服务器已收到挂断请求。
+
 ### 16. 怎样定位语音播放积压
 
 在多窗口免插件原链路中，解码 Worker 的 `handleAudioData(start, size, pts)` 把 PCM 和第三个整数传到页面，页面再将它命名为 `pts` 并传给播放器。已新增受控探针，直接加载锁定的 `video.play.worker.js`、`sdk.js` 和 `sdk.wasm`，送入本地合成 PCMU RTP 包。Chromium 与 Firefox 都观察到 PCM 回调第三字段等于输入 `cid`（1784007422），与包中的 RTP 时间戳 `0x01020304` 不同，每次输出 320 字节 PCM。因此对当前锁定哈希组合，这个值已实测为流标识，不是音频时间戳。可读的 [WASM 解码源码](../eSDK_JS/WEB_PLAYER/jssdk_media_wasm/web_player_wasm.cpp#L205) 也将 `cid` 放在该回调位置；虽然相邻打包源码存在对应关系差异，动态探针已直接验证了锁定二进制行为。换 SDK/WASM 版本后应重新跑探针，不要把该字段交给 `MediaTimestampUnwrapper`。

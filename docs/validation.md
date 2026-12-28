@@ -1,10 +1,37 @@
 # ICP React 验证记录
 
-2026-12-26 · 本地还原样本 · [交接与计划](handoff.md) · [使用说明](../ICP-React/README.md) · [构建与交付规范](build-contract.md) · [视频学习笔记](video-monitor.md)
+2026-12-28 · 本地还原样本 · [交接与计划](handoff.md) · [使用说明](../ICP-React/README.md) · [构建与交付规范](build-contract.md) · [视频学习笔记](video-monitor.md)
 
 **已在本机复现多处停流时序问题，尚未定位现场崩溃根因。** 已验证离线登录、查询、监控、视频电话、入会、提前释放和重开。原版页端、Worker 传输与媒体分开验证。多窗口候选仅在隔离站点和本地空白宿主使用，轻量组帧等单项对照只在独立 Playwright 响应中生效，未接生产服务器、真实 MSP、摄像头或上级应用，未发布旧包。
 
 ## 本轮音视频验收
+
+### UMP 语言文件与整站复测
+
+2026-12-28 · 从 `5fa2965` 继续 · Windows 10.0.26200、i7-7700K、16,347 MiB 可见物理内存、Node.js 26.8.1、Chrome 159.0.8154.113、Firefox 162.0。只使用回环地址、离线端口和合成样例。
+
+**语言文件来源与复核**
+
+- 独立 UMP 使用 [运行锁中的 29,668 字节样本](../ICP-React/build/runtime-lock.json#L91)，SHA-256 为 `af18ae217d0b1a650c09c76170a19b52f83a434740fc6fd5504c1dcaed947871`。核对首次引入的 `aa38235`、`2ec1a39`、本轮基线、原有站点副本和新站点，字节一致。内嵌 UMP 的同名文件为 48,800 字节，未混用。
+- 执行前用 TypeScript 解析 Git 原始内容。仅有一条 `const translations` 声明，两个语言对象合计 595 个字符串值，没有函数调用、计算属性或其它执行语句。两种语言各有 5 个历史重复键，实际为中文 293 键、英文 292 键。保留锁定原件和原取值顺序。
+- 12 月 25 日的 [Defender 记录](#本机录制回放与多路小窗)使用安全情报版本 `1.467.151.0`。本轮用 `1.467.208.0` 对已有产物中的同内容文件单独扫描，未发现威胁。仅从 Git 补回 `ICP-React/vendor/ump/js/huaweiSDK/lang.js`，对该路径再次扫描并复核摘要，均通过。实时保护保持开启，未还原隔离区样本、添加例外或修改运行锁。证据支持当前仓库文件是普通语言数据。没有取得隔离时的独立摘要，无法据此确认原告警为误报。
+
+**刷新与注销**
+
+在 Chrome 开发页加载 UMP、切到英文后刷新，复现 [原页端离页监听](../ICP-React/vendor/ump/js/huaweiSDK/ICPSDK_ALL.js#L41) 在未取得页面编号时读取 [空参数的 funcId](../ICP-React/vendor/ump/js/huaweiSDK/ICPSDK_ALL.js#L538)。在脚本加载完成后才登记保护仍然复现。[React 工作台加载器](../ICP-React/src/runtime/sdk/loader.ts) 改在插入脚本前登记。只在离页且编号、销毁参数均未定义时拦下该次无效消息，随后归还发送入口。已握手时仍由原 SDK 完成页面注销。未改变独立交付的 SDK、UMP 或共享线程。
+
+Chrome 和 Firefox 的开发页各通过 5 项定向测试，覆盖 SDK 和 UMP 加载后刷新、发送函数恢复、UMP 中英文切换与同标签刷新保留、登录失效后原编号注销。离线端口分别观察到一次 `lifecycle`、操作 3，`value` 和 `tabPageId` 均为握手时的模拟编号。保留页面异常和站外访问断言。
+
+另在新构建站点用临时本地端口延迟注册回包，Chrome 和 Firefox 各覆盖 SDK 与 UMP。端口已建但编号未到时，连续两次触发并取消离页，发送函数均已归还。补发模拟编号后，保持初始化未回执再触发离页。四次均依次观察到操作 1（注册，空串）、2（初始化）和 3（注销，原编号），未出现提前或重复注销。模拟端口不访问真实 MSP，没有验证服务器端释放。
+
+**本机验证与限制**
+
+- `npm run check` 通过。两份 TypeScript 配置、ESLint、Prettier、91 个测试文件共 886 项单测、91 个运行输入、3 套组合及 15 份消息表均通过。
+- `npm run build` 重新生成站点，`npm run verify:demo` 核对 3 个入口、70 个锁定文件及整站 80 件回执。`npm run verify:integrated` 核对 `integrated-77c58e4db8ea1eebd9d3` 的 37 件和 8 个改件。
+- 完整工作台回归没有加标题过滤，包含前期排除的 UMP 用例。Chrome 开发页 `test:dev` 通过 41 项。新站点子路径的 `test:e2e` 与 `test:firefox` 各通过 41 项。挂入组合 SDK 后，Chrome 和 Firefox 的 `test:integrated-ui` 各通过 43 项，含 2 项录制回放。五组共 209 次执行，包含重复场景，未将定向复测再计入。
+- 新站点上的 `test:integrated-bridge` 定向回归，Chrome 和 Firefox 各通过 6 项。覆盖独立 UMP 资源隔离、摄像头回环故障恢复、挂载前挂断和同号重开、点呼音频透传中挂断再入会、首张软件帧待绘时挂断、纯语音组呼换权和重开麦。使用合成源和模拟业务端口，未操作实体摄像头或麦克风。
+- `verify:upstream` 逐项检查同级还原样本，唯一失败项为 `eSDK_JS/JS_DEV/ump/js/huaweiSDK/lang.js` 缺失。`verify:original` 因根目录缺少 `restore-eSDK_JS.txt` 无法开始全树对照。保留只读还原树原状。两项检查均独立于 React 的构建输入。
+- `npm run test:wall16 -- --integrated --preflight` 读到可用物理内存 6,166 MiB，提交余量 2,732 MiB，低于完整链要求的 10,240 MiB，返回 2。未降低门槛，未启动十六路并发、八小时长稳或真实环境联调。
 
 ### 跨业务开通与媒体透传
 
