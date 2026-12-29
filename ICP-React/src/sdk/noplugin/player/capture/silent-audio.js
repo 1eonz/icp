@@ -1,6 +1,6 @@
 /** 语音保活与设备监听。保活按 20 ms 生产，连接门控仅约束保活，正常采集仍按原回调发送。 */
 import { releaseInputRecorder } from './audio-input.js';
-import { captureGuard } from './session.js';
+import { captureGuard, logSilentEncodeFailure } from './session.js';
 import { AudioRecorder } from '../player/audio-recorder.js';
 const SILENT_AUDIO_FRAME_SAMPLES = 160; // 8 kHz 单声道 × 20 ms。
 
@@ -191,8 +191,9 @@ export function _startSilentAudioZeroPcm(capture, reason) {
         capture.ssrcAudio,
         Number(capture.audioOutputFormat),
       );
-    } catch (e) {
-      console.error('[Silent][audio] encode zero pcm error:', e);
+    } catch {
+      // 仅压缩重复日志。继续按原 20 ms 时钟尝试，避免短时编码异常使整通保活停发。
+      logSilentEncodeFailure(active, '[Silent][audio] encode zero pcm error');
     }
   };
   tick();
@@ -287,8 +288,9 @@ export function _encodeSilentPcm(capture, pcmData) {
     try {
       capture.wasmInstance.HEAP8.set(new Uint8Array(frame.buffer, frame.byteOffset, byteLen), ptr);
       capture.wasmInstance._EncodePcm(ptr, byteLen, capture.ssrcAudio, Number(capture.audioOutputFormat));
-    } catch (e) {
-      console.error('[Silent][audio] encode source pcm error:', e);
+    } catch {
+      // 同一批文件采样可包含多帧，失败仍按原边界推进，避免重发或积压旧采样。
+      logSilentEncodeFailure(active, '[Silent][audio] encode source pcm error');
     }
     // 每次编码都能回调 onData，挂断后原指针不再有效。
     if (!active()) return;

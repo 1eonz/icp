@@ -84,15 +84,19 @@ const rebuildDecoderToWasm = (link, sender, reason, pageId, exhausted = false) =
         // 旧采集器也可能已关闭。只清理临时线程，不重新获取设备。
       }
     }
-    if (decoder)
-      icpMediaLifecycle.stopMediaWorker(
-        decoder,
-        { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP },
-        500,
-        undefined,
-        !bound && !initialized,
-      );
-    icpMediaLifecycle.discardUnpublishedVideo(null, null, channel);
+    // 临时线程停止失败也要归还未交接的两端口，随后仍向调用方抛出停止异常。
+    try {
+      if (decoder)
+        icpMediaLifecycle.stopMediaWorker(
+          decoder,
+          { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP },
+          {
+            unstarted: !bound && !initialized,
+          },
+        );
+    } finally {
+      icpMediaLifecycle.discardUnpublishedVideo(null, null, channel);
+    }
     console.warn('[W.Decoder] 软解切换未完成，保留原收包通道', error?.message);
     return;
   }
@@ -103,8 +107,12 @@ const rebuildDecoderToWasm = (link, sender, reason, pageId, exhausted = false) =
   link.mspPlayConfig = config;
   replaceDecoderIndexes(link, sender, decoder);
   releaseDecodeAcceleration(link);
-  icpMediaLifecycle.stopMediaWorker(sender, { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP }, 500, undefined, exhausted);
-  icpMediaLifecycle.discardUnpublishedVideo(null, null, previousChannel);
+  try {
+    icpMediaLifecycle.stopMediaWorker(sender, { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP }, { unstarted: exhausted });
+  } finally {
+    // 旧线程退出报错也不能留下已经替换的数据通道。
+    icpMediaLifecycle.discardUnpublishedVideo(null, null, previousChannel);
+  }
   applyDecodeTier(link, decoder, 2);
 };
 
@@ -138,18 +146,32 @@ const recoverFailedDecoder = (link, sender, pageId) => {
   link.videoDecodeWorker = null;
   replaceDecoderIndexes(link, sender, null);
   releaseDecodeAcceleration(link);
-  icpMediaLifecycle.stopMediaWorker(sender, { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP }, 500, undefined, true);
-  icpMediaLifecycle.discardUnpublishedVideo(null, null, link.channel);
+  // 先摘下本代端口，避免 terminate 同步重入后误关后来者。任何一步失败都要继续解绑并检查通知资格。
+  const channel = link.channel;
   link.channel = null;
-  // 仅解除仍指向已退出线程的采集端引用，上行的设备、回调与收包线程继续由当前通话持有。
-  if (entry.capture?.videoWorker === sender) {
-    try {
-      entry.capture.setVideoWorker(null);
-    } catch (error) {
-      console.warn('[W.Decoder] 清理解码线程绑定失败', error?.name);
-    }
-  }
-  cloudICP.util.log(pageId, { logLevel: 'error', logMsg: '[W.Decoder] decoder recovery exhausted, cid=' + link.cid });
+  icpMediaLifecycle.finishMediaCleanup([
+    () => icpMediaLifecycle.stopMediaWorker(sender, { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP }, { unstarted: true }),
+    () => icpMediaLifecycle.discardUnpublishedVideo(null, null, channel),
+    () => {
+      // 仅解除仍指向退出线程的采集端引用，上行设备、回调与收包线程继续由当前通话持有。
+      if (entry.capture?.videoWorker !== sender) return;
+      try {
+        entry.capture.setVideoWorker(null);
+      } catch (error) {
+        console.warn('[W.Decoder] 清理解码线程绑定失败', error?.name);
+      }
+    },
+    () =>
+      cloudICP.util.log(pageId, {
+        logLevel: 'error',
+        logMsg: '[W.Decoder] decoder recovery exhausted, cid=' + link.cid,
+      }),
+    () => notifyDecoderFailureIfCurrent(link, entry),
+  ]);
+};
+
+/** 只为恢复耗尽且仍在通话中的原连接发送既有失败通知，不触发挂断或重连。 */
+const notifyDecoderFailureIfCurrent = (link, entry) => {
   // 解绑采集器和宿主日志均可能同步重开。仅当前仍无解码器的连接能通知一次，旧线程的迟到事件
   // 会被发送者身份检查挡住。监控断线重建期间仍由原首画探测决定成败，不能把每次尝试当成最终故障。
   if (

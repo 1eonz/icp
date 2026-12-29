@@ -47,9 +47,9 @@ let g_beforeDecodeTimestamp = 0; // 最新一次准备解码的帧数据，对�
 let g_afterDecodeTimestamp; // 解码获得的最新一帧数据，对应的时间戳
 
 // 实时性保护（webcodecs 路径）：解码吞吐不足时解码器内部队列积压（JS 层不可见），延迟无限增长。
-// 按 decodeQueueSize 度量：超阈值丢P帧等关键帧跳到实时点，队列排空后恢复正常解码。
+// 队列回落只能解除负载限制。跳过预测帧后仍需关键帧恢复参考链，超时只诊断，不放行残链。
 const REALTIME_DROP_QUEUE_FRAMES = 50; // 待解码队列超过50帧(约2s@25fps)开始丢P帧
-const REALTIME_RESUME_QUEUE_FRAMES = 25; // 队列排空到25帧以内时恢复正常解码
+const REALTIME_RESUME_QUEUE_FRAMES = 25; // 队列回落到 25 帧以内时停止按负载丢帧
 let g_realtimeDropping = false; // 仅代表队列高水位，回落和参考帧是否完整分别判断
 let g_missingReference = false; // 过载确实跳过了参考帧，须等关键帧重新建立依赖链
 let g_realtimeDropCount = 0; // 累计丢弃P帧数

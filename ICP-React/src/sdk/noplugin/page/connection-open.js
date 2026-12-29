@@ -37,7 +37,14 @@ const keepCaptureOnly = (state, owner, cid) => {
   // 采集器或宿主日志抛错时仍要执行后续归还步骤。清完后同步抛回第一处异常，保留原回调的错误语义。
   icpMediaLifecycle.finishMediaCleanup([
     () => {
-      if (expired && entry.capture) entry.capture.stop();
+      // 旧连接可能在采集完成前已断开。立即清表，迟到的拒绝只记本地诊断，不触碰同号新路。
+      if (!expired || !entry.capture) return;
+      const stopped = entry.capture.stop();
+      if (stopped == null) return;
+      // 宿主可能重写 console.warn。单独接住日志异常，避免停止失败又产生未处理的拒绝。
+      void Promise.resolve(stopped)
+        .catch(() => console.warn('[ICP][capture] 过期采集异步停止失败'))
+        .catch(() => undefined);
     },
     () => {
       if (!expired) return;

@@ -6,6 +6,20 @@ import { releaseDecoderModule } from './page-module.ts';
 
 type StopResult = 'acknowledged' | 'failed' | 'timeout' | 'unavailable' | 'unstarted';
 
+/** 仅用于免插件页面内部调度。各项都留在页面，不随 101 消息发给线程。 */
+interface StopOptions {
+  /** 私有确认与真实 close 共用一次等待，单位毫秒。 */
+  timeoutMs?: number;
+  /** 解码线程尚未启动或已退出时，投递后直接终止，不申请确认通道。 */
+  unstarted?: boolean;
+  /** 收包线程投递成功后交出本地控制端，用于等待解码侧撤下。 */
+  onTransferred?: (port: MessagePort) => void;
+  /** 仅保留浏览器报错后可能迟到的真实关闭事件，超时不合成关闭码。 */
+  pendingClose?: { type: number; deliver: (event: MessageEvent) => void };
+  /** 无论独立线程怎样退出，均在尝试终止后通知此回调。 */
+  onSettled?: (reason: StopResult) => void;
+}
+
 /**
  * 同步投递旧 101，关闭回调前给解码器最多 timeoutMs 毫秒收尾；未初始化时可直接终止。
  * onTransferred 只供本次 RTP 停止记录独立控制端，onSettled 在解码线程退出后放行该端口。
@@ -15,11 +29,7 @@ type StopResult = 'acknowledged' | 'failed' | 'timeout' | 'unavailable' | 'unsta
 export function stopMediaWorker(
   worker: Worker,
   command: { type: number },
-  timeoutMs = 500,
-  onSettled?: (reason: StopResult) => void,
-  unstarted = false,
-  onTransferred?: (port: MessagePort) => void,
-  pendingClose?: { type: number; deliver: (event: MessageEvent) => void },
+  { timeoutMs = 500, onSettled, unstarted = false, onTransferred, pendingClose }: StopOptions = {},
 ) {
   // 先撤销等候的编译订阅，再沿用原 101 确认。没有订阅的收包线程和未初始化的解码线程直接略过。
   releaseDecoderModule(worker);
@@ -106,7 +116,9 @@ export function stopMediaWorker(
     // MessageEvent.ports 是浏览器原生转移列表。event.data 仍然只有 { type: 101 }。
     worker.postMessage(command, [channel.port2]);
     onTransferred?.(local);
-  } catch {
+  } catch (error) {
+    // 同步模拟端口可能在投递内立即完成确认。终止已执行时保留原异常，避免按发送失败再次收尾。
+    if (settled) throw error;
     // 创建通道失败时仍按原方式投递一次 101。已尝试转移则不能盲目重发，避免重复清理。
     if (!channel) {
       try {

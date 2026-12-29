@@ -932,8 +932,9 @@ export class MspPlayer {
     );
   }
 
-  // 新增：动态设置视频适配模式的方法
+  /** 更新后续画面的适配方式。停止时已释放播放配置，迟到的窗口布局回调直接结束。 */
   setVideoFitMode(fitMode) {
+    if (this.stopStatus) return;
     if (Object.values(MspPlayer.VIDEO_FIT_MODE).includes(fitMode)) {
       this.playConfig.videoFitMode = fitMode;
     } else {
@@ -962,11 +963,9 @@ export class MspPlayer {
     }
   }
 
-  /**
-   * 挂载播放器，需要new MspPlayer后第一个调用，进需要调用一次。之后就可以开始播放。
-   */
+  /** 视频播放器创建后挂载一次。停止回调可能在容器清空前重入，旧实例不能再向宿主追加节点。 */
   mount() {
-    if (!this.mediaMode.video) return;
+    if (this.stopStatus || !this.mediaMode.video) return;
     // 将视频元素添加到容器
     this.containerBox.appendChild(this.canvas || this.video);
     // 如果需要显示播放控制栏，创建控制按钮

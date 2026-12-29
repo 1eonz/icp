@@ -40,6 +40,7 @@ function fixture() {
   }
   const sdk = runInNewContext(scripts + '\nnew ICPSDK_Dispatch_NoPlugin()', {
     Worker,
+    console: { log: vi.fn(), warn: log, error: vi.fn() },
     MessageChannel: class {
       port1 = { side: 1 };
       port2 = { side: 2 };
@@ -160,6 +161,34 @@ test.each(['192.0.2.20', '0.0.0.0'])('组呼仅采集时保持连接，使用默
   await receive({ data: { type: 7, data: closed } });
   expect(abnormal).toHaveBeenCalledExactlyOnceWith(link, closed);
   expect(links.size).toBe(0);
+});
+
+/** 异步停止和宿主日志均失败时，不能产生未处理的拒绝，也不能把旧设备的异常正文传给上级。 */
+test('过期采集停止拒绝时保留同号新连接，日志抛错仍完成回收', async () => {
+  const { sdk, links, log } = fixture();
+  const next = { connect: {}, capture: { stop: vi.fn() } };
+  const capture = {
+    stop: vi.fn(async () => {
+      links.set(12, next);
+      throw new Error('旧设备私有信息');
+    }),
+  };
+  // 加载完毕时旧连接刚刚关闭。只有这一代的停止会失败，下一代已进入通话表。
+  const link = sdk.buildWebsocketCon({ cid: 12, server: '0.0.0.0,443' }, 'audio', (owner: { readyState: number }) => {
+    owner.readyState = 0;
+    links.set(12, { connect: owner, capture });
+    return null;
+  });
+  log.mockImplementation((message) => {
+    if (typeof message === 'string' && message.startsWith('[ICP][capture]')) throw new Error('宿主不接收日志');
+  });
+  await link.rtpHandleWorker.onmessage({ data: { type: 5, cid: 12 } });
+  await vi.waitFor(() => expect(log).toHaveBeenCalledWith('[ICP][capture] 过期采集异步停止失败'));
+  expect(JSON.stringify(log.mock.calls)).not.toContain('旧设备私有信息');
+  expect(capture.stop).toHaveBeenCalledOnce();
+  expect(link.closedByRelease).toBe(true);
+  expect(links.get(12)).toBe(next);
+  expect(next.capture.stop).not.toHaveBeenCalled();
 });
 
 /** 设备授权迟到时旧连接已关闭。旧采集器的 stop 可能通过业务回调开出同号新连接。 */

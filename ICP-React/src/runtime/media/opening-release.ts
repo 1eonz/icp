@@ -20,7 +20,7 @@ interface Link {
   onclose?: (event: unknown) => void;
   onerror?: (event: unknown) => void;
 }
-type Capture = { stop: () => void };
+type Capture = { stop: () => unknown };
 // 只有本次 SDK 新建的本地预览才能在未登记挂断时撤下。记录节点本身，不通过 id 重新查找。
 type Preview = { parent: Element; node: Element };
 type CreatePlayer = (connection: Link, data: MediaParams, config: unknown) => Promise<unknown>;
@@ -75,6 +75,19 @@ export function installOpeningRelease(
     if (opening.get(cid) === entry) opening.delete(cid);
   }
 
+  /**
+   * 取消开通或收回迟到设备时立即停止原实例。公开 stop 的同步异常仍走原 finally，
+   * 异步拒绝只作脱敏记录，不延后释放线程。保留在安装函数内以兼容浏览器单独执行此函数。
+   */
+  function stopPendingCapture(capture?: Capture | null) {
+    const stopped = capture?.stop();
+    if (stopped == null) return;
+    // 宿主可能重写 console.warn。单独接住日志异常，避免停止失败又产生未处理的拒绝。
+    void Promise.resolve(stopped)
+      .catch(() => console.warn('[ICP][capture] 取消开通时异步停止失败'))
+      .catch(() => undefined);
+  }
+
   /** 只回收本次尚未登记的连接。此时按 cid 调原 close 会漏掉本路，甚至误关已复用号码的新路。 */
   function cancel(cid: Cid, entry: Opening) {
     if (opening.get(cid) !== entry) return;
@@ -101,7 +114,7 @@ export function installOpeningRelease(
       if (preview && preview.node.parentNode === preview.parent) preview.node.remove();
     } finally {
       try {
-        capture?.stop();
+        stopPendingCapture(capture);
       } finally {
         // 原工具函数只结束这两个专用 Worker 和消息端口，不走异常断线的重拨分支。
         if (!link.closedByRelease) {
@@ -148,7 +161,7 @@ export function installOpeningRelease(
       connection.checkOpening = (capture, phase, preview) => {
         if (opening.get(cid) !== entry) {
           // init 可能在 stop 之后才获得设备或创建资源。仅当初始化确实返回时，再收回本代的采集器。
-          capture?.stop();
+          stopPendingCapture(capture);
           return false;
         }
         // 组呼授权期间换权时，旧采集由原处理器接回并立即停止。显式 null 才移交，普通复查不改变归属。

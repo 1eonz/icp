@@ -2,7 +2,7 @@
  * 多窗口 .090 纯语音点呼初始化、重新开启麦克风与组呼换权使用的本地归属检查。
  * 不发送信令。每个媒体连接只记录当前等待中的一次上行启动，等待结束立即移除。
  */
-type Capture = { stop: () => void };
+type Capture = { stop: () => unknown };
 type Connection = {
   readyState?: number;
   closedByRelease?: boolean;
@@ -24,7 +24,14 @@ export function observeVoiceOpening(entry: Entry, capture: Capture, switching: b
   function cancel() {
     if (link?.cancelVoiceOpening !== cancel) return;
     delete link.cancelVoiceOpening;
-    if (switching) capture.stop();
+    if (!switching) return;
+    // 此函数也会单独嵌入旧页端。临时抢权采集由这里独占，停止拒绝不能打断后一次抢权或再次释放。
+    const stopped = capture.stop();
+    if (stopped == null) return;
+    // 宿主可能重写 console.warn。单独接住日志异常，避免停止失败又产生未处理的拒绝。
+    void Promise.resolve(stopped)
+      .catch(() => console.warn('[ICP][capture] 撤销抢权时异步停止失败'))
+      .catch(() => undefined);
   }
   // 该对象仅为页内连接。使用不可枚举字段，避免原日志、对象展开或参数复制携带本地函数。
   Object.defineProperty(link, 'cancelVoiceOpening', { value: cancel, configurable: true });

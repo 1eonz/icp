@@ -1,4 +1,46 @@
 /** 本地媒体 WebSocket 和数据端口。握手成功后优先发音频，停止时先断流，再确认已撤下解码通道。 */
+// 10 秒仅用于定位浏览器仍处于 CONNECTING 的连接。它不限制握手时长，也不参与原重试和首包时序。
+const HANDSHAKE_OBSERVATION_MS = 10000;
+const SOCKET_CONNECTING = 0;
+let handshakeObservation = null;
+
+/** 本线程只观察当前连接。先使观察失效，再撤销计时器，避免旧连接的迟到回调干扰新连接。 */
+function cancelHandshakeObservation(socket) {
+  const observation = handshakeObservation;
+  if (!observation || observation.socket !== socket) return;
+  handshakeObservation = null;
+  try {
+    clearTimeout(observation.timer);
+  } catch {
+    // 宿主封装的计时器可能拒绝撤销。任务即使被调度也会核对身份，不能影响原握手或关闭通知。
+  }
+}
+
+/** 收包线程装好原事件后启动一次本机观察。只输出阶段和阈值，不记录连接地址、通话号和媒体内容。 */
+function observeHandshake(socket) {
+  const observation = { socket, timer: null };
+  handshakeObservation = observation;
+  try {
+    observation.timer = setTimeout(() => {
+      if (handshakeObservation !== observation) return;
+      handshakeObservation = null;
+      try {
+        // 浏览器可能已改变状态而尚未派发 open 或 close。只在原实例此刻仍等待握手时记一次。
+        if (_mediaSDKServerWs !== socket || socket.readyState !== SOCKET_CONNECTING) return;
+        console.info(
+          '[ICP][media-handshake]',
+          JSON.stringify({ phase: 'connecting', thresholdMs: HANDSHAKE_OBSERVATION_MS }),
+        );
+      } catch {
+        // 宿主禁用控制台时放弃诊断，不能触发 Worker 故障回收。
+      }
+    }, HANDSHAKE_OBSERVATION_MS);
+  } catch {
+    // 诊断计时不可用时仍由浏览器正常派发连接事件。
+    handshakeObservation = null;
+  }
+}
+
 /**
  * WebSocket 被浏览器在构造时同步拒绝时没有实例，也就没有后续 close。沿用页端的本地回收入口，
  * 只报告原类型 cid 与本地阶段，不上传地址、异常原文或虚构的服务器关闭码。未握手不能发首包。
@@ -47,8 +89,11 @@ self.onmessage = async function MessageHander(event) {
       // 创建与bdc之间的websocket，用于接收发送音视频数据（rtp包）
       console.log('[' + getCurrentDate() + '][rtp.handle.worker] start create rtp websocket to bdc.');
       if (!g_websocketParam) g_websocketParam = event.data.websocketParam;
+      cancelHandshakeObservation(_mediaSDKServerWs);
       _mediaSDKServerWs = createMediaSocket(g_websocketParam);
       if (!_mediaSDKServerWs) return;
+      // 事件闭包只用本次实例撤销观察，避免旧连接的迟到事件撤销同号新连接的计时。
+      const socket = _mediaSDKServerWs;
       g_cid = g_websocketParam.cid;
       _mediaSDKServerWs.msgBuffer = [];
       _mediaSDKServerWs.getFirstMarker = false;
@@ -60,6 +105,7 @@ self.onmessage = async function MessageHander(event) {
 
       // 监听sdkServer websocket建立事件
       _mediaSDKServerWs.onopen = function (event) {
+        cancelHandshakeObservation(socket);
         self.postMessage({
           type: ACTION_MSG_TYPE.DATA_TYPE.WEBSOCKET_TO_BDC_GET_ONPEN,
           cid: g_websocketParam.cid,
@@ -82,6 +128,7 @@ self.onmessage = async function MessageHander(event) {
 
       // 关闭websocket连接
       _mediaSDKServerWs.onclose = function (event) {
+        cancelHandshakeObservation(socket);
         // 原生 CloseEvent 不可结构化克隆，直接 postMessage 会抛 DataCloneError；主线程按 data.cid 做清理
         self.postMessage({
           type: ACTION_MSG_TYPE.DATA_TYPE.WEBSOCKET_TO_BDC_GET_CLOSE,
@@ -94,6 +141,7 @@ self.onmessage = async function MessageHander(event) {
 
       //监听sdkServer websocket发生异常、错误
       _mediaSDKServerWs.onerror = function (event) {
+        cancelHandshakeObservation(socket);
         self.postMessage({
           type: ACTION_MSG_TYPE.DATA_TYPE.WEBSOCKET_TO_BDC_GET_ERROR,
           cid: g_websocketParam.cid,
@@ -104,6 +152,7 @@ self.onmessage = async function MessageHander(event) {
       };
 
       _mediaSDKServerWs.onmessage = receiveMediaPacket;
+      observeHandshake(socket);
       break;
     }
     case ACTION_MSG_TYPE.DATA_TYPE.SEND_RTP_DATA: {
@@ -114,6 +163,7 @@ self.onmessage = async function MessageHander(event) {
       break;
     }
     case ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP: {
+      cancelHandshakeObservation(_mediaSDKServerWs);
       console.log('[' + getCurrentDate() + '][rtp.handle.worker] stop.', event.data);
       startingAudio.clear();
       g_decoderHandoff = null;
@@ -145,6 +195,7 @@ self.onmessage = async function MessageHander(event) {
 
 // 捕获 Worker 内部的错误
 self.onerror = async function (event) {
+  cancelHandshakeObservation(_mediaSDKServerWs);
   console.error('[rtp.handle.worker] Worker error occurred:', event.message);
   console.log('[rtp.handle.worker] close worker start, cid=', g_cid);
   startingAudio.clear();

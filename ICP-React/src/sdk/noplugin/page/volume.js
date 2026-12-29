@@ -250,7 +250,9 @@ ICPSDK_Dispatch_NoPlugin.prototype.muteSpeaker_wrequst = function (param) {
   cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
   param.rsp = response;
   param.value = {};
-  param.value.cid = param.cid;
+  // 事件会删除顶层 cid，宿主也能同步改写 value。固定本次标识和汇总值供回调后的日志使用。
+  const cid = param.cid;
+  param.value.cid = cid;
   var funcId = param.funcId;
   delete param.cid;
   delete param.callbackFuncId;
@@ -259,7 +261,7 @@ ICPSDK_Dispatch_NoPlugin.prototype.muteSpeaker_wrequst = function (param) {
   if (typeof funcMap[funcId] != 'undefined') {
     // 根据funcId调用缓存中的回调函数
     funcMap[funcId](param);
-    console.log('[muteSpeaker_wrequst] 静音完成，cid =', param['cid'], ', result =', param.rsp, ', time =', Date.now());
+    console.log('[muteSpeaker_wrequst] 静音完成，cid =', cid, ', result =', response, ', time =', Date.now());
   } else {
     cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'muteSpeaker_wrequst not find function.' });
   }
@@ -290,7 +292,9 @@ ICPSDK_Dispatch_NoPlugin.prototype.unmuteSpeaker_wrequst = function (param) {
     cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
     param.rsp = response;
     param.value = {};
-    param.value.cid = param.cid;
+    // 解除静音沿用相同的标识快照，避免从已交付的事件中回读日志字段。
+    const cid = param.cid;
+    param.value.cid = cid;
     var funcId = param.funcId;
     delete param.cid;
     delete param.reqId;
@@ -298,14 +302,7 @@ ICPSDK_Dispatch_NoPlugin.prototype.unmuteSpeaker_wrequst = function (param) {
     if (typeof funcMap[funcId] != 'undefined') {
       // 根据funcId调用缓存中的回调函数
       funcMap[funcId](param);
-      console.log(
-        '[unmuteSpeaker_wrequst] 静音完成，cid =',
-        param['cid'],
-        ', result =',
-        param.rsp,
-        ', time =',
-        Date.now(),
-      );
+      console.log('[unmuteSpeaker_wrequst] 解除静音完成，cid =', cid, ', result =', response, ', time =', Date.now());
     } else {
       cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'unmuteSpeaker_wrequst not find function.' });
     }
@@ -349,9 +346,12 @@ ICPSDK_Dispatch_NoPlugin.prototype.muteGroup_wrequst = function (param) {
         }
       }
 
-      param.rsp = rsp.toString();
+      // 群组事件继续以 value.cid 交付群组号，日志保留原类型的 grpid，不向事件补回已删除的字段。
+      const grpid = param.grpid;
+      const response = rsp.toString();
+      param.rsp = response;
       param.value = {};
-      param.value.cid = param.grpid;
+      param.value.cid = grpid;
       var funcId = param.funcId;
       delete param.grpid;
       delete param.reqId;
@@ -359,14 +359,7 @@ ICPSDK_Dispatch_NoPlugin.prototype.muteGroup_wrequst = function (param) {
       if (typeof funcMap[funcId] != 'undefined') {
         // 根据funcId调用缓存中的回调函数
         funcMap[funcId](param);
-        console.log(
-          '[muteGroup_wrequst] 静音完成，grpid =',
-          param.grpid,
-          ', result =',
-          param.rsp,
-          ', time =',
-          Date.now(),
-        );
+        console.log('[muteGroup_wrequst] 静音完成，grpid =', grpid, ', result =', response, ', time =', Date.now());
       } else {
         cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'muteGroup_wrequst not find function.' });
       }
@@ -401,9 +394,12 @@ ICPSDK_Dispatch_NoPlugin.prototype.unmuteGroup_wrequst = function (param) {
     cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
   }
 
-  param.rsp = rsp.toString();
+  // 事件接收方可能复用或清空对象。群组标识和结果在交付前保留，日志仍在回调后记录。
+  const grpid = param.grpid;
+  const response = rsp.toString();
+  param.rsp = response;
   param.value = {};
-  param.value.cid = param.grpid;
+  param.value.cid = grpid;
   var funcId = param.funcId;
   delete param.grpid;
   delete param.reqId;
@@ -412,14 +408,7 @@ ICPSDK_Dispatch_NoPlugin.prototype.unmuteGroup_wrequst = function (param) {
   if (typeof funcMap[funcId] != 'undefined') {
     // 根据funcId调用缓存中的回调函数
     funcMap[funcId](param);
-    console.log(
-      '[unmuteGroup_wrequst] 静音完成，grpid =',
-      param.grpid,
-      ', result =',
-      param.rsp,
-      ', time =',
-      Date.now(),
-    );
+    console.log('[unmuteGroup_wrequst] 解除静音完成，grpid =', grpid, ', result =', response, ', time =', Date.now());
   } else {
     cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'unmuteGroup_wrequst not find function.' });
   }

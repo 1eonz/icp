@@ -4,10 +4,18 @@ const activeVoiceInputs = new WeakSet();
 // 授权结束到设备交接之间仍有同步宿主回调。每次 1011 只持有本次交接标记，后到的换权或放权立即使其失效。
 const groupHandovers = new WeakMap();
 
-/** 关闭前先撤销发送资格，即使 stop 同步交回一包尾音也不能在放权后送出。 */
+/**
+ * 先撤销发送资格，即使 stop 同步交回一包尾音也不能在放权后送出。
+ * 旧宿主可同步抛错，继续交给外层清理。异步拒绝只记固定原因，不能用旧编号干预后来的采集。
+ */
 function stopVoiceCapture(capture) {
   activeVoiceInputs.delete(capture);
-  capture.stop();
+  const stopped = capture.stop();
+  if (stopped == null) return;
+  // 宿主可能重写 console.warn。单独接住日志异常，避免停止失败又产生未处理的拒绝。
+  void Promise.resolve(stopped)
+    .catch(() => console.warn('[ICP][capture] 语音采集异步停止失败'))
+    .catch(() => undefined);
 }
 
 /**
@@ -25,7 +33,7 @@ function withdrawVoiceInput(entry, handover) {
     () => handover?.(),
     () => {
       // 原地停麦期间若同步挂断，挂断流程已归还该实例，不能再次 stop 或触碰新通话。
-      if (capture && (handover || entry.capture === capture)) capture.stop();
+      if (capture && (handover || entry.capture === capture)) stopVoiceCapture(capture);
     },
   ]);
 }
@@ -306,7 +314,7 @@ function changeOpeningVoice(cid, value) {
       const ssrcAudio = value.audio_ssrc ?? voiceEntry.audioSsrc;
       const VideoCapture = createGroupCapture(value.cid, audioOutputFormat, ssrcAudio);
       if (!hasControl()) {
-        VideoCapture.stop();
+        stopVoiceCapture(VideoCapture);
         return;
       }
       // 初始化并开始采集
@@ -322,7 +330,7 @@ function changeOpeningVoice(cid, value) {
       const desc = finishVoiceInput(VideoCapture, initialized, failure);
       if (desc) {
         // 临时采集器尚未接管话权。失败时保留原来的下行和已有上行，不停用仍能工作的播放器。
-        VideoCapture.stop();
+        stopVoiceCapture(VideoCapture);
         if (hasControl()) {
           notifyLocalMediaFailure({ cid: value.cid, desc });
         }

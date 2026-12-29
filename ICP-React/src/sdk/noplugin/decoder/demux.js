@@ -23,6 +23,63 @@ function publishCompressedFrame(bytes, frametype) {
 // 本地预览的参数集与压缩透传分开持有。普通预测帧在首个 NAL 即结束判断，不增加整帧复制。
 const previewAccess = new icpDecoderLifecycle.PreviewAccess();
 
+// 5 秒只决定本地诊断频率，与上游 127 的超时放行相互独立。断流期间没有输入，不另建轮询。
+const referenceWaitLogMs = 5000;
+let referenceWaitStartMs = 0;
+let nextReferenceLogMs = 0;
+
+/**
+ * 在 WebCodecs 过载后跳过预测帧时调用。第一次丢帧重新起算，换档、重建和关键帧恢复共用
+ * g_missingReference 的原有复位条件。只报告本次实际等待毫秒和队列帧数，避免输出帧内容或业务标识。
+ */
+function noteMissingReference(nowMs, queueSize) {
+  if (!g_missingReference) {
+    referenceWaitStartMs = nowMs;
+    nextReferenceLogMs = nowMs + referenceWaitLogMs;
+    return;
+  }
+  if (nowMs < nextReferenceLogMs) return;
+  nextReferenceLogMs = nowMs + referenceWaitLogMs;
+  try {
+    console.warn('[W.Decoder][MissingReference] waiting for key frame', {
+      waitedMs: Math.round(nowMs - referenceWaitStartMs),
+      queueFrames: queueSize,
+    });
+  } catch {
+    // 日志失败不能进入外层保护分支，否则缺少参考的预测帧会被放行给解码器和透传订阅者。
+  }
+}
+
+/** 仅在队列首次越过高水位时记录帧数。日志异常不能跳过本张预测帧的丢弃和参考链标记。 */
+function logRealtimeOverload(queueSize) {
+  try {
+    console.warn(
+      '[' +
+        getCurrentDate() +
+        '][W.Decoder][RealtimeGuard] 待解码队列 ' +
+        queueSize +
+        ' 帧 > ' +
+        REALTIME_DROP_QUEUE_FRAMES +
+        ', 开始丢P帧跳到实时点, cid:' +
+        g_cid,
+    );
+  } catch {
+    // 保留原高水位状态，回到当前帧继续判断，不能落入外层保护逻辑的异常放行路径。
+  }
+}
+
+/** 仅在 127 等待结束时记录已跳过的帧数。实际关键帧到达与原超时放行沿用各自的日志级别。 */
+function logKeyFrameResume(isKeyFrame) {
+  try {
+    const prefix = '[' + getCurrentDate() + '][W.Decoder][WaitKeyFrame] ';
+    const summary = g_waitKeyDropCount + ' 帧, cid:' + g_cid;
+    if (isKeyFrame) console.info(prefix + '关键帧到达，恢复解码, 丢弃 ' + summary);
+    else console.warn(prefix + '等待关键帧超时，强制恢复解码, 丢弃 ' + summary);
+  } catch {
+    // 等待已解除，宿主拒绝打印时也要保留本张恢复帧的透传与解码顺序。
+  }
+}
+
 /** WASM 解复用送出的压缩视频帧。保留原始时间戳和关键帧依赖，失败走解码恢复路径。 */
 const handleDemuxData = (start, size, frametype, timestamp) => {
   try {
@@ -53,16 +110,7 @@ const handleDemuxData = (start, size, frametype, timestamp) => {
         const queueSize = webVideoCodecsDecoder.getDecodeQueueSize();
         if (!g_realtimeDropping && queueSize > REALTIME_DROP_QUEUE_FRAMES) {
           g_realtimeDropping = true;
-          console.warn(
-            '[' +
-              getCurrentDate() +
-              '][W.Decoder][RealtimeGuard] 待解码队列 ' +
-              queueSize +
-              ' 帧 > ' +
-              REALTIME_DROP_QUEUE_FRAMES +
-              ', 开始丢P帧跳到实时点, cid:' +
-              g_cid,
-          );
+          logRealtimeOverload(queueSize);
         }
         // 回到低水位即结束限流。若整段高水位只收到关键帧，没有真正跳过参考帧，后续 P 帧可直接送入。
         if (queueSize <= REALTIME_RESUME_QUEUE_FRAMES) g_realtimeDropping = false;
@@ -75,6 +123,7 @@ const handleDemuxData = (start, size, frametype, timestamp) => {
           g_missingReference = false;
         } else if (g_realtimeDropping || g_missingReference) {
           // 丢过一张预测帧就无法证明后续帧仍可独立解码。队列回落只解除负载限制，不能修复参考链。
+          noteMissingReference(demuxNowMs, queueSize);
           g_missingReference = true;
           g_realtimeDropCount++;
           previewAccess.skipPicture(bytes);
@@ -86,26 +135,9 @@ const handleDemuxData = (start, size, frametype, timestamp) => {
     }
     // 上游丢帧后等关键帧：丢弃参考不完整的P帧，避免花屏
     if (g_waitKeyFrame) {
-      if (isKeyFrame) {
+      if (isKeyFrame || performance.now() - g_waitKeyStartMs > WAIT_KEY_FRAME_TIMEOUT_MS) {
         g_waitKeyFrame = false;
-        console.info(
-          '[' +
-            getCurrentDate() +
-            '][W.Decoder][WaitKeyFrame] 关键帧到达，恢复解码, 丢弃 ' +
-            g_waitKeyDropCount +
-            ' 帧, cid:' +
-            g_cid,
-        );
-      } else if (performance.now() - g_waitKeyStartMs > WAIT_KEY_FRAME_TIMEOUT_MS) {
-        g_waitKeyFrame = false;
-        console.warn(
-          '[' +
-            getCurrentDate() +
-            '][W.Decoder][WaitKeyFrame] 等待关键帧超时，强制恢复解码, 丢弃 ' +
-            g_waitKeyDropCount +
-            ' 帧, cid:' +
-            g_cid,
-        );
+        logKeyFrameResume(isKeyFrame);
       } else {
         g_waitKeyDropCount++;
         previewAccess.skipPicture(bytes);

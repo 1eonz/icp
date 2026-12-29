@@ -87,16 +87,7 @@ self.onmessage = async function MessageHander(event) {
       117: 'encodeCameraPacket',
       120: 'GetVideoInfo',
     };
-    const names = [
-      'TypeError',
-      'RangeError',
-      'ReferenceError',
-      'DataError',
-      'InvalidStateError',
-      'NotSupportedError',
-      'RuntimeError',
-    ];
-    const category = names.includes(error?.name) ? error.name : 'Error';
+    const category = decoderErrorCategory(error);
     console.error('[W.Decoder] ' + (steps[type] || 'handleCommand') + ' type=' + type + ' ' + category);
   }
 };

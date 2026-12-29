@@ -117,6 +117,46 @@ test.each([
   expect(vi.getTimerCount()).toBe(0);
 });
 
+/** 5 帧每秒的静态视频每 200 ms 尝试一次。即使持续失败，也保留原 6.4 秒缓存超时和指针释放。 */
+test('静态视频保活只限制错误日志，不延迟下一帧或取消缓存超时', () => {
+  vi.useFakeTimers();
+  const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const wasm = {
+    HEAP8: new Int8Array(64),
+    _malloc: () => 16,
+    _free: vi.fn(),
+    _YUVToRTP: vi.fn(() => {
+      throw new Error('不可输出的模拟画面信息');
+    }),
+  };
+  const capture = {
+    wasmInstance: wasm,
+    _silentVideoSession: 1,
+    _videoSilentActive: true,
+    _videoFrameTs: 0,
+    silentConfig: { video: { fps: 5 } },
+    ssrcVideo: 42,
+    _silentLogV: vi.fn(),
+    _silentDbgV: vi.fn(),
+    _stopCanvasFallbackCapture: vi.fn(),
+    _canSendSilent: () => true,
+  };
+  try {
+    _beginSilentVideoLoop(capture, new Uint8Array(24), 4, 4, 1);
+    vi.advanceTimersByTime(4800);
+    expect(wasm._YUVToRTP).toHaveBeenCalledTimes(25);
+    expect(report).toHaveBeenCalledExactlyOnceWith('[Silent][video] YUVToRTP error');
+    vi.advanceTimersByTime(1600);
+    expect(report).toHaveBeenCalledTimes(2);
+    expect(wasm._YUVToRTP).toHaveBeenCalledTimes(33);
+    expect(capture).toMatchObject({ _silentVideoCapturing: false, _videoSilentActive: true });
+  } finally {
+    stopSilentVideo(capture, 'stopped');
+  }
+  expect(wasm._free).toHaveBeenCalledExactlyOnceWith(16);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 /** 宿主预热模块在初始化栈内同步停流。旧调用成功也不能关新输入，失败也不能清掉下一轮保活。 */
 test.each(['停止', '重开后返回错误', '重开后抛错'])('保活初始化期间%s，过期结果不接管后来的输入', (stage) => {
   const wasm = { _InitEncoder: vi.fn(() => 0), _YUVToRTP: vi.fn() };

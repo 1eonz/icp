@@ -40,6 +40,46 @@ const GetVideoInfo = (cid) => {
   }
 };
 
+// 只允许本地异常类别。原始消息、堆栈和自定义 name 都可能夹带地址、账号或媒体内容。
+const decoderErrorNames = new Set([
+  'TypeError',
+  'RangeError',
+  'ReferenceError',
+  'DataError',
+  'DataCloneError',
+  'InvalidStateError',
+  'NotSupportedError',
+  'RuntimeError',
+]);
+
+/** 命令和输出共用异常分类。宿主抛出的对象可能连 name 读取都会失败，只取一次且不转成字符串。 */
+function decoderErrorCategory(error) {
+  try {
+    const name = error?.name;
+    return decoderErrorNames.has(name) ? name : 'Error';
+  } catch {
+    return 'Error';
+  }
+}
+
+// 仅记录这只解码线程的三个内部操作号。视频输出可能逐帧失败，限频不能吞掉端口就绪或退出异常。
+const decoderErrorLogIntervalMs = 5000;
+const lastDecoderErrorMs = new Map();
+
+/** 用线程单调时钟按操作限频。仅写本机控制台，不通过 129 上报，避免改变降级与上级回调时序。 */
+function reportDecoderOutputError(type, error) {
+  const nowMs = performance.now();
+  const previousMs = lastDecoderErrorMs.get(type);
+  if (previousMs !== undefined && nowMs - previousMs < decoderErrorLogIntervalMs) return;
+  lastDecoderErrorMs.set(type, nowMs);
+  const step = type === ACTION_MSG_TYPE.DATA_TYPE.DEMUX_DATA ? 'handleFrame' : 'sendDataToRtpWorker';
+  try {
+    console.error('[W.Decoder][' + step + '] type=' + type + ' ' + decoderErrorCategory(error));
+  } catch {
+    // 宿主可能禁用控制台，输出诊断失败不能再次触发解码自愈或中断退出。
+  }
+}
+
 /** 向本路收包端口投递控制消息。端口尚未移交或已解绑时不补发给下一代。 */
 function sendDataToRtpWorker(data) {
   try {
@@ -48,7 +88,8 @@ function sendDataToRtpWorker(data) {
     // 使用Transferable传输
     workerPort.postMessage(data);
   } catch (error) {
-    console.error('[' + getCurrentDate() + '][W.Decoder][sendDataToRtpWorker] get error.');
+    // 这里仅发送初始化就绪 11 或恢复耗尽 133。失败保持原来的不重发语义。
+    reportDecoderOutputError(data.type, error);
   }
 }
 

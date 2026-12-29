@@ -37,6 +37,8 @@ function releaseDecodeAcceleration(_mediaWs) {
 // onerror / onclose 可能先后进入，用弱引用区分正在退出的连接和等待真实 close 的连接。
 const icpClosingLinks = new WeakSet();
 const icpFailedLinks = new WeakSet();
+// 宿主包装的 stop 或 postMessage 可以在当前调用栈中再次挂断。按连接隔离，不阻止同号新连接释放。
+const releasingMediaLinks = new WeakSet();
 
 // 等待 open 和播放器登记时，正式媒体表还查不到新路。只在这一段时间按原类型的 cid 占位，
 // 防止旧监控的延迟查询、释放或重建抢在同号新路之前执行。失败和正常开通都按实例移除。
@@ -56,9 +58,19 @@ function finishMediaOpening(link) {
 
 /** 连接取消和挂断的公共出口。只停止专用线程及预览，不能影响同一登录下其它窗口或共享线程。 */
 function releaseMediaSdkServerWs(_mediaWs) {
-  if (!_mediaWs) return;
-  // 1011 的临时采集器只由撤销函数持有。宿主 stop 异常不能挡住收包线程退出，保留首次异常给调用方。
-  icpMediaLifecycle.finishMediaCleanup([() => _mediaWs.cancelVoiceOpening?.(), () => releaseMediaResources(_mediaWs)]);
+  if (!_mediaWs || releasingMediaLinks.has(_mediaWs)) return;
+  // 一次挂断只使用同一个停止信号。若重入调用先取走解码线程，原收包端就会等不到解码确认。
+  releasingMediaLinks.add(_mediaWs);
+  try {
+    // 1011 的临时采集器只由撤销函数持有。宿主 stop 异常不能挡住收包线程退出，保留首次异常给调用方。
+    icpMediaLifecycle.finishMediaCleanup([
+      () => _mediaWs.cancelVoiceOpening?.(),
+      () => releaseMediaResources(_mediaWs),
+    ]);
+  } finally {
+    // 只限制同步重入，迟到设备和预览仍可沿原入口补做清理。
+    releasingMediaLinks.delete(_mediaWs);
+  }
 }
 
 /** 清除本次建链的等待状态，依次归还解码名额、线程、端口和窗口。调用方已尝试撤销尚未完成的开麦。 */
@@ -74,8 +86,11 @@ function releaseMediaResources(_mediaWs) {
       : undefined;
   releaseDecodeAcceleration(_mediaWs);
 
-  if (_mediaWs.rtpHandleWorker) {
+  /** 旧连接只保留一次真实 close 的投递机会。先移除线程引用，防止终止回调重入后重复发 101。 */
+  function stopReceiver() {
     const receiver = _mediaWs.rtpHandleWorker;
+    if (!receiver) return;
+    _mediaWs.rtpHandleWorker = null;
     // onerror 之后浏览器还会发送真实 close。只保留这一次关闭通知，使监控重建沿用原错误码和次序。
     const pending = icpFailedLinks.has(_mediaWs) && !icpClosingLinks.has(_mediaWs) && receiver.onmessage;
     const pendingClose = pending
@@ -87,45 +102,54 @@ function releaseMediaResources(_mediaWs) {
     icpMediaLifecycle.stopMediaWorker(
       receiver,
       { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP },
-      500,
-      // 收包线程只报 error 而没有实际 close 时，仍按原停止时限终止。不能凭退出超时推断平台断线。
-      // 同号的新任务或已经收到真实 close 的任务由自己的查询和首画观察负责收尾。
-      pendingClose
-        ? () => {
-            const task = icpMediaRecoveries.get(_mediaWs.cid);
-            if (task?.source === _mediaWs && !task.closed) finishMediaRecovery(task);
-          }
-        : undefined,
-      false,
-      icpStopSignal?.attach,
-      pendingClose,
+      {
+        pendingClose,
+        onTransferred: icpStopSignal?.attach,
+        // 收包线程只报 error 而没有实际 close 时，仍按原停止时限终止。不能凭退出超时推断平台断线。
+        // 同号的新任务或已经收到真实 close 的任务由自己的查询和首画观察负责收尾。
+        onSettled: pendingClose
+          ? () => {
+              const task = icpMediaRecoveries.get(_mediaWs.cid);
+              if (task?.source === _mediaWs && !task.closed) finishMediaRecovery(task);
+            }
+          : undefined,
+      },
     );
-    _mediaWs.rtpHandleWorker = null;
   }
-  if (_mediaWs.videoDecodeWorker) {
-    icpMediaLifecycle.stopMediaWorker(
-      _mediaWs.videoDecodeWorker,
-      { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP },
-      500,
-      icpStopSignal?.release,
-      _mediaWs.skipDecoderStart === true,
-    );
+
+  /** 仍按收包在前、解码在后投递。解码端确认或终止后再放行收包端的独立控制口。 */
+  function stopDecoder() {
+    const decoder = _mediaWs.videoDecodeWorker;
+    if (!decoder) return;
     _mediaWs.videoDecodeWorker = null;
+    icpMediaLifecycle.stopMediaWorker(
+      decoder,
+      { type: ACTION_MSG_TYPE.DATA_TYPE.CMD_STOP },
+      {
+        onSettled: icpStopSignal?.release,
+        unstarted: _mediaWs.skipDecoderStart === true,
+      },
+    );
   }
-  if (_mediaWs.channel) {
-    icpMediaLifecycle.discardUnpublishedVideo(null, null, _mediaWs.channel);
-    _mediaWs.channel = null;
-  }
-  // 线程退出和预览移除以本代连接为准。重复关闭不再按 id 触碰新窗口。
-  // 首发与重复监控共用收包线程，异常断链时其余播放器也要逐个撤销。
-  try {
-    icpMediaLifecycle.retireSharedMonitors(_mediaWssMap, _mediaWs);
-  } finally {
-    icpMediaLifecycle.releasePreview(_mediaWs);
-    _mediaWs.MspPlayer = null;
-    // 首位读者可能同步关闭本路。该帧仍需借给分发前就在列表中的其余读者。
-    if (!_mediaWs.renderingFlag) _mediaWs.videoPlayers = [];
-  }
+
+  // 线程同步终止失败不应遗留另一只线程、已转移端口或本代窗口。各步骤完成后再向调用方抛出首个错误。
+  icpMediaLifecycle.finishMediaCleanup([
+    stopReceiver,
+    stopDecoder,
+    () => {
+      const channel = _mediaWs.channel;
+      if (!channel) return;
+      _mediaWs.channel = null;
+      icpMediaLifecycle.discardUnpublishedVideo(null, null, channel);
+    },
+    () => icpMediaLifecycle.retireSharedMonitors(_mediaWssMap, _mediaWs),
+    () => icpMediaLifecycle.releasePreview(_mediaWs),
+    () => {
+      _mediaWs.MspPlayer = null;
+      // 首位读者可能同步关闭本路。该帧仍需借给分发前就在列表中的其余读者。
+      if (!_mediaWs.renderingFlag) _mediaWs.videoPlayers = [];
+    },
+  ]);
 }
 
 /** 按旧 BDC 域名规则拼接地址，保留末尾端口分隔符。 */

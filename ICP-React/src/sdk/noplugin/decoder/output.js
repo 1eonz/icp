@@ -201,6 +201,7 @@ const handleFrame = (videoFrame) => {
       g_demuxStatTime = now;
     }
   } catch (error) {
-    console.error('[' + getCurrentDate() + '][W.Decoder][handleFrame] get error.');
+    // 这里只做限频诊断。原生帧仍由 WebCodecs 的输出回调在 finally 中关闭。
+    reportDecoderOutputError(ACTION_MSG_TYPE.DATA_TYPE.DEMUX_DATA, error);
   }
 };

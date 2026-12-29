@@ -434,6 +434,50 @@ test.each(['保持静音', '恢复', '挂断'])('宿主等待中%s，旧操作�
   expect(vi.getTimerCount()).toBe(0);
 });
 
+/** 模拟编码器每次都抛错。首帧立即编码，之后每 20 ms 再试，日志不能连带限制编码或影响新一轮。 */
+test('零样本连续失败每五秒只报告一次，重开立即报告且停流后没有延迟任务', async () => {
+  const { capture, encode, free } = controlledMic();
+  encode.mockImplementation(() => {
+    throw new Error('不可输出的模拟设备信息');
+  });
+  // 首帧同步执行，日志抛错若泄漏会导致下面的 20 ms 发送定时器根本没有启动。
+  vi.mocked(console.error).mockImplementationOnce(() => {
+    throw new Error('宿主不接收日志');
+  });
+  capture.startSilentAudio('paused');
+  vi.advanceTimersByTime(4999);
+  expect(encode).toHaveBeenCalledTimes(250);
+  expect(console.error).toHaveBeenCalledExactlyOnceWith('[Silent][audio] encode zero pcm error');
+  vi.advanceTimersByTime(1);
+  expect(encode).toHaveBeenCalledTimes(251);
+  expect(console.error).toHaveBeenCalledTimes(2);
+  capture.stopSilentAudio('stopped');
+  capture.startSilentAudio('paused');
+  expect(console.error).toHaveBeenCalledTimes(3);
+  await capture.stop();
+  expect(encode).toHaveBeenCalledTimes(252);
+  expect(free).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+/** 文件补音从一次回调中拆出多帧。异常后仍只保留不足 160 个采样的尾部，后续回调能继续拼帧。 */
+test('文件补音编码异常跨回调限频，尾部样本继续参与下一包', async () => {
+  const { capture, encode, free } = controlledMic();
+  capture.silentConfig.audio = { type: 'file', content: 'local-fixture' };
+  encode.mockImplementation(() => {
+    throw new Error('不可输出的模拟文件路径');
+  });
+  capture.startSilentAudio('no-device');
+  capture._encodeSilentPcm(new Int16Array(3 * 160 + 80));
+  expect(encode).toHaveBeenCalledTimes(3);
+  capture._encodeSilentPcm(new Int16Array(80));
+  expect(encode).toHaveBeenCalledTimes(4);
+  expect(console.error).toHaveBeenCalledExactlyOnceWith('[Silent][audio] encode source pcm error');
+  await capture.stop();
+  expect(free).toHaveBeenCalledExactlyOnceWith(32);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 test('零样本分配时同步停掉并重开，只归还旧代新取得的地址', async () => {
   const { capture, allocate, free } = controlledMic();
   // 内层重开取得默认地址 32。外层随后返回的 96 必须立即归还，不能覆盖仍在周期发送的 32。
@@ -475,6 +519,32 @@ test.each(['NotAllowedError', 'SecurityError'])('录音器拒绝 %s 时不自动
   expect(samples).toEqual([]);
   expect(vi.getTimerCount()).toBe(0);
   await capture.stop();
+});
+
+/** onStop 执行时旧节点可能还在，异步布局回调抵达时节点已经清空。两个阶段都不能重新挂载。 */
+test('播放器运行中可挂载和切换适配模式，停止期间重入及释放后迟到调用都安全返回', () => {
+  const appendChild = vi.fn();
+  const config = { videoFitMode: 'contain' };
+  const player = Object.assign(Object.create(MspPlayer.prototype), {
+    mediaMode: { video: true },
+    containerBox: { appendChild },
+    canvas: {},
+    playConfig: config,
+    stopStatus: false,
+  });
+  player.mount();
+  player.setVideoFitMode('fill');
+  expect(appendChild).toHaveBeenCalledExactlyOnceWith(player.canvas);
+  expect(config.videoFitMode).toBe('fill');
+
+  player.stopStatus = true;
+  player.mount();
+  player.setVideoFitMode('contain');
+  expect(appendChild).toHaveBeenCalledTimes(1);
+  expect(config.videoFitMode).toBe('fill');
+  player.containerBox = player.canvas = player.playConfig = null;
+  expect(player.mount()).toBeUndefined();
+  expect(player.setVideoFitMode('contain')).toBeUndefined();
 });
 
 /** 停止后不再持有语言环境或设备。直接调用仍沿用播放器返回 Error 的同步形式。 */

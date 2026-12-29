@@ -292,6 +292,37 @@ test.each([true, false])('全量静音目标 %s 遇到同号替换不控制新�
   expect(event).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ rsp: '-1' }));
 });
 
+/** 四种静音事件会原地删除请求标识。模拟上级回调清空结果，确认日志仍取本次原值且不增加事件字段。 */
+test.each([
+  ['muteSpeaker_wrequst', 'cid', 42],
+  ['unmuteSpeaker_wrequst', 'cid', 42],
+  ['muteGroup_wrequst', 'grpid', '00042'],
+  ['unmuteGroup_wrequst', 'grpid', '00042'],
+] as const)('%s 在事件交付后记录原标识及结果', async (method, field, id) => {
+  const { sdk, event, log, context } = devices();
+  const muted = method.startsWith('mute');
+  context._mediaWssMap.set(42, { grpid: '00042', player: { pauseStatus: muted } });
+  // 群组静音需先读取已静音列表，测试直接送入本机结果，避免请求共享线程。
+  sdk.callCloudICP = (_key: string, _args: unknown[], reply: (value: object) => void) => reply({ data: [] });
+  event.mockImplementationOnce((result) => {
+    expect(result).not.toHaveProperty(field);
+    expect(result.value.cid).toBe(id);
+    result.value = null;
+    result.rsp = '已被上级改写';
+  });
+  await sdk[method]({ [field]: id, funcId: 'result', callbackFuncId: 'response' });
+  expect(event).toHaveBeenCalledOnce();
+  expect(log).toHaveBeenLastCalledWith(
+    '[' + method + '] ' + (muted ? '静音' : '解除静音') + '完成，' + field + ' =',
+    id,
+    ', result =',
+    '0',
+    ', time =',
+    expect.any(Number),
+  );
+  expect(event.mock.invocationCallOrder[0]!).toBeLessThan(log.mock.invocationCallOrder.at(-1)!);
+});
+
 /** 实际页面分片的枚举拒绝只走原结果事件，保留业务附加字段，错误正文不能携带设备详情。 */
 test.each(['reject', 'throw', 'missing', 'invalid'])('设备提供者 %s 时仍交付一次空列表失败事件', async (failure) => {
   const { context, sdk, callback, event } = devices();

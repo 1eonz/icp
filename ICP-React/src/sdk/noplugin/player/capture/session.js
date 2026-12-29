@@ -9,6 +9,26 @@ import { pageCodecs } from '../../lifecycle/page-codec.ts';
 export const captureGuard = createCaptureLifecycle();
 const streams = createCameraStreams();
 
+// 零采样每 20 ms 编码一次，连续失败时保留首条和每 5 秒一次的诊断，避免反复打印占用主线程。
+const silentErrorIntervalMs = 5000;
+const lastSilentErrorMs = new WeakMap();
+
+/**
+ * 只在保活编码抛错后调用。音频用本轮发送资格函数、视频用本轮定时回调区分来源和代次，
+ * 重开可立即报错，旧回调退出后弱引用不阻止回收。只输出固定类别，避免异常正文带出音源信息。
+ */
+export function logSilentEncodeFailure(loop, category) {
+  const nowMs = performance.now();
+  const previousMs = lastSilentErrorMs.get(loop);
+  if (previousMs !== undefined && nowMs - previousMs < silentErrorIntervalMs) return;
+  lastSilentErrorMs.set(loop, nowMs);
+  try {
+    console.error(category);
+  } catch {
+    // 首帧失败时定时器可能还没建立。宿主日志抛错也要继续保活，并沿用本轮限频时间。
+  }
+}
+
 // 一份页端 WASM 只有一个编码回调，语音和视频共用。只在同步 _YUVToRTP 的栈内借用视频写端，
 // 不能让后到的音频包进入 TransformStream，否则停视频时会连同音频的回调编号一起注销。
 const encodingFrames = new WeakMap();

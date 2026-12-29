@@ -7,6 +7,15 @@ import { mediaPage, resetMediaPage } from './media-page';
 
 afterEach(resetMediaPage);
 
+/** 只控制停止时的异步拒绝。每次测试单独持有完成入口，避免影响同号新通话的授权结果。 */
+function pendingCaptureStop() {
+  let reject!: (error: Error) => void;
+  const promise = new Promise<void>((_, fail) => {
+    reject = fail;
+  });
+  return { promise, reject };
+}
+
 /** 只在测试指定的时刻解除设备授权等待，控制同号重开与原异步结果的先后。 */
 function pendingVoicePermission() {
   let resolve!: (value: boolean) => void;
@@ -73,6 +82,59 @@ test.each([1006, 2003, 2007])('语音 %i 初始化明确失败只通知一次，
   await vi.advanceTimersByTimeAsync(500);
   expect(links.size).toBe(0);
   expect(workers[0]!.terminate).toHaveBeenCalledOnce();
+});
+
+/** 旧麦克风晚于新通话结束清理。拒绝只能写固定诊断，不得误发设备失败通知或影响同号新路。 */
+test.each([1006, 1011, 2007])('语音 %i 同号重开后，旧采集异步停止失败不干预新路', async (rsp) => {
+  const { open, start, sdk, voice, initialize, notify, captures, workers, log, links } = voicePage();
+  const pending = pendingVoicePermission();
+  const stopped = pendingCaptureStop();
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  try {
+    // 1006 在开通表等权限，1011 由抢权操作持有临时采集，2007 已登记并由断链逻辑停止。
+    if (rsp === 1011) await open({ ...voice, rsp: 1006, speaker: 'two' });
+    initialize.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true);
+    await start({ value: { ...voice, cid: 42, rsp } });
+    const opening = rsp === 1011 ? undefined : workers[0]!.send({ type: 5, cid: 42 });
+    await vi.advanceTimersByTimeAsync(0);
+    const old = captures.at(-1)!;
+    old.stop.mockReturnValueOnce(stopped.promise);
+    sdk.closeMspPlayerAndDom(42);
+    expect(old.stop).toHaveBeenCalledOnce();
+    const next = await open({ ...voice, rsp: 2003 });
+    stopped.reject(new Error('旧设备私有信息'));
+    pending.resolve(false);
+    await opening;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^\[ICP\]\[capture\]/));
+    expect(JSON.stringify([warn.mock.calls, log.mock.calls])).not.toContain('旧设备私有信息');
+    expect(notify).not.toHaveBeenCalled();
+    expect(links.get(42)).toBe(next);
+    expect(next.capture!.start).toHaveBeenCalledOnce();
+    expect(next.capture!.stop).not.toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+/** 停麦后仍允许 2045 重用原采集器，不得因迟到拒绝而释放新的上行。 */
+test('半双工停麦失败仅留本地诊断，重新开麦仍使用原实例', async () => {
+  const { open, sdk, voice, initialize, notify, log } = voicePage();
+  initialize.mockResolvedValue(true);
+  const entry = await open({ ...voice, rsp: 2007 });
+  const capture = entry.capture!;
+  const stopped = pendingCaptureStop();
+  capture.stop.mockReturnValueOnce(stopped.promise);
+  sdk.stopCaptureByCid_wrequst({ value: 42 });
+  await sdk.hanndleData_2045({ cid: 42 });
+  stopped.reject(new Error('旧设备私有信息'));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(log).toHaveBeenCalledWith('[ICP][capture] 语音采集异步停止失败');
+  expect(JSON.stringify(log.mock.calls)).not.toContain('旧设备私有信息');
+  expect(capture.start).toHaveBeenCalledTimes(2);
+  expect(capture.stop).toHaveBeenCalledOnce();
+  expect(entry.capture).toBe(capture);
+  expect(notify).not.toHaveBeenCalled();
 });
 
 test('1011 抢权失败只收回临时采集，原播放继续，下一次抢权兼容无返回值的旧包装', async () => {

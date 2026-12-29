@@ -18,6 +18,7 @@ function decoderThread(recording = false) {
   const messages: { type: string | number; cid?: number; format?: string; msg?: string }[] = [];
   const close = vi.fn();
   const error = vi.fn();
+  const warn = vi.fn();
   const initEncoder = vi.fn();
   const initDecoder = vi.fn();
   const configure = vi.fn();
@@ -30,7 +31,7 @@ function decoderThread(recording = false) {
     HEAP8: new Int8Array([0, 0, 1, 103, 5, 7]),
   }));
   const context = createContext({
-    console: { log: vi.fn(), info: vi.fn(), error, warn: vi.fn() },
+    console: { log: vi.fn(), info: vi.fn(), error, warn },
     performance,
     Date,
     setInterval,
@@ -88,6 +89,7 @@ function decoderThread(recording = false) {
     messages,
     close,
     error,
+    warn,
     wasm,
     initEncoder,
     initDecoder,
@@ -442,6 +444,37 @@ test.each([133, 'workerShutdownComplete', 'error'])(
   },
 );
 
+/** 退出故障不能让本地采集继续向死线程投递。释放仍按当前连接通知，最后把首个异常交还调用者。 */
+test('第二代解码线程终止抛错后仍解绑并仅通知当前通话一次', async () => {
+  const { open, callbacks, sdk, read } = mediaPage();
+  const entry = await open();
+  const link = entry.connect;
+  const receiver = link.rtpHandleWorker;
+  const notify = vi.fn();
+  callbacks[4] = notify;
+  await link.videoDecodeWorker.send({ type: 133, cid: 42 });
+  const current = link.videoDecodeWorker;
+  const exitError = new Error('旧解码线程无法终止');
+  current.terminate.mockImplementationOnce(() => {
+    throw exitError;
+  });
+  expect(entry.capture!.videoWorker).toBe(current);
+  expect(() => read('recoverFailedDecoder')(link, current)).toThrow(exitError);
+  read('recoverFailedDecoder')(link, current);
+  expect(entry.capture!.videoWorker).toBeNull();
+  expect(current.terminate).toHaveBeenCalledOnce();
+  expect(notify).toHaveBeenCalledExactlyOnceWith({
+    eventName: 'onMediaNotify',
+    rsp: '-1',
+    value: { cid: 42, playerContainerID: 'box', desc: '解码线程恢复失败' },
+  });
+  expect(link.rtpHandleWorker).toBe(receiver);
+  expect(entry.capture!.stop).not.toHaveBeenCalled();
+  sdk.closeMspPlayerAndDom(42);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 test('解码交接同步失败时兼容旧页面事件表，宿主回调挂断并抛错不影响同号新路', async () => {
   const { open, context, sdk, workers, links } = mediaPage();
   const entry = await open();
@@ -638,6 +671,43 @@ test('编码入口异常只输出阶段、编号和异常类别，不能携带�
   expect(text).not.toContain('private-audio');
 });
 
+/** 用同步拒绝模拟端口已关闭、视频帧转移失败。日志不能包含异常正文，失败的帧仍归还本地句柄。 */
+test('输出失败按 11、115、133 分别限频，异常名称脱敏且不触发降级', async () => {
+  const { send, config, error, port, read, messages } = decoderThread();
+  port.postMessage.mockImplementation(() => {
+    throw new DOMException('private-port', 'InvalidStateError');
+  });
+  await send(config(true));
+  messages.length = 0;
+  read(`
+    let closed = 0;
+    const decoder = webVideoCodecsDecoder;
+    const deliver = () => decoder.acceptFrame({timestamp: 90, close: () => closed++}, decoder.generation);
+    self.postMessage = () => { throw {name: 'DataCloneError', message: 'private-video'}; };
+    deliver();
+    deliver();
+  `);
+  // 退出通知的分类必须独立于就绪失败。宿主自定义错误名也可能含有用户数据。
+  port.postMessage.mockImplementation(() => {
+    throw { name: 'private-name', message: 'private-message' };
+  });
+  read('sendDataToRtpWorker({type:133});sendDataToRtpWorker({type:133})');
+  vi.advanceTimersByTime(4999);
+  read('deliver()');
+  expect(error.mock.calls).toEqual([
+    ['[W.Decoder][sendDataToRtpWorker] type=11 InvalidStateError'],
+    ['[W.Decoder][handleFrame] type=115 DataCloneError'],
+    ['[W.Decoder][sendDataToRtpWorker] type=133 Error'],
+  ]);
+  vi.advanceTimersByTime(1);
+  read('deliver()');
+  expect(error).toHaveBeenCalledTimes(4);
+  expect(error).toHaveBeenLastCalledWith('[W.Decoder][handleFrame] type=115 DataCloneError');
+  expect(read('closed')).toBe(4);
+  expect(read('g_demuxInFlight || g_degradeTriggered || g_wasmFallbackRequested')).toBe(false);
+  expect(messages).toEqual([]);
+});
+
 /** 旧 WASM 会将 SPS 或 VPS 的独立回调也标成 5 或 19。只有真正的图像切片才能恢复本地预览。 */
 test.each([102, 104] as const)('PT %i 独立参数集保持原透传，不能解除等关键帧或触发首帧超时', async (pt) => {
   const { send, config, read, subscribe, messages } = decoderThread();
@@ -682,6 +752,115 @@ test.each([102, 104] as const)('PT %i 独立参数集保持原透传，不能解
   packet(1, 1, 10800);
   expect(read('calls[1].key')).toBe(false);
   expect(read('calls[1].bytes.length')).toBe(picture.length);
+});
+
+/** 在已起播的 H.264 预览上拒绝控制台输出。只记录真实的 124 和解码调用，核对原始先后顺序。 */
+async function demuxWithFailingConsole() {
+  const { send, config, read, subscribe, error } = decoderThread();
+  await send(config());
+  await send(subscribe);
+  read(`
+    previewAccess.inspect(new Uint8Array(wasmInstance.HEAP8), true);
+    let depth = 1;
+    const trace = [];
+    self.postMessage = (data) => trace.push(data.type);
+    webVideoCodecsDecoder = {
+      readyFlag: true, getDecodeQueueSize: () => depth,
+      decode: (bytes, time, key) => trace.push(key ? 'IDR' : 'P')
+    };
+    const picture = (key) => {
+      wasmInstance.HEAP8[3] = key ? 0x65 : 0x41;
+      handleDemuxData(0, 6, key ? 5 : 1, 3600);
+    };
+    console.info = console.warn = () => { throw new Error('console disabled'); };
+  `);
+  return { read, error };
+}
+
+/** 首次过载和回落后再次过载都不能让失败的告警跳过参考帧检查。 */
+test('高水位日志抛错仍丢弃预测帧，下一张关键帧先透传再送解码', async () => {
+  const { read, error } = await demuxWithFailingConsole();
+  read('depth=51;picture(false);depth=1;picture(false);depth=51;picture(false)');
+  expect(read('trace')).toEqual([]);
+  expect(read('g_missingReference && g_realtimeDropCount === 3')).toBe(true);
+  read('depth=1;picture(true);picture(false)');
+  expect(read('trace')).toEqual([124, 'IDR', 124, 'P']);
+  expect(error).not.toHaveBeenCalled();
+});
+
+/** 由原 127 入口开始等待，严格超过五秒才允许旧超时分支工作。两种结束日志均不能吞掉恢复帧。 */
+test.each(['关键帧', '超时'])('127 等待结束日志抛错仍按原顺序恢复，%s', async (reason) => {
+  const { read, error } = await demuxWithFailingConsole();
+  read('workerPort.onmessage({data:{type:127}}); picture(false)');
+  vi.advanceTimersByTime(5000);
+  read('picture(false)');
+  expect(read('trace')).toEqual([]);
+  if (reason === '超时') vi.advanceTimersByTime(1);
+  read(reason === '超时' ? 'picture(false)' : 'picture(true)');
+  expect(read('trace')).toEqual([124, reason === '超时' ? 'P' : 'IDR']);
+  expect(read('g_waitKeyFrame')).toBe(false);
+  expect(error).not.toHaveBeenCalled();
+});
+
+/** 缺失参考时持续输入预测帧，确认 5 秒是本地提示边界，透传和预览仍需等实际随机访问点。 */
+test('过载后只来预测帧时每 5 秒最多提示一次，关键帧恢复压缩透传并重新计时', async () => {
+  const { send, config, read, subscribe, messages, warn } = decoderThread();
+  await send(config());
+  await send(subscribe);
+  messages.length = 0;
+  read(`
+    g_decodeTier = 0;
+    g_firstFrameOut = true;
+    previewAccess.inspect(new Uint8Array(wasmInstance.HEAP8), true);
+    const decoded = [];
+    let depth = 51;
+    webVideoCodecsDecoder = {
+      readyFlag: true, getDecodeQueueSize: () => depth, decode: (bytes, time, key) => decoded.push([time, key])
+    };
+    const predict = (time = 3600) => { wasmInstance.HEAP8[3] = 0x41; handleDemuxData(0, 6, 1, time); };
+    predict();
+    depth = 1;
+  `);
+  // 排除原有的过载起始警告。即使已经回落到一帧，跳过的预测帧仍可能是后续画面的参考。
+  warn.mockClear();
+  vi.advanceTimersByTime(4999);
+  read('predict()');
+  expect(warn).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  read('predict();predict();checkDecodeHealth()');
+  expect(warn).toHaveBeenCalledExactlyOnceWith('[W.Decoder][MissingReference] waiting for key frame', {
+    waitedMs: 5000,
+    queueFrames: 1,
+  });
+  vi.advanceTimersByTime(5000);
+  expect(warn).toHaveBeenCalledOnce();
+  // 即使宿主的控制台拒绝输出，仍须保留缺失标记。不能到时投递残链或触发软件降级。
+  warn.mockImplementationOnce(() => {
+    throw new Error('console disabled');
+  });
+  read('predict();checkDecodeHealth()');
+  expect(warn).toHaveBeenCalledTimes(2);
+  expect(read('g_missingReference && !g_realtimeDropping')).toBe(true);
+  expect(read('decoded')).toEqual([]);
+  expect(messages).toEqual([]);
+
+  // 同一批字节通过真实订阅产生 124，预览从 IDR 开始恢复，下一轮过载不继承旧等待时间。
+  read('wasmInstance.HEAP8[3]=0x65;handleDemuxData(0,6,5,7200);predict(10800)');
+  expect(read('decoded')).toEqual([
+    [7200, true],
+    [10800, false],
+  ]);
+  // VM 的数组原型与接收端不同，按跨线程消息的结构化克隆语义检查类型、字段与完整压缩字节。
+  expect(structuredClone(messages)).toEqual([
+    { type: 124, cid: 42, format: 'H264', data: new Int8Array([0, 0, 1, 0x65, 5, 7]) },
+    { type: 124, cid: 42, format: 'H264', data: new Int8Array([0, 0, 1, 0x41, 5, 7]) },
+  ]);
+  vi.advanceTimersByTime(5000);
+  read('depth=51;predict();depth=1');
+  warn.mockClear();
+  vi.advanceTimersByTime(4999);
+  read('predict()');
+  expect(warn).not.toHaveBeenCalled();
 });
 
 test('队列下降后仅在参考链完整时继续，长关键帧间隔不会被误判成解码停滞', async () => {

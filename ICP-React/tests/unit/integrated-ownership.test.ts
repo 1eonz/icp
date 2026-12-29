@@ -7,6 +7,7 @@ import { claimPreview, releasePreview } from '@/sdk/noplugin/lifecycle/preview';
 import { closeSharedMonitor, retireSharedMonitors } from '@/sdk/noplugin/lifecycle/shared-monitor';
 import { createCanvasLoad } from '@/sdk/noplugin/lifecycle/canvas-load';
 import { stopMediaWorker } from '@/sdk/noplugin/lifecycle/worker-stop';
+import { mediaPage } from './media-page';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -185,6 +186,111 @@ test('新窗口、替换画布、拒绝访问和过期批次均不能误读或�
   expect(fresh.getImageData).toHaveBeenCalledOnce();
 });
 
+/** 收包停止投递失败会同步进入 terminate。连续抛错时仍需关闭本代全部资源，并保留首个异常对象。 */
+test('线程同步终止失败仍逐项释放共享窗口、端口和预览，重复关闭不重投 101', () => {
+  const { context, read } = mediaPage();
+  const { owner, sessions, second, third } = makeMonitors();
+  for (const [key, entry] of sessions) context._mediaWssMap.set(key, entry);
+  const first = new Error('收包线程终止失败');
+  const receiver = {
+    postMessage: vi.fn(() => {
+      throw new Error('端口不可用');
+    }),
+    terminate: vi.fn(() => {
+      throw first;
+    }),
+  };
+  const decoder = {
+    postMessage: vi.fn(),
+    terminate: vi.fn(() => {
+      throw new Error('解码线程终止失败');
+    }),
+  };
+  const channel = { port1: { close: vi.fn() }, port2: { close: vi.fn() } };
+  const link = Object.assign(owner, {
+    busnessType: 'audioAndVideo',
+    rtpHandleWorker: receiver,
+    videoDecodeWorker: decoder,
+    skipDecoderStart: true,
+    channel,
+  });
+  // 实际预览按父子对象归属释放，不按窗口编号寻找节点。
+  const parent = {} as Element;
+  const remove = vi.fn();
+  claimPreview(link, parent, { parentNode: parent, remove } as unknown as Element, true);
+  const release = read('releaseMediaSdkServerWs');
+  let caught;
+  try {
+    release(link);
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBe(first);
+  expect(link).toMatchObject({
+    rtpHandleWorker: null,
+    videoDecodeWorker: null,
+    channel: null,
+    videoPlayers: [],
+    MspPlayer: null,
+  });
+  release(link);
+  expect(receiver.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 101 }, expect.any(Array));
+  expect(decoder.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 101 });
+  expect(receiver.postMessage.mock.invocationCallOrder[0]!).toBeLessThan(
+    decoder.postMessage.mock.invocationCallOrder[0]!,
+  );
+  for (const action of [
+    receiver.terminate,
+    decoder.terminate,
+    channel.port1.close,
+    channel.port2.close,
+    second.stop,
+    third.stop,
+    remove,
+  ])
+    expect(action).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+/** 模拟宿主在投递收包 101 时同步再关同一连接。两个停止确认必须共用外层持有的放行信号。 */
+test('收包停止同步重入时解码确认仍能放行原收包端，不靠超时结束', () => {
+  const { read } = mediaPage();
+  const release = read('releaseMediaSdkServerWs');
+  // 用两对独立的私有端口手动控制消息顺序。只有实际收到放行的收包端才会确认，模拟仍在握手的通道。
+  const channels: StopChannel[] = [];
+  class StopChannel {
+    port1 = { close: vi.fn(), postMessage: vi.fn(), onmessage: null as ((event: { data: boolean }) => void) | null };
+    port2 = { close: vi.fn(), confirm: () => this.port1.onmessage?.({ data: true }) };
+
+    /** 按实际建端顺序保存本地口和转移口，便于分别投递两次确认。 */
+    constructor() {
+      channels.push(this);
+    }
+  }
+  vi.stubGlobal('MessageChannel', StopChannel);
+  const receiver = { postMessage: vi.fn(), terminate: vi.fn() };
+  const decoder = { postMessage: vi.fn(), terminate: vi.fn() };
+  const link = { cid: 21, busnessType: 'audioAndVideo', rtpHandleWorker: receiver, videoDecodeWorker: decoder };
+  receiver.postMessage.mockImplementationOnce(() => release(link));
+  release(link);
+  expect(channels).toHaveLength(2);
+  const receiverChannel = channels[0]!;
+  const decoderChannel = channels[1]!;
+  expect(receiver.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 101 }, [receiverChannel.port2]);
+  expect(decoder.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 101 }, [decoderChannel.port2]);
+  expect(receiverChannel.port1.postMessage).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(2);
+
+  // 先让解码端完成，收包端须立即拿到放行消息，且仍应等待自己的确认。
+  decoderChannel.port2.confirm();
+  expect(decoder.terminate).toHaveBeenCalledOnce();
+  expect(receiverChannel.port1.postMessage).toHaveBeenCalledExactlyOnceWith(true);
+  expect(receiver.terminate).not.toHaveBeenCalled();
+  receiverChannel.port2.confirm();
+  expect(receiver.terminate).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 /** 允许私有确认早于真实 close，或反过来。超时只终止旧线程，绝不合成业务事件。 */
 test.each(['ack-first', 'close-first', 'missing-close'])('RTP 异常退出两条独立消息通道 %s', (order) => {
   vi.useFakeTimers();
@@ -205,14 +311,19 @@ test.each(['ack-first', 'close-first', 'missing-close'])('RTP 异常退出两条
   };
   const done = vi.fn(),
     deliver = vi.fn();
-  stopMediaWorker(worker as unknown as Worker, { type: 101 }, 500, done, false, undefined, { type: 43, deliver });
+  stopMediaWorker(worker as unknown as Worker, { type: 101 }, { onSettled: done, pendingClose: { type: 43, deliver } });
   const event = { data: { type: 43, data: { code: 1006 } } } as MessageEvent;
   if (order === 'close-first') worker.onmessage(event);
   else local.onmessage!({ data: true });
   expect(worker.terminate).not.toHaveBeenCalled();
   if (order === 'close-first') local.onmessage!({ data: true });
   else if (order === 'ack-first') worker.onmessage(event);
-  else vi.advanceTimersByTime(500);
+  else {
+    // 具名选项省略时仍等满原来的 500 毫秒，不增加第二段等待。
+    vi.advanceTimersByTime(499);
+    expect(worker.terminate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+  }
   worker.onmessage(event);
   expect(worker.terminate).toHaveBeenCalledOnce();
   expect(worker.postMessage).toHaveBeenCalledOnce();

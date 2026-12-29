@@ -569,6 +569,111 @@ test('WASM 输入在复制失败与底层抛错后各归还一次，拒绝零指
   expect(fail).toHaveBeenCalledOnce();
 });
 
+/** 按构建分片装配收包线程，用本机套接字桩分开控制握手状态、事件派发和模拟时钟。 */
+function handshakeWorker(fault = '') {
+  const code = modules.rtp.map((name) => readFileSync('src/sdk/noplugin/rtp/' + name + '.js', 'utf8')).join('\n;\n');
+  const info = vi.fn(() => {
+    if (fault === '日志') throw new Error('控制台不可用');
+  });
+  const self = {
+    postMessage: vi.fn(),
+    close: vi.fn(),
+    onmessage: undefined as unknown as (event: object) => Promise<void>,
+    onerror: undefined as unknown as (event: object) => Promise<void>,
+  };
+  const sockets: Socket[] = [];
+  class Socket {
+    readyState = 0;
+    send = vi.fn<(packet: Uint8Array) => void>();
+    close = vi.fn();
+    onopen!: () => void;
+    onerror!: (event: object) => void;
+    onclose!: (event: object) => void;
+    constructor() {
+      sockets.push(this);
+    }
+  }
+  runInNewContext(code, {
+    self,
+    WebSocket: Socket,
+    console: { info, log: vi.fn(), error: vi.fn() },
+    setTimeout: fault === '创建计时器' ? undefined : setTimeout,
+    clearTimeout: fault === '撤销计时器' ? undefined : clearTimeout,
+    icpTransportLifecycle: transport,
+  });
+  // 视频和音频故意选不同同步源，迟到的 open 仍应按原顺序发送两份首包。
+  const websocketParam = {
+    cid: '00017',
+    type: 'audioAndVideo',
+    wssUrl: 'wss://127.0.0.1:1',
+    videoSsrc: 5,
+    audioSsrc: 9,
+  };
+  const create = async () => {
+    await self.onmessage({ data: { type: 4, websocketParam } });
+    return sockets.at(-1)!;
+  };
+  return { self, create, info, sockets };
+}
+
+/** 本地观察只记一次，不能抢发 5、7、8 或关闭原连接。迟到成功仍由原生 open 完整驱动。 */
+test.each(['正常', '日志', '创建计时器'])('首次握手等待时保留原连接和首包顺序，%s', async (fault) => {
+  const { self, create, info, sockets } = handshakeWorker(fault);
+  const socket = await create();
+  vi.advanceTimersByTime(9999);
+  expect(info).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  if (fault === '创建计时器') expect(info).not.toHaveBeenCalled();
+  else
+    expect(info).toHaveBeenCalledExactlyOnceWith(
+      '[ICP][media-handshake]',
+      '{"phase":"connecting","thresholdMs":10000}',
+    );
+  vi.advanceTimersByTime(30000);
+  expect(info).toHaveBeenCalledTimes(fault === '创建计时器' ? 0 : 1);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(sockets).toHaveLength(1);
+  expect(socket.close).not.toHaveBeenCalled();
+  expect(socket.send).not.toHaveBeenCalled();
+  expect(self.postMessage).not.toHaveBeenCalled();
+  socket.readyState = 1;
+  socket.onopen();
+  expect(self.postMessage).toHaveBeenCalledExactlyOnceWith({ type: 5, cid: '00017', data: {} });
+  expect(self.postMessage.mock.invocationCallOrder[0]!).toBeLessThan(socket.send.mock.invocationCallOrder[0]!);
+  expect(socket.send.mock.calls.map(([packet]) => packet[11])).toEqual([5, 9]);
+});
+
+/** 状态先于 open 事件变化时也不能误报。其余结束路径需要立即撤销观察，不能等计时器自然消耗。 */
+test.each(['成功', '状态先行', '报错', '关闭', '主动停止', '线程异常'])('首次握手观察结束，%s', async (reason) => {
+  const { self, create, info } = handshakeWorker();
+  const socket = await create();
+  expect(vi.getTimerCount()).toBe(1);
+  if (reason === '状态先行') socket.readyState = 1;
+  if (reason === '成功') socket.onopen();
+  if (reason === '报错') socket.onerror({ type: 'error' });
+  if (reason === '关闭') socket.onclose({ code: 1006 });
+  if (reason === '主动停止') await self.onmessage({ data: { type: 101 } });
+  if (reason === '线程异常') await self.onerror({ message: '测试' });
+  if (reason !== '状态先行') expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(10000);
+  expect(info).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+/** 即便宿主无法撤销旧任务，旧超时和旧关闭事件都不可消耗重开后的观察。 */
+test.each(['正常', '撤销计时器'])('同号重开时只观察当前握手，%s', async (fault) => {
+  const { create, info } = handshakeWorker(fault);
+  const old = await create();
+  vi.advanceTimersByTime(5000);
+  await create();
+  old.onclose({ code: 1006 });
+  vi.advanceTimersByTime(5000);
+  expect(info).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(5000);
+  expect(info).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 /**
  * 在隔离上下文中按打包顺序执行原收包分片。浏览器可能因地址无效或本机策略在构造时同步拒绝，
  * 此时网络层不会再派发 close。只认专用线程原 7 号回收出口，不把异常正文或 URI 写给上级。

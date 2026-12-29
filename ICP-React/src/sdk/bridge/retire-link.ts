@@ -1,11 +1,11 @@
 /**
  * .090 页端断链按连接实例回收，避免 Firefox 或 Chromium 迟到的 close 误关同 cid 新会话。
- * 只负责本地同步资源。上级仍接收原回调，异常仍在本次调用栈抛出，不增加自动重试或远端信令。
+ * 保持本地释放顺序及同步异常，采集停止的异步拒绝只记诊断，不增加自动重试或远端信令。
  */
 interface LocalEntry {
   connect?: object;
   player?: { stop: () => void } | null;
-  capture?: { stop: () => void } | null;
+  capture?: { stop: () => unknown } | null;
 }
 
 /**
@@ -45,7 +45,15 @@ export function retireMediaLink(
     clearPlayer();
   }
   if (entry.capture) {
-    attempt(() => entry.capture!.stop());
+    // 断链入口也会被单独嵌入经典脚本。同步异常仍由 attempt 保留，异步失败不阻塞摘表和端口回收。
+    attempt(() => {
+      const stopped = entry.capture!.stop();
+      if (stopped == null) return;
+      // 宿主可能重写 console.warn。单独接住日志异常，避免停止失败又产生未处理的拒绝。
+      void Promise.resolve(stopped)
+        .catch(() => console.warn('[ICP][capture] 断链时异步停止失败'))
+        .catch(() => undefined);
+    });
     entry.capture = null;
   }
   attempt(() => release(connection));

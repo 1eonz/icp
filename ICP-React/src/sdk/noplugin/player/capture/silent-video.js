@@ -3,6 +3,7 @@ import {
   camera,
   captureGuard,
   defaultEncodeFps as DEFAULT_ENCODE_FPS,
+  logSilentEncodeFailure,
   minCaptureIntervalMs as MIN_CAPTURE_INTERVAL_MS,
 } from './session.js';
 const SILENT_DEFAULT_GOP_FRAMES = 30; // 保持旧编码器关键帧间隔，不能截取任意一段预测帧循环。
@@ -302,8 +303,9 @@ export function _beginSilentVideoLoop(capture, yuvData, width, height, session) 
     armCaptureTimeout();
     try {
       captureGuard.encodeSilentVideo(capture, len, session);
-    } catch (e) {
-      console.error('[Silent][video] YUVToRTP error:', e);
+    } catch {
+      // 日志按本轮静态画面独立计时，不影响首组缓存超时或下一帧的发送资格。
+      logSilentEncodeFailure(tick, '[Silent][video] YUVToRTP error');
     }
   };
   // 先置定时器再发首帧：handleRtpData 以 silentVideoTimerId 判定静默循环是否真正运行
