@@ -671,6 +671,31 @@ test('编码入口异常只输出阶段、编号和异常类别，不能携带�
   expect(text).not.toContain('private-audio');
 });
 
+/** 注入三个不同来源的原生错误，不能透出音视频内容或自定义异常名，也不能因限频跳过后续处理。 */
+test('音频送包、视频解复用和统计读取分别限制诊断，只保留固定阶段和异常类别', async () => {
+  const { read, send, config, error, warn } = decoderThread();
+  await send(config());
+  read(`
+    let attempts = 0;
+    decoderInput.push = () => { attempts++; throw new RangeError('private-audio'); };
+    wasmInstance._GetVideoStatistics = () => { throw { name: 'private-statistics' }; };
+    Object.defineProperty(wasmInstance, 'HEAP8', { get() { throw new TypeError('private-picture'); } });
+    const fail = () => {
+      pushAudioRtpToWasm(new Uint8Array(12));
+      handleDemuxData(0, 6, 1, 3600);
+      return GetVideoInfo(42);
+    };
+  `);
+  expect(read('fail(); fail()')).toBeNull();
+  expect(read('attempts')).toBe(2);
+  expect(warn.mock.calls).toEqual([['[W.Decoder][pushAudioRtpToWasm] RangeError']]);
+  expect(error.mock.calls).toEqual([['[W.Decoder][handleDemuxData] TypeError'], ['[W.Decoder][GetVideoInfo] Error']]);
+  vi.advanceTimersByTime(5000);
+  read('console.error = console.warn = () => { throw new Error("日志不可用"); }');
+  expect(read('fail()')).toBeNull();
+  expect(read('attempts')).toBe(3);
+});
+
 /** 用同步拒绝模拟端口已关闭、视频帧转移失败。日志不能包含异常正文，失败的帧仍归还本地句柄。 */
 test('输出失败按 11、115、133 分别限频，异常名称脱敏且不触发降级', async () => {
   const { send, config, error, port, read, messages } = decoderThread();

@@ -1,5 +1,11 @@
-/** 模拟样式声明，验证同址多实例、不同属性、重挂和宿主主动接管的释放次序。 */
-import { expect, test } from 'vitest';
+/** 模拟样式声明，验证同址多实例、分辨率切换、重挂和宿主主动接管的释放次序。 */
+import { expect, test, vi } from 'vitest';
+
+// 此处只使用播放器的布局方法，不加载浏览器专用的编码器与 WASM 二进制。
+vi.mock('icp:page-codec', () => ({ default: vi.fn() }));
+vi.mock('icp:page-binary', () => ({ default: new Uint8Array() }));
+const playerPath = '../../src/sdk/noplugin/player/player/video-player.js';
+const { MspPlayer } = await import(playerPath);
 
 /** 用带优先级的行内声明模拟 DOM，浏览器回归另行验证实际 CSS 颜色序列化。 */
 function host() {
@@ -21,6 +27,35 @@ async function styles() {
     releaseHostStyles: (owner: object) => void;
   };
 }
+
+/** 联调台采用百分比上限，布局换列时交给浏览器重新计算。释放要归还原声明，包含原优先级。 */
+test('标记的监控格切换分辨率时持续受窗口约束，挂断后归还宽高', async () => {
+  const { releaseHostStyles } = await styles();
+  const box = { ...host(), dataset: { icpResolution: 'bounded' } };
+  box.style.setProperty('width', '100%', 'important');
+  const player = Object.assign(Object.create(MspPlayer.prototype), { containerBox: box });
+  for (const [width, height] of [
+    [2560, 1440],
+    [352, 288],
+    [2560, 1440],
+  ]) {
+    player.changeVideResolution(width, height);
+    expect(box.style.getPropertyValue('width')).toBe(`min(100%, ${width}px)`);
+    expect(box.style.getPropertyValue('height')).toBe(`min(100%, ${height}px)`);
+  }
+  releaseHostStyles(player);
+  expect(box.style.getPropertyValue('width')).toBe('100%');
+  expect(box.style.getPropertyPriority('width')).toBe('important');
+  expect(box.style.getPropertyValue('height')).toBe('');
+});
+
+/** 未约定尺寸上限的旧上级可能依赖固定像素，即使外层窗口较小也不能改写其行为。 */
+test('旧上级未参与工作台约定时仍以像素调整容器', () => {
+  const box = { style: { width: '100%', height: '100%' }, parentElement: { clientWidth: 250, clientHeight: 140 } };
+  const player = Object.assign(Object.create(MspPlayer.prototype), { containerBox: box });
+  player.changeVideResolution(2560, 1440);
+  expect(box.style).toEqual({ width: '2560px', height: '1440px' });
+});
 
 test('上级复用容器时最后一名播放器才归还定位，预览独立归还隐藏和黑底', async () => {
   const { useHostStyle, releaseHostStyles } = await styles();

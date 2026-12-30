@@ -11,7 +11,14 @@ type CancelTiming = '重试间隔原号关闭' | '重建等首帧原号关闭';
 type MonitorFault = '断线恢复' | '释放不重拨' | CancelTiming;
 // 拆窗后断线单独检查真实 DOM 与首次释放，不进入保留其它路的并发启动报告。
 type Scenario =
-  MonitorFault | '拆窗后断线' | '首次握手失败' | '首次构造失败' | '收包线程运行异常' | '并发启动' | '暂停恢复';
+  | MonitorFault
+  | '重建耗尽通知上级'
+  | '拆窗后断线'
+  | '首次握手失败'
+  | '首次构造失败'
+  | '收包线程运行异常'
+  | '并发启动'
+  | '暂停恢复';
 type Signal = { cid: string; video_ssrc: number; audio_ssrc: number; windowInfos: { playerContainerID: string } };
 type Link = {
   rtpHandleWorker: Worker;
@@ -22,8 +29,14 @@ type Link = {
   closedByRelease?: boolean;
 };
 type MonitorHost = TestWindow & {
-  localConfig: { decodeType: number; monitorReconnectDelayMs: number; monitorReconnectMaxRetries: number };
+  localConfig: {
+    decodeType: number;
+    monitorReconnectDelayMs: number;
+    monitorReconnectMaxRetries: number;
+    monitorReconnectPolicy?: string;
+  };
   localDispatch: {
+    event: { register(input: { eventType: string; eventName: string; callback: (message: unknown) => void }): void };
     video: {
       monitorVideo(input: { to: string; playerContainerID: string; callback: (data: { rsp: string }) => void }): void;
       release(input: { cid: string; callback: (data: { rsp: string }) => void }): void;
@@ -190,6 +203,17 @@ function monitorHost(options: { scenario: Scenario; source: string; clips: numbe
   const { noplugin, video } = host.localDispatch;
   const { scenario, source, clips } = options;
   const failed = scenario === '释放不重拨';
+  const reportFailure = scenario === '重建耗尽通知上级';
+  const notices: unknown[] = [];
+  if (reportFailure) {
+    // 以公开接口订阅真实失败通知，不直接改函数表。三轮采用正式 2、4、8 秒间隔。
+    host.localConfig.monitorReconnectPolicy = 'notify';
+    host.localDispatch.event.register({
+      eventType: 'MSPNotify',
+      eventName: 'onMediaNotify',
+      callback: (message) => notices.push(message),
+    });
+  }
   const nativeWorker = window.Worker;
   const build = noplugin.buildWebsocketCon;
   const urls: string[] = [];
@@ -214,7 +238,8 @@ function monitorHost(options: { scenario: Scenario; source: string; clips: numbe
       const rebuilding = urls.length >= clips.length;
       // 第一轮各路都正常开通，只有断线后新建的套接字才可能握手失败或不返回首帧。原 SDK 计时器照常运行。
       const fail =
-        (scenario === '首次握手失败' && !urls.length) || (rebuilding && (failed || scenario === '重试间隔原号关闭'));
+        (scenario === '首次握手失败' && !urls.length) ||
+        (rebuilding && (failed || reportFailure || scenario === '重试间隔原号关闭'));
       const rejectCreate = scenario === '首次构造失败' && !urls.length;
       const holdPicture = rebuilding && scenario === '重建等首帧原号关闭';
       const body = '(' + source + ')(...' + JSON.stringify([script, clips, fail, rejectCreate, holdPicture]) + ');';
@@ -328,6 +353,7 @@ function monitorHost(options: { scenario: Scenario; source: string; clips: numbe
     read() {
       return {
         starts,
+        notices,
         responses,
         closed,
         queries: host.wireRecords.filter((item) => item.type === 'getCloudICP').length,
@@ -409,6 +435,32 @@ export async function verifyMonitorRecovery(
       });
       expect((await read()).starts).toHaveLength(1);
       expect(interrupted).toBe(1);
+      return;
+    }
+    if (scenario === '重建耗尽通知上级') {
+      // 原路已成功出图，三次重建均在握手阶段失败。收到失败后仍由上级明确调用一次 305。
+      await expect.poll(async () => (await read()).notices.length, { timeout: 25000 }).toBe(1);
+      await expect.poll(() => page.workers().length).toBe(0);
+      const before = await read();
+      expect(before.notices).toEqual([
+        {
+          eventName: 'onMediaNotify',
+          rsp: '-1',
+          value: { cid: '0001', playerContainerID: 'screen-0', desc: '监控媒体连接恢复失败' },
+        },
+      ]);
+      expect(before.signals).toEqual([[301, undefined]]);
+      expect(before.starts).toHaveLength(4);
+      expect(before.retired).toBe(4);
+      expect(before.starts.every((item) => item.cid === '0001')).toBe(true);
+      await probe.evaluate((host) => host.release());
+      await expect.poll(async () => (await read()).closed).toEqual(['0']);
+      const after = await read();
+      expect(after.signals).toEqual([
+        [301, undefined],
+        [305, '0001'],
+      ]);
+      expect(after.notices).toHaveLength(1);
       return;
     }
     if (exhausted) {

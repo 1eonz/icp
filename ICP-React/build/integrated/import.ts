@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameS
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { project, sha256, within } from '../runtime.ts';
+import { eventSource, withPttIdleCid } from './ptt-idle.ts';
 import {
   checkSourceManifest,
   library,
@@ -82,6 +83,9 @@ console.log('旧树', revision, files.length, '项，新增或变化', changed.l
 
 if (values.accept !== undefined) {
   if (values.accept !== digest) throw new Error('仅允许导入已核对过的完整清单');
+  // 上游已自行修复放权时，应先移除旧适配或重新核准匹配范围。只读比对仍须能列出新版摘要，
+  // 显式导入则必须在写入快照、切换清单之前发现不匹配，防止新清单使后续常规构建中断。
+  withPttIdleCid(inputs.get(eventSource)!.toString('utf8'));
   // 先在独立版本目录逐个核验，若中断可安全重试。最后原子切换清单，不覆盖任何已有快照字节。
   mkdirSync(target, { recursive: true });
   if (realpathSync(target) !== target) throw new Error('快照根目录不允许是链接');

@@ -1,4 +1,22 @@
-/** 监控异常断开后的重连与重建。沿用原超时、次数和通话状态约束，主动挂断不得触发恢复。 */
+/** 监控异常断开后的重建。旧上级沿用原释放流程，选择 notify 的上级自行决定何时释放原号。 */
+// .030 同步指南的等待时间按本次中断计算，单位毫秒。第一项从断开算起，其余从上次尝试失败算起。
+const monitorNotifyDelaysMs = [2000, 4000, 8000];
+
+/** 仅对已打开、异常断开并仍独占原窗口的多窗口监控启用新策略，首次握手和主动退出保持原行为。 */
+function useMonitorFailureNotice(connect, event, task) {
+  return (
+    cloudICP.config?.monitorReconnectPolicy === 'notify' &&
+    connect.openedAt != null &&
+    event.code !== 0 &&
+    event.code !== 1000 &&
+    !!task &&
+    !task.shared &&
+    canRetryMonitorHandshake(connect) &&
+    ownsMonitorContainer(task)
+  );
+}
+
+/** 原上级配置仍决定是否关闭重连，未选择新版通知策略时也决定原次数和固定间隔。 */
 function getMonitorReconnectConfig() {
   const config = cloudICP.config || {};
   const isPositiveNumber = (value) => typeof value === 'number' && value > 0;
@@ -72,6 +90,8 @@ function handleAbnormalMediaClose(connect, event) {
   if (connect.busnessType !== 'audioAndVideo' || connect.releasedByPage) return;
   const task = rememberInterruptedMonitor(connect);
   if (connect.monitorRequest && cloudICP.config?.mode === 'explore_more' && !task) return;
+  const notify = useMonitorFailureNotice(connect, event, task);
+  const firstDelayMs = notify ? monitorNotifyDelaysMs[0] : 1000;
   const timer = setTimeout(async () => {
     const record = await getCallRecord(cid, task);
     if (!isInterruptedCallActive(connect, record, task)) {
@@ -80,6 +100,11 @@ function handleAbnormalMediaClose(connect, event) {
     }
     const cfg = getMonitorReconnectConfig();
     if (connect.monitorRequest && cfg.enabled && !task?.shared && ownsMonitorContainer(task)) {
+      // 新策略的预算只属于这次异常断开。已有一次首画成功的连接再次断开时，重新从第一档等待。
+      if (notify && cfg.maxRetries > 0) {
+        cfg.notify = true;
+        cfg.maxRetries = monitorNotifyDelaysMs.length;
+      }
       const rebuilding = rebuildMonitorMedia(connect, cfg, logWarn, task);
       if (rebuilding) {
         const result = await rebuilding;
@@ -93,12 +118,18 @@ function handleAbnormalMediaClose(connect, event) {
           finishMediaRecovery(task);
           return;
         }
+        if (notify && ownsMonitorContainer(task)) {
+          // 先摘下本次任务，再允许上级同步挂断或同号重开。不能再发送 305，否则上级会重复释放。
+          finishMediaRecovery(task);
+          notifyLocalMediaFailure({ cid, playerContainerID: task.containerId, desc: '监控媒体连接恢复失败' });
+          return;
+        }
       }
     }
     if (!task?.finished && !connect.releasedByPage && !hasNewMediaConnection(cid))
       releaseInterruptedCall(cid, logWarn, task);
     else finishMediaRecovery(task);
-  }, 1000);
+  }, firstDelayMs);
   if (task) {
     task.closed = true;
     task.timer = timer;
@@ -110,7 +141,7 @@ function rebuildMonitorMedia(connect, cfg, logWarn, task) {
   const { startParam, hanndleData, videoPlayers } = connect;
   if (!startParam || typeof hanndleData !== 'function' || videoPlayers?.length > 1) return null;
   const stable = connect.openedAt != null && Date.now() - connect.openedAt > MONITOR_RECONNECT_STABLE_MS;
-  const rounds = stable ? 0 : (connect.monitorRebuildRounds ?? 0);
+  const rounds = cfg.notify || stable ? 0 : (connect.monitorRebuildRounds ?? 0);
   if (rounds >= cfg.maxRetries) {
     logWarn('media rebuild limit reached: ' + cfg.maxRetries);
     return null;
@@ -137,7 +168,15 @@ function waitMonitorRetry(task, delayMs) {
  */
 async function runMonitorAttempts(connect, cfg, rounds, logWarn, task) {
   for (let attempt = 1; attempt <= Math.ceil(cfg.maxRetries); attempt++) {
-    if (attempt > 1) await waitMonitorRetry(task, cfg.delayMs);
+    if (attempt > 1) {
+      await waitMonitorRetry(task, cfg.notify ? monitorNotifyDelaysMs[attempt - 1] : cfg.delayMs);
+      // 退避期间可能已在其它标签结束。延迟查询同样可被原号挂断取消，不向已结束的呼叫再建媒体。
+      if (cfg.notify) {
+        if (task.finished || connect.releasedByPage || hasNewMediaConnection(connect.cid)) return 'cancel';
+        const record = await getCallRecord(connect.cid, task);
+        if (!isInterruptedCallActive(connect, record, task)) return 'cancel';
+      }
+    }
     if (task?.finished || connect.releasedByPage || hasNewMediaConnection(connect.cid)) return 'cancel';
     if (!ownsMonitorContainer(task)) return 'fail';
     let rebuilt;

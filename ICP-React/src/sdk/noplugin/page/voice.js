@@ -10,6 +10,8 @@ const groupHandovers = new WeakMap();
  */
 function stopVoiceCapture(capture) {
   activeVoiceInputs.delete(capture);
+  // 放权时采集器可能还未完成挂接。撤销发送资格后缺少 stop 就直接结束，已实现的 stop 抛错仍交给原清理流程。
+  if (typeof capture?.stop !== 'function') return;
   const stopped = capture.stop();
   if (stopped == null) return;
   // 宿主可能重写 console.warn。单独接住日志异常，避免停止失败又产生未处理的拒绝。

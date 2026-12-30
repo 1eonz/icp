@@ -158,6 +158,7 @@ const handleDemuxData = (start, size, frametype, timestamp) => {
     if (isKeyFrame && 0 == g_firstKeyFrameFedMs) g_firstKeyFrameFedMs = performance.now();
     webVideoCodecsDecoder.decode(output, timestamp, isKeyFrame, frametype);
   } catch (error) {
-    console.error('[' + getCurrentDate() + '][W.Decoder][handleDemuxData] get error.', error);
+    // 单帧失败沿用原返回路径。不能把原生解码器抛出的帧信息或异常正文写入控制台。
+    reportDecoderFailure('handleDemuxData', error);
   }
 };

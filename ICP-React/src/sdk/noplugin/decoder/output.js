@@ -115,7 +115,7 @@ function pushAudioRtpToWasm(output) {
     decoderInput.push(instance, g_cid, output);
   } catch (error) {
     // 单包失败仍继续处理下一包。同步栈释放借用权，停止本路或换堆时再归还内存。
-    console.warn('[W.Decoder] 音频 RTP 解码失败', error?.message);
+    reportDecoderFailure('pushAudioRtpToWasm', error);
   }
 }
 
@@ -202,6 +202,6 @@ const handleFrame = (videoFrame) => {
     }
   } catch (error) {
     // 这里只做限频诊断。原生帧仍由 WebCodecs 的输出回调在 finally 中关闭。
-    reportDecoderOutputError(ACTION_MSG_TYPE.DATA_TYPE.DEMUX_DATA, error);
+    reportDecoderFailure('handleFrame', error, ACTION_MSG_TYPE.DATA_TYPE.DEMUX_DATA);
   }
 };

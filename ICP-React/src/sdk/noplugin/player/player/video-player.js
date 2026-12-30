@@ -348,9 +348,9 @@ export class MspPlayer {
     }
   }
   /**
-   * demo用改变containerBox的大小
-   * @param {number} width - 宽度
-   * @param {number} height - 高度
+   * Demo 分辨率按钮只改变本地显示区域，不重设媒体码流。无容器时直接返回。
+   * @param {number} width 目标显示宽度，单位为 CSS 像素。
+   * @param {number} height 目标显示高度，单位为 CSS 像素。
    */
   changeVideResolution(width, height) {
     const box = this.containerBox;
@@ -380,6 +380,14 @@ export class MspPlayer {
 
       return;
     }
+    // 只有明确标记的联调台网格限制显示范围。百分比随单画面和多画面切换重新计算，
+    // 避免记住上一格的宽高或隐藏时读到的零尺寸。挂断或换容器时由 releaseHostStyles 归还原值。
+    if (box.dataset?.icpResolution === 'bounded') {
+      useHostStyle(this, box, 'width', `min(100%, ${width}px)`);
+      useHostStyle(this, box, 'height', `min(100%, ${height}px)`);
+      return;
+    }
+    // 直接接入播放器的旧上级仍按固定像素控制窗口。
     box.style.width = width + 'px';
     box.style.height = height + 'px';
   }

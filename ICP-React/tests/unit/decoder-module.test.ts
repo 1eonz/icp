@@ -4,6 +4,7 @@
  */
 import { afterEach, expect, test, vi } from 'vitest';
 import { postDecoderInit, releaseDecoderModule } from '@/sdk/noplugin/lifecycle/page-module';
+import { stopMediaWorker } from '@/sdk/noplugin/lifecycle/worker-stop';
 import { decoderModuleLoader } from '@/sdk/noplugin/lifecycle/decoder-module';
 import { createWorkerCodec } from '@/sdk/noplugin/lifecycle/worker-codec';
 
@@ -262,6 +263,46 @@ test('共享下载超时后仍能从原工厂出图，后续连接可以重新�
   expect(await open().start.load()).toBeInstanceOf(WebAssembly.Instance);
   expect(fetch).toHaveBeenCalledTimes(2);
   expect(original).toHaveBeenCalledOnce();
+});
+
+/** 下载仍在进行时停止。真实端口先关闭再抛错，取消下载也失败，验证 101 与成对退出均不受阻。 */
+test('编译端口关闭与下载撤销均抛错，解码线程仍能确认停止，下一路独立下载', async () => {
+  const { fetch, open } = setup();
+  Object.assign(window, { clearTimeout, setTimeout });
+  fetch.mockImplementationOnce(
+    (_url, options) =>
+      new Promise((_, reject) => {
+        options.signal!.addEventListener('abort', () => reject(new Error('模拟撤销')), { once: true });
+      }),
+  );
+  const stream = open();
+  const old = stream.start.load();
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  const signal = fetch.mock.calls[0]![1].signal!;
+  const close = MessagePort.prototype.close;
+  vi.spyOn(MessagePort.prototype, 'close').mockImplementationOnce(function (this: MessagePort) {
+    close.call(this);
+    throw new Error('旧端口已无效');
+  });
+  const abort = AbortController.prototype.abort;
+  vi.spyOn(AbortController.prototype, 'abort').mockImplementationOnce(function (this: AbortController) {
+    abort.call(this);
+    throw new Error('旧下载无法取消');
+  });
+  // 101 仍使用独立的私有确认端口。无需等待 500 毫秒超时即可放行收包端。
+  const terminate = vi.fn();
+  const post = vi.fn((_command: object, ports: MessagePort[]) => ports[0]!.postMessage(true));
+  Object.assign(stream.worker, { terminate, postMessage: post });
+  const settled = vi.fn();
+  stopMediaWorker(stream.worker, { type: 101 }, { onSettled: settled });
+  expect(signal.aborted).toBe(true);
+  expect(post).toHaveBeenCalledExactlyOnceWith({ type: 101 }, expect.any(Array));
+  await vi.waitFor(() => expect(settled).toHaveBeenCalledExactlyOnceWith('acknowledged'));
+  expect(terminate).toHaveBeenCalledOnce();
+  stream.stop();
+  expect(await old).toBeUndefined();
+  expect(await open().start.load()).toBeInstanceOf(WebAssembly.Instance);
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 /** 结构化克隆拒绝才允许单参重投，普通线程失败仍走原异常且不能重复初始化。 */

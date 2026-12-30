@@ -512,6 +512,7 @@ if (integrated) {
     '首次构造失败',
     '收包线程运行异常',
     '释放不重拨',
+    '重建耗尽通知上级',
     '拆窗后断线',
   ] as const) {
     test('@media-sdk 监控按原 cid 关闭 ' + scenario, async ({ page, baseURL }) => {

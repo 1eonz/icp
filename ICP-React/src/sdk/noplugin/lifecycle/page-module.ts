@@ -105,7 +105,11 @@ export function postDecoderInit(worker: Worker, message: object) {
     clearTimeout(receiptTimer);
     port.onmessage = null;
     port.onmessageerror = null;
-    port.close();
+    try {
+      port.close();
+    } catch {
+      // 回执、超时和停止可能先后关闭同一端口。关闭失败不应阻止最后一位读者释放编译引用。
+    }
   }
 
   /** 成功的同页连接也计入使用者，使第 5 路加入、第 1 路重建时可以沿用同一份只读代码。 */
@@ -116,9 +120,12 @@ export function postDecoderInit(worker: Worker, message: object) {
     closePort();
     if (--file.active === 0) {
       files.delete(url!);
-      clearTimeout(file.timeout);
-      file.abort?.abort();
+      // 取消下载会同步触发宿主监听。先断开旧代引用，避免取消异常时保留未决请求或误用下一代缓存。
+      const controller = file.abort;
+      file.abort = undefined;
       file.pending = undefined;
+      clearTimeout(file.timeout);
+      controller?.abort();
     }
   }
   owners.set(worker, release);
@@ -152,7 +159,11 @@ export function postDecoderInit(worker: Worker, message: object) {
     worker.postMessage(message, [channel.port2]);
   } catch (error) {
     release();
-    channel.port2.close();
+    try {
+      channel.port2.close();
+    } catch {
+      // 初始化投递已失败，归还端口失败不能覆盖原来的克隆拒绝或改变是否允许单参重投。
+    }
     // 只有浏览器明确拒绝克隆时才退回旧单参方式。普通投递失败仍走原来按对象回滚的异常路径。
     if (error instanceof DOMException && error.name === 'DataCloneError') return worker.postMessage(message);
     throw error;

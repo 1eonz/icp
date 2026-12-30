@@ -32,7 +32,11 @@ export function stopMediaWorker(
   { timeoutMs = 500, onSettled, unstarted = false, onTransferred, pendingClose }: StopOptions = {},
 ) {
   // 先撤销等候的编译订阅，再沿用原 101 确认。没有订阅的收包线程和未初始化的解码线程直接略过。
-  releaseDecoderModule(worker);
+  try {
+    releaseDecoderModule(worker);
+  } catch {
+    // 共享下载的撤销可能在宿主封装中报错。此时仍须发送本路 101 并在确认后放行配对的收包线程。
+  }
   let settled = false;
   let confirmation: StopResult | undefined;
   let timer: number | undefined;

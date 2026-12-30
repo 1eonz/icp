@@ -151,6 +151,8 @@ export async function compileIntegrated() {
     changes: [
       'source-integration',
       'shared-login-context',
+      // 共享线程读取 1012 的三处编号来源，页端仍用原 36 停麦，26/27 沿用原静音回调。
+      'group-ptt-idle-cid',
       'frame-ack-130-131',
       // 已协商 130 的 H.264 / PCMU 软解在突发时短暂保留压缩包，不增加在途原图或协议字段。
       'h264-pcmu-burst-ack',
@@ -158,6 +160,9 @@ export async function compileIntegrated() {
       // 组合版页端接收故障通知，配套的两个专用线程另以 133 交接未解码语音。上级不收发此消息。
       'decoder-recovery-133',
       'monitor-recovery-original-cid',
+      // 两项均由宿主显式选择。未选择的上级保留异常断开后的释放方式和固定像素窗口。
+      'monitor-recovery-notify-option',
+      'bounded-demo-resolution',
       // 页端仅在会议窗口缺省时保持比例。监控异常关闭后只允许重用实挂节点，避免关窗后再次建链。
       'conference-default-contain',
       'monitor-recovery-mounted-container',

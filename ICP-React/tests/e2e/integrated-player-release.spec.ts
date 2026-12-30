@@ -1,6 +1,6 @@
 /**
- * 直接构造组合播放器，覆盖尚未交给调用方就失败的窗口。打开失败时没有实例供上级 stop，
- * 因而必须由构造路径自己释放已创建的画布、观察器、声音、定时器和旧回调。
+ * 直接构造组合播放器，核对正常切换显示档位和构造失败两条路径。挂断时须归还宿主的原始尺寸。
+ * 打开失败时没有实例供上级 stop，必须由构造路径释放已创建的画布、观察器、声音、定时器和旧回调。
  */
 import { expect, test } from '@playwright/test';
 
@@ -159,8 +159,62 @@ async function exerciseRenderFailure(path: string) {
   }
 }
 
+/**
+ * 使用组合包的真实按钮和浏览器布局。小窗口不能裁掉按钮，大窗口允许查看较小档位，
+ * 窗口临时收窄再展开后应能恢复原档位，最终由播放器归还宿主声明。
+ */
+async function exerciseResolution(path: string) {
+  const { MspPlayer } = (await import(path)) as { MspPlayer: new (options: object) => Player };
+  const cell = document.createElement('div');
+  const box = document.createElement('div');
+  box.dataset.icpResolution = 'bounded';
+  box.style.cssText = 'width:100%;height:100%';
+  cell.append(box);
+  document.body.append(cell);
+  /** 按像素调整外层监控格，和真实布局一样保留播放器与原挂载点。 */
+  function resize(width: number, height: number) {
+    cell.style.width = width + 'px';
+    cell.style.height = height + 'px';
+  }
+  resize(250, 140);
+  const player = new MspPlayer({
+    containerBox: box,
+    demo_wssflow_enable: true,
+    audioDecodedInWorker: true,
+    // 只观察实际画布和分辨率按钮，尺寸切换不需要初始化音频设备或接入真实流。
+    playerConfig: { mediaMode: { video: true, audio: false } },
+  });
+  player.mount();
+  const button = box.querySelector('button')!;
+  /** 读取浏览器布局后的 CSS 像素，避免把目标分辨率或设备像素当成实际占用尺寸。 */
+  const size = () => [box.clientWidth, box.clientHeight];
+  /** 连续点击实际按钮，覆盖五个档位及从最低档回到最高档。 */
+  function click() {
+    button.click();
+    return size();
+  }
+  try {
+    const small = Array.from({ length: 5 }, click);
+    resize(1000, 560);
+    const large = Array.from({ length: 5 }, click);
+    resize(250, 140);
+    const narrow = size();
+    resize(1000, 560);
+    const expanded = size();
+    const first = click();
+    // 停在最小档位，便于识别 stop 后是否真的恢复了百分比尺寸。
+    for (let i = 0; i < 4; i++) click();
+    player.stop();
+    return { small, large, narrow, expanded, first, stopped: size(), width: box.style.width, height: box.style.height };
+  } finally {
+    player.stop();
+    cell.remove();
+  }
+}
+
 if (process.env.ICP_TEST_INTEGRATED === '1') {
-  test('@media-sdk 播放器构造失败和挂断异常后能在原容器重新开通', async ({ page, baseURL }) => {
+  // 两项测试均从同一组合包加载，独立空白页仅允许访问本地资源。
+  test.beforeEach(async ({ page, baseURL }) => {
     const host = new URL('sdk/multi/failed-player.html', baseURL);
     await page
       .context()
@@ -170,7 +224,30 @@ if (process.env.ICP_TEST_INTEGRATED === '1') {
     await page.context().routeWebSocket('**/*', (socket) => socket.close());
     await page.route(host.href, (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
     await page.goto(host.href);
-    const results = await page.evaluate(exerciseRenderFailure, new URL('js/msp-plugin.js', host).href);
+  });
+
+  test('@media-sdk 联调台分辨率按钮不越界，退出时归还窗口尺寸', async ({ page }) => {
+    const result = await page.evaluate(exerciseResolution, new URL('js/msp-plugin.js', page.url()).href);
+    expect(result).toEqual({
+      small: Array(5).fill([250, 140]),
+      large: [
+        [1000, 560],
+        [1000, 560],
+        [1000, 560],
+        [720, 480],
+        [352, 288],
+      ],
+      narrow: [250, 140],
+      expanded: [352, 288],
+      first: [1000, 560],
+      stopped: [1000, 560],
+      width: '100%',
+      height: '100%',
+    });
+  });
+
+  test('@media-sdk 播放器构造失败和挂断异常后能在原容器重新开通', async ({ page }) => {
+    const results = await page.evaluate(exerciseRenderFailure, new URL('js/msp-plugin.js', page.url()).href);
     expect(results).toHaveLength(5);
     for (const row of results) {
       expect(row, row.stage).toEqual({

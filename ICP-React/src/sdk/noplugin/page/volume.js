@@ -459,74 +459,72 @@ ICPSDK_Dispatch_NoPlugin.prototype.setGroupVolume_wrequst = function (param) {
   }
 };
 
-/** 按 cid 暂停真实麦克风输入，连接保活由采集器管理。 */
-ICPSDK_Dispatch_NoPlugin.prototype.muteMic_wrequst = function (param) {
+/** 26、27 由共享线程传入 { funcId, value }。直接调用可传业务对象，空消息不能触发设备操作或回调。 */
+const micRequest = (value) => {
+  if (!value || typeof value !== 'object') return;
+  // 显式的空 value 仍按无效消息处理，不能回落到外层并把消息号当作业务回调再次转发。
+  const request = Object.prototype.hasOwnProperty.call(value, 'value') ? value.value : value;
+  if (!request || typeof request !== 'object' || Array.isArray(request)) return;
+  if (request === value && request.cid == null) return;
+  return request;
+};
+
+/** 保留旧公共转发签名和同步返回方式，参数无效时不进入 SDK 的静音处理器。 */
+ICP_Dispatch_Util.prototype.muteMic_wrequst = function (value) {
+  const request = micRequest(value);
+  if (request) cloudICP.dispatch.noplugin.muteMic_wrequst(request);
+};
+
+/** 恢复麦克风与静音共用请求边界，两者仍分别走原函数表和业务事件。 */
+ICP_Dispatch_Util.prototype.unmuteMic_wrequst = function (value) {
+  const request = micRequest(value);
+  if (request) cloudICP.dispatch.noplugin.unmuteMic_wrequst(request);
+};
+
+/** 按 cid 暂停或恢复麦克风，0 为暂停，1 为恢复。保活由采集器维护，缺少设备时保持原字符串结果。 */
+const setMicrophoneState = (param, state) => {
+  if (!param || typeof param !== 'object' || Array.isArray(param)) return;
+  const cid = param.cid;
   let rsp = 0;
-  if (param['cid'] == '-1') {
+  if (cid === '-1' || cid === -1) {
+    // 全部操作允许其中一些连接只有下行或尚未取得设备，缺少采集器不影响其余连接。
     for (const value of _mediaWssMap.values()) {
-      value.capture?.pauseAudio(0);
+      const capture = value?.capture;
+      if (typeof capture?.pauseAudio === 'function') capture.pauseAudio(state);
     }
   } else {
     // 单向上行可以没有播放器，只有下行时也不能解引用缺失的采集器。
-    const capture = _mediaWssMap.get(param.cid)?.capture;
-    if (capture) capture.pauseAudio(0);
+    const capture = _mediaWssMap.get(cid)?.capture;
+    if (typeof capture?.pauseAudio === 'function') capture.pauseAudio(state);
     else rsp = -1;
   }
 
+  // 保留事件对象的原地修改与一次同步通知，日志用本次快照，避免从上级已经清空的对象回读。
   param.rsp = rsp.toString();
-  param.value = {};
-  param.value.cid = param.cid;
-  var funcId = param.funcId;
+  param.value = { cid };
+  const funcId = param.funcId;
   delete param.cid;
   delete param.reqId;
   delete param.funcId;
-  if (typeof funcMap[funcId] != 'undefined') {
-    // 根据funcId调用缓存中的回调函数
-    funcMap[funcId](param);
-    cloudICP.dispatch.util.log(undefined, {
-      logLevel: 'info',
-      logMsg:
-        '[muteMic_wrequst] 静音mic完成，cid =' + param.value.cid + ', result =' + param.rsp + ', time =' + Date.now(),
-    });
-  } else {
-    cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'muteMic_wrequst not find function.' });
+  const method = state === 0 ? 'muteMic_wrequst' : 'unmuteMic_wrequst';
+  if (typeof funcMap[funcId] !== 'function') {
+    cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: method + ' not find function.' });
+    return;
   }
+  funcMap[funcId](param);
+  const operation = state === 0 ? '静音' : '取消静音';
+  cloudICP.dispatch.util.log(undefined, {
+    logLevel: 'info',
+    logMsg: '[' + method + '] ' + operation + 'mic完成，cid =' + cid + ', result =' + rsp + ', time =' + Date.now(),
+  });
 };
 
-/** 按 cid 恢复麦克风，实际设备状态与保活退出由采集器判断。 */
-ICPSDK_Dispatch_NoPlugin.prototype.unmuteMic_wrequst = function (param) {
-  let rsp = 0;
-  if (param['cid'] == '-1') {
-    for (const value of _mediaWssMap.values()) {
-      value.capture?.pauseAudio(1);
-    }
-  } else {
-    const capture = _mediaWssMap.get(param.cid)?.capture;
-    if (capture) capture.pauseAudio(1);
-    else rsp = -1;
-  }
+/** 按旧协议暂停真实麦克风输入，不关闭通话。 */
+ICPSDK_Dispatch_NoPlugin.prototype.muteMic_wrequst = function (param) {
+  setMicrophoneState(param, 0);
+};
 
-  param.rsp = rsp.toString();
-  param.value = {};
-  param.value.cid = param.cid;
-  var funcId = param.funcId;
-  delete param.cid;
-  delete param.reqId;
-  delete param.funcId;
-  if (typeof funcMap[funcId] != 'undefined') {
-    // 根据funcId调用缓存中的回调函数
-    funcMap[funcId](param);
-    cloudICP.dispatch.util.log(undefined, {
-      logLevel: 'info',
-      logMsg:
-        '[unmuteMic_wrequst] 取消静音mic完成，cid =' +
-        param.value.cid +
-        ', result =' +
-        param.rsp +
-        ', time =' +
-        Date.now(),
-    });
-  } else {
-    cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'unmuteMic_wrequst not find function.' });
-  }
+/** 按旧协议恢复麦克风，实际设备状态与保活退出由采集器判断。 */
+ICPSDK_Dispatch_NoPlugin.prototype.unmuteMic_wrequst = function (param) {
+  setMicrophoneState(param, 1);
 };

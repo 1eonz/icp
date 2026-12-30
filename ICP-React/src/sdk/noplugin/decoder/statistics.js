@@ -19,7 +19,8 @@ const GetVideoInfo = (cid) => {
 
     // 如果分割失败或格式不正确，返回原始字符串
     if (parts.length !== 4) {
-      console.warn('[' + getCurrentDate() + '][W.Decoder] 视频信息格式异常:', infoStr);
+      // 仍按旧约定返回原字符串，但统计内容可能带业务字段，日志只保留固定的格式异常分类。
+      reportDecoderFailure('videoInfoFormat', { name: 'DataError' });
       return infoStr;
     }
 
@@ -35,7 +36,7 @@ const GetVideoInfo = (cid) => {
     console.log('[' + getCurrentDate() + '][W.Decoder] 获取视频信息:', videoInfo);
     return videoInfo;
   } catch (error) {
-    console.error('[' + getCurrentDate() + '][W.Decoder] 获取视频信息错误:', error);
+    reportDecoderFailure('GetVideoInfo', error);
     return null;
   }
 };
@@ -62,19 +63,25 @@ function decoderErrorCategory(error) {
   }
 }
 
-// 仅记录这只解码线程的三个内部操作号。视频输出可能逐帧失败，限频不能吞掉端口就绪或退出异常。
+// 只允许调用点给出的固定阶段名或内部消息号作为键，不按设备和通话号增长。
 const decoderErrorLogIntervalMs = 5000;
 const lastDecoderErrorMs = new Map();
 
-/** 用线程单调时钟按操作限频。仅写本机控制台，不通过 129 上报，避免改变降级与上级回调时序。 */
-function reportDecoderOutputError(type, error) {
+/**
+ * 按内部操作号或阶段分别限频。投递失败沿用 11、115、133，解码失败不虚构消息号。
+ * 仅用线程单调时钟和已知错误类别，不输出堆内容、错误原文或堆栈，不通过 129 上报。
+ */
+function reportDecoderFailure(step, error, type) {
+  const key = type ?? step;
   const nowMs = performance.now();
-  const previousMs = lastDecoderErrorMs.get(type);
+  const previousMs = lastDecoderErrorMs.get(key);
   if (previousMs !== undefined && nowMs - previousMs < decoderErrorLogIntervalMs) return;
-  lastDecoderErrorMs.set(type, nowMs);
-  const step = type === ACTION_MSG_TYPE.DATA_TYPE.DEMUX_DATA ? 'handleFrame' : 'sendDataToRtpWorker';
+  lastDecoderErrorMs.set(key, nowMs);
   try {
-    console.error('[W.Decoder][' + step + '] type=' + type + ' ' + decoderErrorCategory(error));
+    const operation = type === undefined ? '' : ' type=' + type;
+    const text = '[W.Decoder][' + step + ']' + operation + ' ' + decoderErrorCategory(error);
+    if (step === 'pushAudioRtpToWasm' || step === 'videoInfoFormat') console.warn(text);
+    else console.error(text);
   } catch {
     // 宿主可能禁用控制台，输出诊断失败不能再次触发解码自愈或中断退出。
   }
@@ -89,7 +96,7 @@ function sendDataToRtpWorker(data) {
     workerPort.postMessage(data);
   } catch (error) {
     // 这里仅发送初始化就绪 11 或恢复耗尽 133。失败保持原来的不重发语义。
-    reportDecoderOutputError(data.type, error);
+    reportDecoderFailure('sendDataToRtpWorker', error, data.type);
   }
 }
 

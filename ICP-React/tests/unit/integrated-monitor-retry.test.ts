@@ -95,6 +95,109 @@ function monitorWall() {
   return { ...env, request, show, interrupt, drained, release, monitorVideo, containers, allCalls, sdk };
 }
 
+/**
+ * 恢复时复用首次 STARTMEDIA 的全部字段。不能根据旧监控摘要重组请求，否则新上级传入的
+ * 窗口模式、宽高、显式假值和原类型 SSRC 会丢失，甚至触发另一次平台监控呼叫。
+ */
+test('监控异常断开后用完整的原参数和原处理器重建，不再发起平台监控', async () => {
+  const { request, open, interrupt, sdk, show, drained, release, monitorVideo } = monitorWall();
+  const cid = '0071';
+  const initial = request(cid);
+  const windowInfos = { ...initial.windowInfos, mode: 0, width: 1280, height: 720, confirm: null, camera: false };
+  const start = vi.spyOn(sdk, 'buildWebsocketCon');
+  // 预期对象不交给 SDK，避免原地删字段后断言只比较同一个引用。
+  await open({ ...initial, windowInfos: { ...windowInfos } });
+  const [original, type, handler] = start.mock.calls[0]!;
+  await interrupt(cid);
+  expect(start).toHaveBeenCalledTimes(2);
+  const [restored, restoredType, restoredHandler] = start.mock.calls[1]!;
+  expect(restored).toBe(original);
+  expect(restored).toMatchObject({ cid, windowInfos, audio_ssrc: 0, video_ssrc: '0001' });
+  expect(restoredType).toBe(type);
+  expect(restoredHandler).toBe(handler);
+  await show(cid);
+  expect(release).not.toHaveBeenCalled();
+  expect(monitorVideo).not.toHaveBeenCalled();
+  sdk.closeMspPlayerAndDom(cid);
+  await drained();
+});
+
+/** 指南中的 2、4、8 秒都相对上一次失败计时。只打开 WebSocket、没有首画时仍应等满 15 秒。 */
+test('notify 独占监控三次未出图仅报告原窗口一次，通知时任务已清空且未向平台释放', async () => {
+  const { request, open, workers, context, callbacks, release, sdk, read, drained } = monitorWall();
+  context.cloudICP.config.monitorReconnectPolicy = 'notify';
+  const cid = '0007';
+  const initial = request(cid);
+  const windowInfos = { ...initial.windowInfos, mode: 0, width: 1280, height: 720 };
+  const start = vi.spyOn(sdk, 'buildWebsocketCon');
+  const notify = vi.fn(() => read('icpMediaRecoveries.size'));
+  callbacks[4] = notify;
+  const first = await open({ ...initial, windowInfos });
+  first.connect.onclose({ cid, code: 1006 });
+  for (const [index, delayMs] of [2000, 4000, 8000].entries()) {
+    await vi.advanceTimersByTimeAsync(delayMs - 1);
+    expect(start).toHaveBeenCalledTimes(index + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(start).toHaveBeenCalledTimes(index + 2);
+    expect(start.mock.calls[index + 1]![0]).toBe(start.mock.calls[0]![0]);
+    await workers.at(-2)!.send({ type: 5, cid });
+    await vi.advanceTimersByTimeAsync(14999);
+    expect(notify).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  expect(notify).toHaveBeenCalledExactlyOnceWith({
+    eventName: 'onMediaNotify',
+    rsp: '-1',
+    value: { cid, playerContainerID: windowInfos.playerContainerID, desc: '监控媒体连接恢复失败' },
+  });
+  expect(notify.mock.results[0]!.value).toBe(0);
+  delete callbacks[4];
+  await drained();
+  expect(release).not.toHaveBeenCalled();
+});
+
+/** 首帧已交付、主动关闭和同号重新开通都应撤销旧等待。共享线程记录消失后也不能再建媒体。 */
+test.each(['首画恢复', '主动关闭', '同号开通', '平台已结束'])('notify 第二档退避期间%s不再交付失败', async (phase) => {
+  const { request, open, workers, show, context, callbacks, release, sdk, allCalls, drained } = monitorWall();
+  context.cloudICP.config.monitorReconnectPolicy = 'notify';
+  const notify = vi.fn();
+  callbacks[4] = notify;
+  const cid = 0;
+  const first = await open(request(cid));
+  first.connect.onclose({ cid, code: 1006 });
+  await vi.advanceTimersByTimeAsync(2000);
+  await workers[2]!.send({ type: 7, data: { cid, code: 1006 } });
+  await vi.advanceTimersByTimeAsync(3999);
+  expect(workers).toHaveLength(4);
+  if (phase === '主动关闭') sdk.closeMspPlayerAndDom(cid);
+  if (phase === '同号开通') await open(request(cid));
+  if (phase === '平台已结束') delete allCalls[cid];
+  await vi.advanceTimersByTimeAsync(1);
+  if (phase === '首画恢复') await show(cid);
+  const active = phase === '同号开通' || phase === '首画恢复';
+  expect(workers).toHaveLength(active ? 6 : 4);
+  if (active) sdk.closeMspPlayerAndDom(cid);
+  delete callbacks[4];
+  await drained();
+  expect(notify).not.toHaveBeenCalled();
+  expect(release).not.toHaveBeenCalled();
+});
+
+/** 初次握手尚未成功的监控仍按既有 1 秒查询，不使用新版中断通知时序。 */
+test('notify 不改首次握手失败时的原号重试', async () => {
+  const { request, start, workers, context, show, sdk, drained, release } = monitorWall();
+  context.cloudICP.config.monitorReconnectPolicy = 'notify';
+  const cid = 92;
+  await start({ value: request(cid) });
+  await workers[0]!.send({ type: 7, data: { cid, code: 1006 } });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(workers).toHaveLength(4);
+  await show(cid);
+  sdk.closeMspPlayerAndDom(cid);
+  await drained();
+  expect(release).not.toHaveBeenCalled();
+});
+
 /** 默认 3 次均失败时，只允许原编号在旧业务接口结束一次，不能让上级留下看不到的新监控。 */
 test('16 路中一路三次重建均失败只释放原 cid，另外 15 路继续出图和正常关闭', async () => {
   const { request, open, links, workers, interrupt, release, monitorVideo, sdk, drained } = monitorWall();

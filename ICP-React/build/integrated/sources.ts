@@ -5,6 +5,7 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import ts from 'typescript';
 import { project, sha256, within } from '../runtime.ts';
+import { eventSource, withPttIdleCid } from './ptt-idle.ts';
 
 export const library = 'WEB_PLAYER/jssdk_media_wasm-player/lib/';
 export const api = 'JS_SDK/JSSDK_interface/ICPSDK_ALL.js';
@@ -152,7 +153,7 @@ const mediaMethods = [
 
 /**
  * 旧工具文件前半是公共回调表和转发，后半是旧媒体实现。按语法节点逐一核准成员归属，
- * 把前半保留为完整语句。禁止依赖行号、压缩名或定位字符串替换，避免升级后不小心运行两套处理器。
+ * 前半除页端已接管的麦克风转发外保留完整语句。禁止依赖行号或压缩名，避免升级后运行两套处理器。
  */
 export function publicForwarders(source: string) {
   const file = ts.createSourceFile(forwarding, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
@@ -168,6 +169,7 @@ export function publicForwarders(source: string) {
     return {
       owner: node.expression.left.expression.getText(file),
       name: node.expression.left.name.text,
+      start: node.getFullStart(),
       end: node.end,
     };
   });
@@ -182,7 +184,13 @@ export function publicForwarders(source: string) {
     throw new Error(
       '公共回调表或免插件方法边界变化，请核对第 ' + (1 + (mismatch < 0 ? methods.length : mismatch)) + ' 项',
     );
-  return source.slice(0, methods[index - 1]!.end);
+  // 26、27 的旧转发在检查前就读取 value.value。由页端 volume.js 提供兼容同签名实现，
+  // 此处仅跳过两个完整的原型赋值，保留 initFuncMap 及其余公共转发的原始字节与相对顺序。
+  return methods
+    .slice(0, index)
+    .filter(({ name }) => name !== 'muteMic_wrequst' && name !== 'unmuteMic_wrequst')
+    .map(({ start, end }) => source.slice(start, end))
+    .join('');
 }
 
 /** 清单是有序的构建输入。拒绝重名、额外路径、用途漂移和不完整摘要，校验通过后才能读取文件内容。 */
@@ -214,7 +222,10 @@ export function legacySources() {
     page: content.get(api)!,
     forwarders: publicForwarders(content.get(forwarding)!),
     common: content.get(common)!,
-    worker: signaling.map((file) => content.get(file)!).join('\n'),
+    // 共享线程仅适配组呼放权。先核对全部锁定输入，原件、单窗口和 UMP 不走这里。
+    worker: signaling
+      .map((file) => (file === eventSource ? withPttIdleCid(content.get(file)!) : content.get(file)!))
+      .join('\n'),
     // 旧页端模块仅作对照。上游一旦变动，必须重新审阅编解码原生改动，不能静默忽略或直接替换成旧件。
     pageGlueHash: lock.files.find((item) => item.path === pageGlue)!.sha256,
     pageBinaryHash: lock.files.find((item) => item.path === pageBinary)!.sha256,
