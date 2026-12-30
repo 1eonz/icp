@@ -90,7 +90,9 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const mock = state.source === 'mock';
   // 按旧版默认先打开鉴权。唯有主动进入的一键演示和已继承登录的页面直接打开监控。
   const [apiDirectory, setApiDirectory] = useState(!demo);
-  const [operation, setOperation] = useState<string>();
+  // 点击查看时记录本次操作表。发起新调用会替换表对象，迟到回执和持续事件都不会抢走筛选。
+  const [inspection, setInspection] = useState<{ id: string; operations: typeof state.latestOperations }>();
+  const operation = inspection?.operations === state.latestOperations ? inspection.id : undefined;
   const [selected, setSelected] = useState('');
   const [target, setTarget] = useState(mock ? '8801001' : '');
   const [fmt, setFmt] = useState('1080P');
@@ -123,12 +125,12 @@ export default function Workbench({ session, runtime, demo }: Props) {
   const isLogin = method === 'auth.unifiedLogin';
   const isLogout = method === 'auth.unifiedLogout';
   const mediaEntry = ['video.monitorVideo', 'video.dialVideo', 'conf.joinConf'].includes(method);
-  // 空画面不挤占登录和非视频业务空间。真实宿主和活动通话始终保留在原 DOM 位置。
-  const showWall =
-    !mock ||
-    mediaEntry ||
-    expanded ||
-    state.calls.some((call) => isActive(call) && monitorHosts(state).includes(call.container));
+  // 仅隐藏多窗口未登录时的画面区域，宿主节点始终挂载。独立 UMP 和离线演练沿用原显示规则。
+  const showWall = mock
+    ? mediaEntry ||
+      expanded ||
+      state.calls.some((call) => isActive(call) && monitorHosts(state).includes(call.container))
+    : state.profile === 'ump' || state.isLoggedIn;
   const showPoll = entry?.method === 'videoPoll' && state.profile === 'sdk' && state.mode === 'explore_more';
   const polling = state.poll.phase !== 'idle';
   const role = { main: '主标签页', secondary: '次标签页', sdk: 'SDK 管理' }[state.pageRole];
@@ -223,9 +225,9 @@ export default function Workbench({ session, runtime, demo }: Props) {
     begin();
   }
 
-  /** 只有明确点击输出旁的按钮才改变日志范围。移动端把焦点交给记录区，保留当前播放器。 */
+  /** 查看记录只限定在发起下一次操作之前。移动端把焦点交给记录区，保留当前播放器。 */
   function inspect(id: string) {
-    setOperation(id);
+    setInspection({ id, operations: state.latestOperations });
     requestAnimationFrame(() => revealSection('debug-log'));
   }
 
@@ -444,6 +446,22 @@ export default function Workbench({ session, runtime, demo }: Props) {
             运行监控演示
           </Button>
         )}
+        {!mock && state.profile === 'sdk' && state.mode === 'explore_more' && state.status === 'ready' && (
+          <Button
+            aria-pressed={!!state.fakeCamera}
+            title="后续视频采集使用 640×360 彩条，音频仍按原设置采集"
+            onClick={() => {
+              try {
+                runtime.setFakeCamera?.(!state.fakeCamera);
+                setIssue('');
+              } catch {
+                setIssue('模拟摄像头不可用，请检查浏览器的媒体设备和画布采集支持。');
+              }
+            }}
+          >
+            模拟摄像头 · {state.fakeCamera ? '开' : '关'}
+          </Button>
+        )}
         {state.profile === 'sdk' && (
           <a href="./mock-monitor.html" target="_blank" rel="noreferrer">
             <ExperimentOutlined /> 解码实验
@@ -532,7 +550,12 @@ export default function Workbench({ session, runtime, demo }: Props) {
             {/* 原配置表单单独持有输入内容，浏览接口时只隐藏，避免丢失服务器配置或重建 SDK。 */}
             {!mock && !state.isLoggedIn && (
               <div hidden={!isLogin && state.status !== 'failed'}>
-                <Connection state={state} services={services} runtime={runtime} />
+                <Connection
+                  state={state}
+                  services={services}
+                  runtime={runtime}
+                  onDns={() => chooseMethod('auth.configSdkserverDNS')}
+                />
               </div>
             )}
             {/* JSON 语法和字段错误放在当前操作旁，避免窄屏跳转后只能在页首查找原因。 */}
@@ -569,7 +592,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
           key={operation ?? 'all'}
           logs={state.logs}
           operation={operation}
-          onShowAll={() => setOperation(undefined)}
+          onShowAll={() => setInspection(undefined)}
           onClear={session.clear}
         />
       </div>

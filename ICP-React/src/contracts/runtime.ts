@@ -9,8 +9,10 @@ export type Fields = Record<string, unknown>;
 export type Stage = 'request' | 'callback' | 'event' | 'error' | 'info';
 export type Source = 'mock' | 'original';
 
-/** 真机配置由调试者在页面显式填写，端口沿用旧接口的字符串表示。 */
+/** SDK 配置来自本机配置表单，UMP 仍由调试者显式填写。端口沿用旧接口的字符串表示。 */
 export interface Environment {
+  /** 仅原版多窗口使用。经过字段校验的 config.js 选项在构造器入口展开。 */
+  config?: Fields;
   mode: Mode;
   serverAddress: string;
   serverDomain: string;
@@ -27,6 +29,8 @@ export interface RuntimeState {
   pageRole: 'main' | 'secondary' | 'sdk';
   pageCount: number;
   isLoggedIn: boolean;
+  /** 仅联调文档保存开关状态，不把模拟视频流或画布交给 React 管理。 */
+  fakeCamera?: boolean;
   mode: Mode;
 }
 
@@ -59,12 +63,14 @@ export interface Runtime {
   close: () => void;
   /** 仅原版多窗口 SDK 轮巡复用容器前读取。映射未知时禁止自动重开。 */
   pollHostsFree?: (hosts: readonly string[]) => boolean;
-  /** 显式加载或连接仅在原运行时模式提供。 */
+  /** 仅原版多窗口的免插件页面可切换，后续视频采集以当前开关为准。 */
+  setFakeCamera?: (enabled: boolean) => void;
+  /** 加载与连接分开，以便独立 UMP 按原有顺序手动初始化。 */
   load?: () => Promise<void>;
   connect?: (environment: Environment) => void;
 }
 
-/** 入口就绪和登录是相互独立的阶段。未经操作的真机页不能创建网络连接。 */
+/** 原版入口先初始化，再等待用户提交登录。默认离线文档不会构造原版 SDK。 */
 export function initialState(profile: DemoProfile, source: Source): RuntimeState {
   return {
     profile,

@@ -12,6 +12,8 @@ export interface WireRecord {
 }
 export interface TestWindow extends Window {
   wireRecords: WireRecord[];
+  /** 仅原版联调台回归注入的下一批登录回执码，端口不保留用户输入。 */
+  localLoginReplies?: string[];
   /** 仅独立宿主使用。把下一批合成请求暂存到指定数量，按请求下标生成失败码并倒序回送。 */
   reverseResponses?: string[];
   /** 十域专项才按原始 SDK 的操作号顺序核对。握手、旧用例和没有合成标记的请求不进入此分支。 */
@@ -137,7 +139,7 @@ export function installPort(operations?: number[]) {
         log.push(packet);
         if (op === 1) reply({ tabPageId: tab }, 'lifecycle');
         else if (op === 2) reply({ status: '0', funcId });
-        else if (op === 101) reply({ rsp: '0', funcId });
+        else if (op === 101) reply({ rsp: host.localLoginReplies?.shift() ?? '0', funcId });
         else if (op === 810) reply({ rsp: '0', funcId, list: [{ isdn: '8801001', name: '模拟入口' }], _listTotal: 1 });
         else if (op === 301) reply({ rsp: '0', funcId });
         else if (op === 916) {

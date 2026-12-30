@@ -7,6 +7,23 @@ import { installPort, type TestWindow } from './legacy-port';
 
 const sdk = 'sdk/multi/index.html';
 const ump = 'ump/standalone/index.html';
+
+/** 只在本机隔离页初始化连接配置。刷新时必须沿用被测表单自己写入的内容，不能用初值覆盖它。 */
+async function setLocalSdk(page: Page, mode = 'explore_more') {
+  await page.addInitScript((mode) => {
+    if (localStorage.getItem('icp.sdkConfig') !== null) return;
+    localStorage.setItem(
+      'icp.sdkConfig',
+      JSON.stringify({
+        mode,
+        serverAddress: '127.0.0.1',
+        serverHttpPort: '8002',
+        serverWSPort: '8002',
+        ...(mode === 'explore_more' ? {} : { decodeType: 1 }),
+      }),
+    );
+  }, mode);
+}
 // 截图按浏览器隔离，保留两种引擎的布局与字体对照。
 const prefix = process.env.ICP_BROWSER === 'firefox' ? 'firefox-' : '';
 
@@ -206,10 +223,17 @@ for (const [name, path] of [
   ['ump', ump],
 ] as const) {
   test(name + ' 原版脚本与样式就绪，不自动登录', async ({ page }) => {
+    // 主动模拟没有共享线程能力的环境，保留原测试覆盖的“脚本已加载，页面尚未取得编号”窗口。
+    if (name === 'sdk') {
+      await setLocalSdk(page);
+      await page.addInitScript(() => Object.defineProperty(window, 'SharedWorker', { value: undefined }));
+    }
     await page.goto(path + '?runtime=original');
     await expect(page.getByRole('button', { name: '放大监控墙' })).toHaveCount(0);
-    await page.getByRole('button', { name: /加载原/ }).click();
-    await expect(page.getByText('原脚本已就绪')).toBeVisible();
+    if (name === 'ump') await page.getByRole('button', { name: /加载原/ }).click();
+    await expect(
+      page.getByText(name === 'ump' ? '原脚本已就绪' : '初始化失败，请检查配置', { exact: true }),
+    ).toBeVisible();
     const globals = await page.evaluate(() => {
       const legacy = window as unknown as Record<string, unknown>;
       return {
@@ -235,9 +259,96 @@ for (const [name, path] of [
     expect(restored).toBe(true);
     // 再用真实文档导航覆盖原生事件时序，页面异常由通用 pageerror 断言捕获。
     await page.reload();
-    await expect(page.getByRole('button', { name: /加载原/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: name === 'ump' ? /加载原/ : '修改配置' })).toBeVisible();
   });
 }
+
+/** 自动连接只准备多窗口实例。旧配置损坏时能修正，保存后沿用新配置，禁止静默登录或重复握手。 */
+test('多窗口配置修改、校验、取消和重新连接', async ({ page }) => {
+  await page.addInitScript(installPort);
+  await page.addInitScript(() => {
+    if (localStorage.getItem('icp.sdkConfig') === null) localStorage.setItem('icp.sdkConfig', '{');
+  });
+  await page.goto(sdk + '?runtime=original');
+  const text = page.getByLabel('SDK 配置 JSON');
+  await expect(page.getByText(/不是合法的 JSON/)).toBeVisible();
+  await expect(page.getByLabel('登录账号')).toHaveCount(0);
+  await page.getByRole('button', { name: '修改配置' }).click();
+  await page.getByRole('button', { name: '恢复默认配置' }).click();
+  const config = JSON.parse(await text.inputValue());
+  expect(config.debugMode).toBe('false');
+  config.serverAddress = '127.0.0.1';
+  await text.fill(JSON.stringify({ ...config, serverWSPort: 0 }));
+  const save = page.getByRole('button', { name: '保存并重新连接' });
+  await expect(save).toBeDisabled();
+  await expect(page.getByText(/必须是 1 到 65535/)).toBeVisible();
+  await text.fill(JSON.stringify({ ...config, serverHttpPort: '8123', decodeType: 0 }));
+  await save.click();
+  await expect(page.getByText('SDK 已就绪', { exact: true })).toBeVisible();
+  await expect(text).toHaveJSProperty('readOnly', true);
+  await expect(page.getByText(/使用 IP 时证书/)).toBeVisible();
+  const records = await page.evaluate(() => (window as unknown as TestWindow).wireRecords);
+  expect(records.filter((row) => row.op === 2)).toHaveLength(1);
+  expect(records.some((row) => row.op === 101)).toBe(false);
+  expect(await page.evaluate(() => (window as LegacyWindow).cloudICP?.config?.serverHttpPort)).toBe('8123');
+  await page.getByRole('button', { name: '修改配置' }).click();
+  await text.fill('{}');
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  expect(JSON.parse(await text.inputValue()).serverHttpPort).toBe('8123');
+});
+
+/** DNS 使用 SDK 的真实入参检查和回调，只在页端替换网络出口。登录仅由内存端口回答。 */
+test('多窗口登录前 DNS、强制登录和模拟摄像头', async ({ page }) => {
+  await page.addInitScript(installPort);
+  await setLocalSdk(page);
+  await page.goto(sdk + '?runtime=original');
+  await expect(page.getByText('SDK 已就绪', { exact: true })).toBeVisible();
+  await expect(page.locator('#monitor-wall')).toBeHidden();
+  await page.evaluate(() => {
+    (window as unknown as TestWindow).localLoginReplies = ['4100', '-1', '0'];
+    const instance = (window as LegacyWindow).cloudICP as unknown as {
+      util: { ajax: (input: { callback: (value: object) => void }) => void };
+    };
+    instance.util.ajax = ({ callback }) => callback({ rsp: '0', downloadId: 'local-123' });
+  });
+  await page.getByRole('button', { name: '配置 sdkserver 本地 DNS', exact: true }).click();
+  await page
+    .getByLabel('接口参数 JSON')
+    .fill(JSON.stringify({ mdcip: '127.0.0.1', checkDNS: false, isDownload: false }));
+  await page.getByRole('button', { name: '调用原接口' }).click();
+  await expect(page.getByTestId('payload')).toContainText('http://127.0.0.1:8009/local-123_');
+  await page.getByRole('button', { name: '返回登录页', exact: true }).click();
+  const toggle = page.getByRole('button', { name: /模拟摄像头/ });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  const video = await page.evaluate(async () => {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+    const track = stream.getVideoTracks()[0]!;
+    const result = [
+      track.kind,
+      track.readyState,
+      stream.getAudioTracks().length,
+      (window as LegacyWindow).cloudICP?.config?.enableFakeCamera,
+    ];
+    track.stop();
+    return result;
+  });
+  expect(video).toEqual(['video', 'live', 0, true]);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await page.getByLabel('登录账号').fill('local-test-user');
+  for (const hint of ['该账号已在别处登录', '检查服务地址', '已登录']) {
+    if (hint === '检查服务地址') await page.getByRole('checkbox', { name: /强制登录/ }).check();
+    await page.getByLabel('登录密码').fill('local-test-value');
+    await page.getByRole('button', { name: '登录真实环境' }).click();
+    await expect(page.getByText(hint, { exact: hint === '已登录' }).first()).toBeVisible();
+  }
+  await expect(page.locator('#monitor-wall')).toBeVisible();
+  const flags = await page.evaluate(() =>
+    (window as unknown as TestWindow).wireRecords.filter((x) => x.op === 101).map((x) => x.args?.force),
+  );
+  expect(flags).toEqual(['false', 'true', 'true']);
+});
 
 /** 只加载独立 UMP 的原脚本，不登录。用旧宿主的标记验证实际翻译，避免文件返回 200 但词典没有生效。 */
 test('UMP 原版词典按宿主语言切换，刷新后保留选择', async ({ page }) => {
@@ -591,10 +702,8 @@ test('离线样例缺失可重试，后退重进能重新握手', async ({ page 
  */
 test('旧 SDK 实际握手、原 Worker 的 -3 拒绝和第二标签继承', async ({ page, context }) => {
   async function initialize(tab: Page) {
+    await setLocalSdk(tab);
     await tab.goto(sdk + '?runtime=original');
-    await tab.getByRole('button', { name: /加载原 SDK/ }).click();
-    await tab.getByLabel('服务地址').fill('127.0.0.1');
-    await tab.getByRole('button', { name: '连接 SDK' }).click();
     await expect(tab.getByText('SDK 已就绪', { exact: true })).toBeVisible({ timeout: 13000 });
     return tab.evaluate(() => {
       // 回执是此方法对未登录的单次拒绝。这里只包裹测试断言，不改变应用的事件语义。
@@ -1015,15 +1124,9 @@ test('视频电话与会议出图后断流，立即换业务仍可复用挂载�
 for (const mode of ['window', 'wssflow']) {
   test(mode + ' 插件模式按需注册一次通知，重复调用收到多次事件', async ({ page }) => {
     await page.addInitScript(installPort);
+    // 已保存的插件配置仍带免插件解码偏好，切换到插件后不能把它发给旧构造器。
+    await setLocalSdk(page, mode);
     await page.goto(sdk + '?runtime=original');
-    await page.getByRole('button', { name: /加载原 SDK/ }).click();
-    await page.getByLabel('服务地址').fill('127.0.0.1');
-    // 先选择 WASM，再改到插件。原生插件不能收到已隐藏的免插件解码偏好。
-    await page.getByLabel('解码偏好').click();
-    await page.getByText('WASM 软解', { exact: true }).last().click();
-    await page.getByLabel('接入方式').click();
-    await page.getByText(mode, { exact: true }).last().click();
-    await page.getByRole('button', { name: '连接 SDK' }).click();
     await page.getByLabel('登录账号').fill('local-test-user');
     await page.getByLabel('登录密码').fill('local-test-value');
     await page.getByRole('button', { name: '登录真实环境' }).click();
@@ -1060,10 +1163,13 @@ for (const [profile, path] of [
 ] as const) {
   test(profile + ' 原版页端与离线端口，登录参数、查询、提前挂断与代次', async ({ page }) => {
     await page.addInitScript(installPort);
+    if (profile === 'sdk') await setLocalSdk(page);
     await page.goto(path + '?runtime=original');
-    await page.getByRole('button', { name: /加载原/ }).click();
-    await page.getByLabel('服务地址').fill('127.0.0.1');
-    await page.getByRole('button', { name: profile === 'sdk' ? '连接 SDK' : '确认 UMP 配置' }).click();
+    if (profile === 'ump') {
+      await page.getByRole('button', { name: /加载原/ }).click();
+      await page.getByLabel('服务地址').fill('127.0.0.1');
+      await page.getByRole('button', { name: '确认 UMP 配置' }).click();
+    }
     await expect(page.getByRole('note')).toContainText('内置日志地址');
     await page.getByLabel('登录账号').fill('local-test-user');
     await page.getByLabel('登录密码').fill('local-test-value');
@@ -1504,7 +1610,11 @@ test('旧版菜单手动登录、摄像头查询、监控和输出定位可仅�
   await expect(feed).toContainText('OnCallConnect');
   await invoke('显示全部记录');
   await expect(feed).toContainText('auth.unifiedLogin');
+  // 再次只看当前操作后直接停止，新的请求应解除筛选，不依赖手动点“显示全部记录”。
+  await invoke('查看记录');
   await invoke('停止监控');
+  await expect(feed).toContainText('auth.unifiedLogin');
+  await expect(feed).toContainText('video.release');
   await expect(page.getByTestId('window-1')).toContainText('已释放');
   await expect(progress).toContainText('窗口 2 已释放');
   await expect(page.locator('canvas')).toHaveCount(0);

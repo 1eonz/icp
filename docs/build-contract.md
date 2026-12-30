@@ -106,7 +106,7 @@ npm run test:timing-report -- --trace=off
 | 路径相对 `sdk/multi/js/` | 形成方式 |
 | --- | --- |
 | `huaweiSDK/ICPSDK_ALL.js` | 公共接口、公共转发、新免插件页端、Common，按原顺序装配经典脚本 |
-| `huaweiSDK/worker.js` | 同版 19 份共享线程源码，包括登录上下文同步，保留插件及信令逻辑 |
+| `huaweiSDK/worker.js` | 同版 19 份共享线程源码，包括登录上下文同步。组合构建在内存中仅适配 `explore_more` 组呼 1012 的停麦编号来源，保留原消息号、回调顺序、插件及信令逻辑 |
 | `msp-plugin.js` | 免插件播放器 ES 模块，仍导出 `MspPlayer`、`VideoCapture`、`loadWasm`。内联 `vendor/media/sessions-v1/page64` 的非计量页端胶水和二进制，按原方式预热并复用 |
 | `worker/rtp.handle.worker.js` | 经典 Worker，建链、RTP 收发、分帧和端口交接 |
 | `worker/video.play.worker.js` | 模块 Worker，解复用、解码降级、上行封装与资源归还 |

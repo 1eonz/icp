@@ -136,7 +136,9 @@ export default function Editor({
   let executeLabel = mock ? '发送' : '调用原接口';
   if (simple && dispatch) executeLabel = dispatchLabels[dispatch][1];
   else if (simple) executeLabel = monitor ? '开始监控' : phone ? '发起点呼' : '加入会议';
-  const disabled = state.status !== 'ready' || (!mock && !state.isLoggedIn) || !allowed || poll;
+  // 本地 DNS 由已连接的 SDK 实例直接处理，首次登录前就可能需要安装。其余真实接口仍遵守登录限制。
+  const beforeLogin = !mock && state.profile === 'sdk' && method === 'auth.configSdkserverDNS';
+  const disabled = state.status !== 'ready' || (!mock && !state.isLoggedIn && !beforeLogin) || !allowed || poll;
   /** 首次展开 JSON 时带上用户的窗口和目标，后续切换保留手工参数，重新填充由用户主动触发。 */
   const [hasDraft, setHasDraft] = useState(draft !== undefined);
   function populate() {
@@ -349,7 +351,15 @@ export default function Editor({
           />
         </>
       )}
-      {!state.isLoggedIn && (
+      {!state.isLoggedIn && beforeLogin && (
+        <div className={styles.loginPrompt}>
+          {state.status === 'ready' ? 'SDK 已连接，可在登录前调用本地 DNS 接口。' : '请返回登录页，先完成 SDK 连接。'}
+          <Button type="link" size="small" onClick={onLogin}>
+            返回登录页
+          </Button>
+        </div>
+      )}
+      {!state.isLoggedIn && !beforeLogin && (
         <div className={styles.loginPrompt}>
           {state.pageRole === 'secondary' ? (
             '请在主标签页登录。'

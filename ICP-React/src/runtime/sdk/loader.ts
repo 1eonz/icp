@@ -6,7 +6,8 @@ import type { DemoProfile } from '@/contracts/mock';
 import type { Fields } from '@/contracts/runtime';
 
 type LegacyMethod = (input: Fields) => unknown;
-export type SdkInstance = { dispatch: Record<string, Record<string, LegacyMethod>> };
+/** 原多窗口实例持有页端配置，工作台仅在握手完成后设置本地媒体选项。 */
+export type SdkInstance = { dispatch: Record<string, Record<string, LegacyMethod>>; config?: Fields };
 export interface UmpInstance {
   pendingLoginData?: Fields;
   /** UMP 在建立监控弹窗时异步补全 cid 和 DOM；此字段只读，不接管它的实例映射。 */

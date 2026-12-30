@@ -5,7 +5,7 @@ import { CaretRightOutlined, StopOutlined, ReloadOutlined } from '@ant-design/ic
 import type { Services } from '@/services';
 import type { Snapshot } from '@/session';
 import { pollFormats, pollHosts } from '@/session/video-polling';
-import { Sample } from './monitor-wall';
+import { PlayerHost, Sample } from './monitor-wall';
 import styles from '../index.module.less';
 
 interface Props {
@@ -148,7 +148,7 @@ export default function PollPanel({ state, services, onFirstDraw }: Props) {
               {mock && call && connected && (
                 <Sample key={call.id} slot={index} visible call={call} onFirstDraw={onFirstDraw} />
               )}
-              <div id={id} className={styles.host} data-host-active={!mock && connected} />
+              <PlayerHost id={id} active={!mock && connected} state={state} />
               <span className={styles.pollLabel}>
                 <b>{String(index + 1).padStart(2, '0')}</b>
                 {call && <span title={call.target}>{call.target}</span>}

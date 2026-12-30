@@ -1,6 +1,6 @@
 /**
  * 浏览器原运行时。装载脚本、握手、登录和媒体接通均有独立状态。
- * 默认离线页不调用此模块。连接配置只存在当前文档的闭包内，不持久化到本地存储。
+ * 默认离线页不调用此模块。多窗口从已校验的本机配置初始化，认证参数仅在手动登录时转交原接口。
  */
 import type { DemoProfile } from '@/contracts/mock';
 import {
@@ -15,6 +15,7 @@ import {
 import { legacy, loadLegacy, preparePlayer, type SdkInstance, type UmpInstance } from './loader';
 import { dispatch, endsSession, subscribeEvents } from './dispatch';
 import { createUmpReleases, invokeUmp, startUmp } from '../ump/adapter';
+import { createFakeCamera } from './fake-camera';
 
 // 原页面经典脚本以顶层 const 声明映射，不能从 window 同名属性读取。仅声明类型，不向全局写入。
 declare const _mediaWssMap: ReadonlyMap<unknown, { playerContainerID?: string }>;
@@ -39,6 +40,7 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
   let guard: number | undefined;
   let disposed = false;
   const releases = createUmpReleases();
+  const camera = createFakeCamera();
   const publish = (changes: Partial<typeof state>) => {
     // 主从标签都可能先登出、再收到迟到包。登录状态每次切换都要清空批次，避免把旧包记到下一会话。
     if (changes.isLoggedIn !== undefined && state.isLoggedIn !== changes.isLoggedIn) observeApi?.resetMedia();
@@ -86,6 +88,8 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
     }
     window.clearTimeout(guard);
     const instance = sdk ?? legacy.cloudICP;
+    // 本机联调跟随新版监控中断通知。只在握手结束后写页端配置，不能把本地策略混入操作 2 的报文。
+    if (env?.mode === 'explore_more' && instance?.config) instance.config.monitorReconnectPolicy = 'notify';
     const events = instance?.dispatch.event;
     if (!events?.register) {
       fail();
@@ -119,17 +123,20 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
     const Constructor = legacy.ICPSDK;
     if (typeof Constructor !== 'function') throw new Error('SDK 未就绪');
     legacy.Config = { i18n: { common: { label: { user: '用户', usernotlogined: '尚未登录' } } } };
+    // 只展开合法的 config.js 选项。固定回调和 Demo 宿主开关由这里决定，不向旧构造器传入嵌套 config。
+    const { config, ...connection } = env;
     sdk = new Constructor({
-      ...env,
-      sdkStatusNotify: onStatus,
-      mediaType: '2',
       ssl_enable: true,
       ringFlag: '0',
       debugMode: 'false',
+      videoConfLocalWindow: true,
+      ...config,
+      ...connection,
+      sdkStatusNotify: onStatus,
+      mediaType: '2',
       isDemo: false,
       isOpenEventHandle: env.mode === 'wssflow',
       demo_wssflow_enable: true,
-      videoConfLocalWindow: true,
     });
     legacy.myWorker?.port.addEventListener('message', onLifecycle);
   }
@@ -180,14 +187,16 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
       publish({});
     },
     load() {
-      if (state.status !== 'idle') return Promise.resolve();
+      if (disposed || state.status !== 'idle') return Promise.resolve();
       publish({ status: 'starting' });
       return loadLegacy(profile)
-        .then(() => publish({ status: 'loaded' }))
+        .then(() => {
+          if (!disposed) publish({ status: 'loaded' });
+        })
         .catch(() => fail());
     },
     connect(config) {
-      if (state.status !== 'loaded') return;
+      if (disposed || state.status !== 'loaded') return;
       if (!window.SharedWorker || !window.isSecureContext) {
         fail();
         return;
@@ -204,8 +213,19 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
     },
     invoke,
     pollHostsFree,
+    setFakeCamera(enabled) {
+      // 必须先成功接管媒体入口再声明有视频源，否则无摄像头时可能误向真实设备申请权限。
+      if (disposed || profile !== 'sdk' || env?.mode !== 'explore_more' || state.status !== 'ready' || !sdk?.config)
+        return;
+      if (enabled) camera.enable();
+      else camera.disable();
+      sdk.config.enableFakeCamera = enabled;
+      publish({ fakeCamera: enabled });
+    },
     close() {
       disposed = true;
+      camera.disable();
+      if (state.fakeCamera && sdk?.config) sdk.config.enableFakeCamera = false;
       releases.cancel();
       window.clearTimeout(guard);
       legacy.myWorker?.port.removeEventListener('message', onLifecycle);

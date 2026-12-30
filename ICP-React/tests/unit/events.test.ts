@@ -153,6 +153,9 @@ test('真实媒体通知每秒汇总，失败立即显示固定原因，退出�
     });
     receive({ rsp: '-1', value: { desc: '用户拒绝访问媒体设备', playerContainerID: 'private' } });
     expect(notify).toHaveBeenLastCalledWith('onMediaNotify', { rsp: '-1', summary: '用户拒绝访问媒体设备' });
+    // 新监控策略只把已知失败类别交给工作台，完整编号仍留在原 SDK 回调。
+    receive({ rsp: '-1', value: { desc: '监控媒体连接恢复失败', cid: 'private' } });
+    expect(notify).toHaveBeenLastCalledWith('onMediaNotify', { rsp: '-1', summary: '监控媒体连接恢复失败' });
     receive({ rsp: '-1', value: { desc: 'private' } });
     expect(notify).toHaveBeenLastCalledWith('onMediaNotify', { rsp: '-1', summary: '媒体处理失败' });
     receive(sample);
@@ -164,7 +167,7 @@ test('真实媒体通知每秒汇总，失败立即显示固定原因，退出�
     receive(sample);
     vi.advanceTimersByTime(2000);
     expect(vi.getTimerCount()).toBe(0);
-    expect(notify).toHaveBeenCalledTimes(3);
+    expect(notify).toHaveBeenCalledTimes(4);
     expect(JSON.stringify(notify.mock.calls)).not.toContain('private');
   } finally {
     vi.useRealTimers();

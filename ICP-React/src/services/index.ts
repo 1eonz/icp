@@ -24,7 +24,9 @@ export function createServices(session: PageSession, catalog: ApiEntry[]) {
   }
   return {
     auth: {
-      login: (user: string, password: string) => send('auth.unifiedLogin', { user, password, force: 'false' }),
+      /** 强制登录只在用户明确勾选后启用，保留原 SDK 的字符串类型，旧调用缺省仍为非强制。 */
+      login: (user: string, password: string, force = false) =>
+        send('auth.unifiedLogin', { user, password, force: force ? 'true' : 'false' }),
       logout: () => send('auth.unifiedLogout', {}),
     },
     query: { cameras: () => send('query.queryCameras', {}) },

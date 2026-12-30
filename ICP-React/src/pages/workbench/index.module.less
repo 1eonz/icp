@@ -294,6 +294,29 @@
     grid-template-columns: 1fr;
   }
 }
+// 原多窗口配置独占一栏，JSON 不套用账户输入框的窄宽度。操作按钮在小屏按原顺序换行。
+.sdkConfig {
+  display: grid;
+  gap: 10px;
+  padding: 14px 18px;
+  background: #f6f9fe;
+  border-bottom: 1px solid @line;
+  textarea {
+    resize: vertical;
+    font-family: Consolas, monospace;
+    font-size: 13px;
+  }
+}
+.configActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  font-size: 13px;
+  span[role='status'] {
+    margin-right: auto;
+  }
+}
 .connect,
 .note {
   padding: 13px 20px;

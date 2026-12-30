@@ -77,10 +77,58 @@ test('同名退会接口分开显示输出，已脱敏的回执不另存原件�
   expect(prior?.output?.rejected).toBe(true);
   expect(next?.output?.rejected).toBe(false);
   expect(next?.output).toBe(snapshot().logs[1]);
-  expect(next?.output?.content).not.toMatch(/do-not-show|not-public/);
+  // 多窗口回执可以对照 SDK 原字段，认证令牌始终隐藏。
+  expect(next?.output?.content).toContain('not-public');
+  expect(next?.output?.content).not.toContain('do-not-show');
   for (let i = 0; i < 202; i++) answer(0, { rsp: '0' });
   expect(readOutput(snapshot(), second!.id)).toBeUndefined();
   expect(Object.keys(snapshot().latestOperations)).toHaveLength(2);
+  session.close();
+});
+
+/** 只强制本次手动登录。账号冲突与网络错误分别给出排查动作，回执码保持原值。 */
+test('登录按旧字符串传 Force，失败不自动重试', () => {
+  const { services, answer, snapshot, session, requests, update } = harness('original');
+  update(false);
+  services.auth.login('local', 'test');
+  answer(0, { rsp: 4100 });
+  expect(snapshot().error).toContain('该账号已在别处登录');
+  services.auth.login('local', 'test', true);
+  answer(1, { rsp: '-1' });
+  expect(snapshot().error).toContain('检查服务地址');
+  expect(requests.map((entry) => entry.input.force)).toEqual(['false', 'true']);
+  session.close();
+});
+
+/** 真实媒体表独立于工作台。重复请求要到达 SDK，但原窗口不能随测试请求的失败丢失。 */
+test('原监控重复调用保留旧 cid 和实际回执', () => {
+  const { services, answer, snapshot, session, requests, notify } = harness('original');
+  services.video.monitor('8801001', 0, '1080P', 'normal');
+  answer(0, { rsp: '0' });
+  notify(0, 'OnCallConnect', '0042');
+  services.video.monitor('8801002', 0, '1080P', 'normal');
+  expect(requests).toHaveLength(2);
+  answer(1, { rsp: '-2', desc: 'SDK 容器占用' });
+  expect(snapshot().logs[0]?.content).toContain('SDK 容器占用');
+  expect(snapshot().calls).toMatchObject([{ target: '8801001', cid: '0042', status: 'connected' }]);
+  services.video.stop(snapshot().calls[0]!);
+  expect(requests[2]?.input.cid).toBe('0042');
+  session.close();
+});
+
+/** 旧 DNS 在登录前直接分发回执。页面仅显示安装包地址，不把其它网址或认证资料写入历史。 */
+test('下载地址只在 DNS 原回执展示，带用户信息或查询串的地址仍隐藏', () => {
+  const { services, answer, snapshot, session } = harness('original');
+  const downloadUrl = 'http://192.0.2.1:8009/123_confSdkDNS.exe';
+  services.invoke(getAction(entries, 'auth.configSdkserverDNS'), {}, 'normal');
+  answer(0, { rsp: '0', downloadUrl, desc: 'link is downloading...', secret: 'private', address: '192.0.2.2' });
+  expect(snapshot().logs[0]?.content).toContain(downloadUrl);
+  expect(snapshot().logs[0]?.content).not.toMatch(/private|192\.0\.2\.2/);
+  answer(0, { downloadUrl: downloadUrl + '?token=test' });
+  expect(snapshot().logs[0]?.content).not.toContain('token=test');
+  services.query.cameras();
+  answer(1, { downloadUrl });
+  expect(snapshot().logs[0]?.content).not.toContain(downloadUrl);
   session.close();
 });
 

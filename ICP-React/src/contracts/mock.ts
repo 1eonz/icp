@@ -8,7 +8,7 @@ export const profileModes: Record<DemoProfile, MultiMode[]> = {
   sdk: ['explore_more', 'window', 'wssflow'],
   ump: ['explore_more', 'wssflow'],
 };
-/** 只解析离线回放选项。真实初始化始终由用户在原版联调页确认，URL 不注入服务器或账号。 */
+/** 只解析离线回放选项。原版联调页从本机配置读取连接参数，URL 不注入服务器或账号。 */
 export function resolveMockMode(profile: DemoProfile, selected: string | null): MultiMode {
   return profileModes[profile].find((mode) => mode === selected) ?? 'explore_more';
 }

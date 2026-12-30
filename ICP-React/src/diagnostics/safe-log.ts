@@ -17,8 +17,26 @@ export interface LogEntry {
   bytes: number;
 }
 
-/** 真机只允许可解释的状态字段保留短文本，其余标识和业务内容不进入记录。 */
-export function stringifyForDisplay(data: unknown, real = false) {
+/** 仅允许本地 DNS 回执展示不含凭据、查询串和片段的安装包地址。只显示文本，不自动下载。 */
+function isDnsPackage(value: string) {
+  try {
+    const url = new URL(value);
+    return (
+      /^https?:$/.test(url.protocol) &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      /\.(?:exe|deb)$/i.test(url.pathname) &&
+      !/[\s?#]/.test(value)
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** 真机请求和独立 UMP 保留原白名单。SDK 回执与事件允许查看业务字段，口令、消息正文和媒体仍统一脱敏。 */
+export function stringifyForDisplay(data: unknown, real = false, output?: 'sdk' | 'dns') {
   const seen = new WeakSet<object>();
   let remaining = 420;
   function visit(value: unknown, key = '', depth = 0): unknown {
@@ -26,11 +44,13 @@ export function stringifyForDisplay(data: unknown, real = false) {
     // 离线短信和二次拨号也可能来自手填。按字段隐藏正文、接收方和按键，包括插件返回的数字与字符串。
     // 原始参数仍交给 SDK，仅在展示与复制日志这一侧脱敏。
     if (/^(content|dest|locationshare|function|functionCode)$/i.test(key)) return '已隐藏';
-    if (real && identity.test(key)) return '已隐藏';
+    if (real && !output && identity.test(key)) return '已隐藏';
     if (depth > 7 || --remaining < 0) return '…';
     if (typeof value === 'string') {
+      if (output === 'dns' && depth === 1 && key === 'downloadUrl' && isDnsPackage(value)) return value.slice(0, 1800);
       if (
         real &&
+        !output &&
         !/^(rsp|status|mode|moduleType|calltype|eventName|eventType|fmt|camera|mute|confirm|videooffer|cmd|method|phase|count|summary|loginStatus)$/.test(
           key,
         )

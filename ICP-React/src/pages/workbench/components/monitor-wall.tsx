@@ -17,7 +17,7 @@ import styles from '../index.module.less';
 
 interface Props {
   state: Snapshot;
-  /** 只在离线、无活动普通通话且当前业务无需画面时隐藏。仍保留全部播放器宿主。 */
+  /** 由页面按登录状态和当前业务决定是否隐藏。始终保留全部播放器宿主。 */
   hidden: boolean;
   /** 仅改变离线播放墙的展示区域。原组件管理的播放器不额外覆盖尺寸、快捷键或指针事件。 */
   expanded: boolean;
@@ -39,6 +39,25 @@ const labels = {
   released: '已释放',
   failed: '调用失败',
 };
+
+/**
+ * 普通监控和轮巡共用同一挂载约定。仅多窗口原 SDK 的网格允许播放器按档位缩小显示区域，
+ * 旧包直接写固定像素时用最大尺寸限制越界，通话结束再恢复跟随网格。离线、插件及 UMP 保持原布局。
+ */
+export function PlayerHost({ id, active, state }: { id: string; active: boolean; state: Snapshot }) {
+  const bounded = state.source === 'original' && state.profile === 'sdk' && state.mode === 'explore_more';
+  // 运行中不由 React 写入宽高，以免回执更新时覆盖 SDK 在挂载点上设置的分辨率。
+  const size = active ? undefined : '100%';
+  return (
+    <div
+      id={id}
+      className={styles.host}
+      data-host-active={active}
+      data-icp-resolution={bounded ? 'bounded' : undefined}
+      style={bounded ? { maxWidth: '100%', maxHeight: '100%', width: size, height: size } : undefined}
+    />
+  );
+}
 
 /** 画布随通话存在，单画面切换只卸载本地播放任务，不重建画布或下方的原播放器容器。 */
 export function Sample({
@@ -261,7 +280,7 @@ function MonitorWall({
                 </div>
               )}
               {draw && <Sample key={call.id} slot={i} visible={visible} call={call} onFirstDraw={onFirstDraw} />}
-              <div id={id} className={styles.host} data-host-active={original && running ? 'true' : 'false'} />
+              <PlayerHost id={id} active={original && !!running} state={state} />
               {!original && (
                 <button
                   aria-label={'切换至窗口 ' + (i + 1)}

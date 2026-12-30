@@ -65,7 +65,7 @@ function SessionForm({ entry, state, services, onQuery, onLoginSent, onLogin, on
     onError('');
   }
 
-  // 真实认证切换到独立连接组件。其默认阶段只提供本机脚本加载，不从样例自动填入任何登录信息。
+  // 真实认证切换到独立连接组件。多窗口 SDK 自动连接，账号与密码仍由用户手动输入。
   if (!mock && login && !complete) return null;
   return (
     <section className={styles.editor} aria-label="接口参数">

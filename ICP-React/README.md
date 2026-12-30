@@ -207,7 +207,15 @@ npm run dev
 | `sdk/multi/index.html` | 多窗口，支持 `explore_more`、`window`、`wssflow` 三种离线模式 |
 | `ump/standalone/index.html` | 离线时回放底层 SDK 样例。原版联调时使用独立 UMP，保留 `UMPSDK`、`ICPUISDK` 和 `metting` |
 | `sdk/multi/mock-monitor.html` | 原版媒体模拟器，可分别验证直连 Worker、打包链、WebCodecs 与 WASM。建议先选单路、无音频 |
-| 上述 SDK 或 UMP 入口加 `?runtime=original` | 用户主动加载原文件、确认配置并发起登录，不从离线样例读取真实账号 |
+| 多窗口 SDK 入口加 `?runtime=original` | 自动按本机配置加载并连接 SDK，手工输入账号和密码后登录 |
+| 独立 UMP 入口加 `?runtime=original` | 手动加载原文件、确认 MDC 地址并登录，不读取多窗口配置 |
+
+在多窗口「原版联调」中，先检查「SDK 配置」。默认地址为 `sdkserver.cloudicp.huawei.com`，HTTPS 和 WSS 端口均为 8002，`debugMode` 为字符串 `"false"`。选择「修改配置」编辑 JSON。「恢复默认配置」只重填草稿，「保存并重新连接」才把校验后的输入写到当前站点的 `localStorage`（键名 `icp.sdkConfig`）并刷新。登录账号、密码、强制登录和模拟摄像头开关不随配置保存。其他标签已建立的会话仍由共享线程管理，切换环境前先结束原业务并关闭同源标签。
+
+- `mode` 支持 `explore_more`、`window`、`wssflow`。证书域名 `serverDomain` 省略时使用服务地址。免插件可选数字 `decodeType`，0 表示优先 WebCodecs，1 表示 WASM 软解，缺省由原 SDK 决定。页面固定管理回调、媒体类型和 Demo 开关。可编辑字段见[配置校验](src/runtime/sdk/config.ts)。
+- SDK 就绪后可先进入「配置 sdkserver 本地 DNS」，核对参数再点「调用原接口」。DNS 回执中的安装包地址以文本展示。收到 `4100` 时应先核对在线会话，勾选 Force 可能使其他会话下线。
+- 只在多窗口免插件联调时提供「模拟摄像头」。开启后本页后续视频请求使用 640×360 彩条，音频仍可能申请真实麦克风。关闭开关会停止已生成的模拟轨道，下一次采集才会使用真实摄像头。
+- 输出和日志显示多窗口 SDK 的实际业务回执与事件字段，可能包含账号和设备名称。请求中的账号、口令、令牌、短信正文、按键等仍隐藏，媒体仅显示摘要。复制前核对可见内容。点击「查看记录」后再次发起调用，日志恢复显示所有操作。
 
 **真机登录前先核对日志去向。** 原免插件 Worker 的 `unifiedLogin` 会将含账号和口令的登录参数交给 `serverLogger`，后者尝试访问脚本内置的独立日志服务。工作台只对自己的可见记录脱敏，原脚本控制台及网络行为保持原样。正式联调前请核对原运行环境和日志授权，仅使用获准的测试账号。本工程的自动化测试不向真实服务器或 MSP 提交登录。
 

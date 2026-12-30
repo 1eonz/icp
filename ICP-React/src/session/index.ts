@@ -67,6 +67,18 @@ export function isCameraQuery(method: string) {
   return method === 'query.queryCameras' || method === 'query.queryCamerasV1';
 }
 
+/** 保留 SDK 原回执码，登录失败时仅补充排查建议。不能自动强制登录或把其它业务的 -1 误判为登录失败。 */
+function errorDetail(message: Trace, real: boolean, sdk: boolean) {
+  if (message.phase === 'error') return String(message.data);
+  const reply = fields(message.data);
+  const code = String(reply.rsp ?? reply.httpStatus);
+  if (real && sdk && message.method === 'auth.unifiedLogin') {
+    if (code === '4100') return '4100 该账号已在别处登录。如需让其他会话下线，可勾选强制登录后重试。';
+    if (code === '-1') return '-1 登录请求失败，请检查服务地址、证书域名和端口。';
+  }
+  return code + ' ' + (!real && reply.desc ? String(reply.desc) : '调用失败，请检查参数与会话状态');
+}
+
 /** 服务通过一次操作描述调用运行时，事件与回执各自保留原始到达次序。 */
 export class PageSession {
   private snapshot: Snapshot;
@@ -161,7 +173,11 @@ export class PageSession {
     const { phase, method, id, data, eventName } = message;
     const title = eventName ?? method;
     const real = this.snapshot.source === 'original';
-    const content = stringifyForDisplay(data, real && phase !== 'error');
+    // 多窗口上级需要对照 SDK 实际回执。仅 DNS 回调放行安装包地址，请求中的登录账号仍不进入日志。
+    const sdk = this.snapshot.profile === 'sdk';
+    const showReply = real && sdk && (phase === 'callback' || phase === 'event');
+    const output = phase === 'callback' && method === 'auth.configSdkserverDNS' ? 'dns' : 'sdk';
+    const content = stringifyForDisplay(data, real && phase !== 'error', showReply ? output : undefined);
     // 拒绝可能以普通回执同步到达。输出区和原业务分支共用判断，事件里的非零通知码不代表失败。
     const reply = fields(data);
     const bad =
@@ -182,12 +198,7 @@ export class PageSession {
       if (bad) {
         if (cameraQuery) this.update({ queryStatus: 'failed' });
         this.pendingStops.delete(id);
-        const detail =
-          phase === 'error'
-            ? String(data)
-            : String(reply.rsp ?? reply.httpStatus) +
-              ' ' +
-              (!real && reply.desc ? String(reply.desc) : '调用失败，请检查参数与会话状态');
+        const detail = errorDetail(message, real, sdk);
         this.update({ error: method + ' · ' + detail });
         this.mapCalls((call) => {
           if (call.id === id && isActive(call) && call.connected === undefined) {
@@ -339,12 +350,15 @@ export class PageSession {
     if (method === 'video.monitorVideo' || preview) {
       const container = String(input.playerContainerID ?? '');
       const conflict = this.snapshot.calls.some((c) => c.container === container && isActive(c));
-      // 同步拒绝时保留原窗口的画面，离线请求也要让用户看到 -2。
+      // 真实 SDK 以自己的媒体映射判断冲突，沿原接口交付回执。已有画面仍持有旧 cid，
+      // 不用试探请求替换它，否则同步拒绝或迟到回执会让用户失去停止原画面的入口。
       if (conflict) {
         if (this.snapshot.source === 'mock') {
           this.receive({ kind: 'trace', phase: 'callback', method, id, data: { rsp: '-2', desc: '该容器已在使用' } });
-        } else {
-          // 真机页的 UI 占用检查不能伪造 SDK 回执。此处没有向下层发出任何命令。
+          return;
+        }
+        if (this.snapshot.profile === 'ump') {
+          // UMP 的位置参数方法没有单次监控回执，沿用组件自己的占用保护。
           this.receive({
             kind: 'trace',
             phase: 'error',
@@ -352,23 +366,24 @@ export class PageSession {
             id,
             data: '所选窗口正在使用，请先释放或选择空闲窗口。',
           });
+          return;
         }
-        return;
+      } else {
+        const old = this.snapshot.calls.find((call) => call.container === container);
+        if (old) this.pendingStops.delete(old.id);
+        const call: Monitor = {
+          id,
+          preview,
+          container,
+          target: String(input.to ?? input.confId ?? ''),
+          cid: '',
+          status: 'calling',
+          scenario,
+          started: performance.now(),
+        };
+        const calls = this.snapshot.calls.filter((item) => item.container !== container);
+        this.update({ calls: [...calls, call] });
       }
-      const old = this.snapshot.calls.find((call) => call.container === container);
-      if (old) this.pendingStops.delete(old.id);
-      const call: Monitor = {
-        id,
-        preview,
-        container,
-        target: String(input.to ?? input.confId ?? ''),
-        cid: '',
-        status: 'calling',
-        scenario,
-        started: performance.now(),
-      };
-      const calls = this.snapshot.calls.filter((item) => item.container !== container);
-      this.update({ calls: [...calls, call] });
     }
     if (
       (method === 'video.release' || (this.snapshot.source === 'mock' && method === 'conf.exitVideoConf')) &&
