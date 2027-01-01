@@ -929,6 +929,20 @@ I420 的亮度平面 Y 每个像素一字节，两个色度平面 U、V 的宽�
 
 仅申请视频时不请求麦克风。混合请求仍走原音频约束，授权返回前若已关闭开关，尚未移交的麦克风轨由模拟入口停止。已移交的真实音轨由 SDK 负责。关闭模拟摄像头或离页时恢复本页设备入口并撤销模拟画面。可用[模拟设备测试](../ICP-React/tests/unit/fake-camera.test.ts)验证两路并发、单路停止及授权迟到。
 
+## 91. 为什么静态黑帧不需要逐像素转换
+
+无摄像头时，页端 [VideoCapture._buildBlackYUV](../ICP-React/src/sdk/noplugin/player/player/video-capture.js) 根据宽、高构造一幅静态图。旧路径先分配每像素四字节的 RGBA，再按原整数公式转为 I420。将红、绿、蓝全部代入 0，亮度平面 Y 恒为 16，两个色度平面 U、V 恒为 128。偶数宽高且使用内置转换器时，可直接填充最终的三个平面。1920×1080 的结果仍为 3,110,400 字节，省去 8,294,400 字节的临时 RGBA。自定义转换器和非常规尺寸沿用原流程。收益发生在构造黑图时，不能乘以每秒帧数估算通话收益。
+
+[静态保活](../ICP-React/src/sdk/noplugin/player/capture/silent-video.js)在页面线程向本轮 WASM 实例申请内存，将图像写入堆，启动后仍按旧时钟重复编码。分配或停止画布时可能同步触发重开，因此交给计时器前还要核对会话编号和堆归属。失败或过期的地址只还给原分配器，正常停止则先清除实例上的指针再归还，防止释放回调重入。可以在[像素与指针回归](../ICP-React/tests/unit/integrated-silent-pixels.test.ts)中检查两次停流、写堆异常和分配期间重开。
+
+画面旋转由 [rotateYUV420P](../ICP-React/src/sdk/noplugin/player/utils/pixels.js) 处理。180 度时分别逆序三个平面，整块倒序会交换亮度与色度。90、270 度时按四个源行一组向目标相邻位置写入，色度高度只有亮度的一半，最后一组可能只有一行。测试覆盖每个平面及非零输入偏移，确保输出独立、原帧不变。
+
+## 92. 换解码线程时为什么要在一帧之内再检查端口
+
+收包线程的 [VideoPackets](../ICP-React/src/sdk/noplugin/lifecycle/rtp-buffer.ts) 按时间戳和结束标记组帧。队列只接收覆盖完整独占缓冲区的输入，读取包头后仅保留 ArrayBuffer。首片沿用入口的单调接收时刻，跨线程时加上本线程的 timeOrigin，单位毫秒。RTP 时间戳和媒体字节保持不变。投递后所有权转给解码端，原队列不再读取它。
+
+若首片投递时同步换端，旧队列应立刻停止。把余下分片投给新线程会让新连接从残帧开始。[decoderReady](../ICP-React/src/sdk/noplugin/rtp/queue.js) 补投起播语音时也逐包核对端口和就绪状态。单包转移失败不重发，同一端口的其他有效语音和首张画面仍可继续。可在[收包回归](../ICP-React/tests/unit/integrated-transport.test.ts)中观察换端、语音转移失败和已转移缓冲区三类输入。
+
 ## 不改代码也能做的阅读练习
 
 打开 [模拟监控统计函数 statsTick](../eSDK_JS/JS_DEV/Multi-Window/html/js/mock-monitor.js#L1092)，找出 `fedCount`、`decTotal` 和 `backlog`。
