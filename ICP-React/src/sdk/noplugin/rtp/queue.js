@@ -52,10 +52,16 @@ function sendRtpDataToDecodeChannelMessage(bytes, timestamp, receivedAtMs) {
 function decoderReady(port) {
   if (port !== workerPort || g_DecoderWorkerIsReady || g_decoderHandoff) return;
   g_DecoderWorkerIsReady = true;
-  startingAudio.flush(performance.timeOrigin + performance.now(), (bytes, receivedAtMs) =>
-    sendRtpDataToDecodeChannelMessage(bytes, undefined, receivedAtMs),
-  );
-  g_rtpQueue?.resume();
+  // 补投期间端口可能被同步替换或暂停。后续旧语音不得跨代，旧 11 也不能提前启动新一代视频。
+  startingAudio.flush(performance.timeOrigin + performance.now(), (bytes, receivedAtMs) => {
+    if (port !== workerPort || !g_DecoderWorkerIsReady) return;
+    try {
+      sendRtpDataToDecodeChannelMessage(bytes, undefined, receivedAtMs);
+    } catch {
+      // 单个启动包转移失败后不能重发，也不能因此跳过剩余有效语音或首张已就绪的画面。
+    }
+  });
+  if (port === workerPort && g_DecoderWorkerIsReady) g_rtpQueue?.resume();
 }
 
 /**
@@ -139,6 +145,6 @@ function receiveMediaPacket(event) {
   if (type === 102 || type === 104) {
     videoProgress.received++;
     videoProgress.receivedMs = performance.now();
-    g_rtpQueue?.write(packet);
+    g_rtpQueue?.write(packet, videoProgress.receivedMs);
   }
 }

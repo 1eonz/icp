@@ -144,6 +144,20 @@ test.each([0.35, 0.24])('通话实时预算 %s 秒包含已排程节点，暂停
   expect(context.closeCount).toBe(0);
 });
 
+/** 160 ms 时已可略过连续静音。只读视图内的样本，首尾任一处超出 ±8 都应送入原队列。 */
+test.each([-9, -8, 0, 8, 9])('静默追赶逐样本保持边界，末尾值 %s', (last) => {
+  const { audio } = realtimeCall(0.35);
+  const storage = new Int16Array(162).fill(30);
+  const packet = storage.subarray(1, 161).fill(8);
+  for (let i = 0; i < 8; i++) audio.push(packet);
+  expect(audio.stats.queuedMs).toBe(160);
+  packet[159] = last;
+  audio.push(packet);
+  expect(audio.stats.queuedMs).toBe(Math.abs(last) > 8 ? 180 : 160);
+  expect(storage[160]).toBe(last);
+  audio.destroy();
+});
+
 test('末尾弱声 20 ms 不足一块时等满 60 ms 补播，后续语音恢复正常 40 ms 块长', () => {
   const { context, audio } = realtimeCall(0.35);
   const packet = new Int16Array(160).fill(9);

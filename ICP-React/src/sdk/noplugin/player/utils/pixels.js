@@ -30,90 +30,57 @@ export function rgbaToI420(rgbaData, width, height) {
   return yuvData;
 }
 
-/** 将紧凑 I420 的三个平面按原角度旋转。角度是度，宽高是亮度像素，零度返回原视图。 */
+/**
+ * 按角度旋转紧凑 I420，宽高以亮度像素计，输出由调用方独占。
+ * 角度不是 90、180 或 270 度时沿用旧行为，直接返回输入视图。
+ */
 export function rotateYUV420P(yuvData, width, height, angle) {
+  if (angle !== 90 && angle !== 180 && angle !== 270) return yuvData;
   const size = width * height;
-  const halfWidth = width >> 1;
-  const halfHeight = height >> 1;
+  const vOffset = size + (size >> 2);
+  const result = new Uint8Array(size * 1.5);
+  const y = result.subarray(0, size);
+  const u = result.subarray(size, vOffset);
+  const v = result.subarray(vOffset, vOffset + (size >> 2));
 
-  // 计算旋转后的尺寸
-  let rotatedWidth, rotatedHeight;
-
-  switch (angle) {
-    case 90:
-    case 270:
-      rotatedWidth = height;
-      rotatedHeight = width;
-      break;
-    case 180:
-      rotatedWidth = width;
-      rotatedHeight = height;
-      break;
-    default:
-      return yuvData;
-  }
-
-  const rotatedSize = (rotatedWidth * rotatedHeight * 3) / 2;
-  const rotatedData = new Uint8Array(rotatedSize);
-
-  // 获取各平面
-  const yPlane = yuvData.subarray(0, size);
-  const uPlane = yuvData.subarray(size, size + (size >> 2));
-  const vPlane = yuvData.subarray(size + (size >> 2));
-
-  const rotatedY = rotatedData.subarray(0, size);
-  const rotatedU = rotatedData.subarray(size, size + (size >> 2));
-  const rotatedV = rotatedData.subarray(size + (size >> 2));
-
-  // 使用更高效的循环方式
   if (angle === 180) {
-    // 180度旋转：整体反转数组
-    for (let i = 0; i < size; i++) {
-      rotatedY[i] = yPlane[size - 1 - i];
-    }
-
-    const uvSize = size >> 2;
-    for (let i = 0; i < uvSize; i++) {
-      rotatedU[i] = uPlane[uvSize - 1 - i];
-      rotatedV[i] = vPlane[uvSize - 1 - i];
-    }
-  } else if (angle === 90) {
-    // 90度旋转
-    for (let i = 0; i < height; i++) {
-      const srcRowStart = i * width;
-      const destColStart = height - i - 1;
-      for (let j = 0; j < width; j++) {
-        rotatedY[destColStart + j * height] = yPlane[srcRowStart + j];
-      }
-    }
-
-    for (let i = 0; i < halfHeight; i++) {
-      const srcRowStart = i * halfWidth;
-      const destColStart = halfHeight - i - 1;
-      for (let j = 0; j < halfWidth; j++) {
-        rotatedU[destColStart + j * halfHeight] = uPlane[srcRowStart + j];
-        rotatedV[destColStart + j * halfHeight] = vPlane[srcRowStart + j];
-      }
-    }
-  } else if (angle === 270) {
-    // 270度旋转
-    for (let i = 0; i < height; i++) {
-      const srcRowStart = i * width;
-      const destColStart = i;
-      for (let j = 0; j < width; j++) {
-        rotatedY[destColStart + (width - j - 1) * height] = yPlane[srcRowStart + j];
-      }
-    }
-
-    for (let i = 0; i < halfHeight; i++) {
-      const srcRowStart = i * halfWidth;
-      const destColStart = i;
-      for (let j = 0; j < halfWidth; j++) {
-        rotatedU[destColStart + (halfWidth - j - 1) * halfHeight] = uPlane[srcRowStart + j];
-        rotatedV[destColStart + (halfWidth - j - 1) * halfHeight] = vPlane[srcRowStart + j];
-      }
-    }
+    // 每个平面应单独逆序。先复制到自有缓冲再反转，绝不能改写解码线程交出的原图或交换 U、V。
+    result.set(yuvData.subarray(0, result.length));
+    y.reverse();
+    u.reverse();
+    v.reverse();
+    return result;
   }
 
-  return rotatedData;
+  // 亮度和两块色度按相同规则单独转置。方向仅决定目标起点和步长，避免热循环内反复算坐标。
+  const clockwise = angle === 90;
+  rotatePlane(yuvData, y, width, height, clockwise);
+  rotatePlane(yuvData.subarray(size), u, width >> 1, height >> 1, clockwise);
+  rotatePlane(yuvData.subarray(vOffset), v, width >> 1, height >> 1, clockwise);
+  return result;
+}
+
+/** 按源图每四行一组转置，目标相邻四字节一次写完，剩余行独立处理。 */
+function rotatePlane(source, target, width, height, clockwise) {
+  // 源图的列在目标图里变成行。顺时针从右上角向下走，逆时针从左下角向上走。
+  const stride = clockwise ? height : -height;
+  const base = clockwise ? height - 1 : (width - 1) * height;
+  const step = clockwise ? -1 : 1;
+  let row = 0;
+  for (; row + 3 < height; row += 4) {
+    let dst = base + row * step;
+    let src = row * width;
+    const end = src + width;
+    for (; src < end; src++, dst += stride) {
+      target[dst] = source[src];
+      target[dst + step] = source[src + width];
+      target[dst + 2 * step] = source[src + 2 * width];
+      target[dst + 3 * step] = source[src + 3 * width];
+    }
+  }
+  // 色度平面高度可能为奇数，末尾不足四行时不能越过当前平面读取。
+  for (; row < height; row++) {
+    let dst = base + row * step;
+    for (let x = 0; x < width; x++, dst += stride) target[dst] = source[row * width + x];
+  }
 }

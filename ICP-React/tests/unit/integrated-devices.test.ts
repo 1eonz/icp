@@ -130,6 +130,54 @@ test('同一设备快速切换时迟到的枚举、Promise 和旧实例均不得
   expect(player.switchSpeaker).toHaveBeenCalledTimes(3);
 });
 
+/** 单路切换会产生一份会话快照。后续全局切换必须能在设备查询中读到，不能被旧快照挡住。 */
+test('单路切换后全局切换清除旧偏好，事件保留 number 且只删全局的 callbackFuncId', async () => {
+  const { context, sdk, callback, event, change } = devices();
+  await change();
+  await vi.advanceTimersByTimeAsync(100);
+  const input = {
+    cid: '-1',
+    inputDev: '备用',
+    outputDev: '耳机',
+    number: '0012',
+    funcId: 'result',
+    callbackFuncId: 'response',
+  };
+  await sdk.switchAudioDevice_wrequst(input);
+  expect(event).toHaveBeenLastCalledWith({ rsp: '0', value: { inputDev: '备用', outputDev: '耳机', number: '0012' } });
+  expect(event.mock.calls[1]![0]).toBe(input);
+  expect(callback.mock.invocationCallOrder[1]!).toBeLessThan(event.mock.invocationCallOrder[1]!);
+  expect(context.cloudICP.config.devInfo.micId).toBe('备用ID');
+  sdk.querySoundDevice_wrequst({ funcId: 'response' });
+  expect(callback).toHaveBeenLastCalledWith({
+    rsp: '0',
+    value: { devices: [{ mediaInfo: { inputDev: '备用ID', outputDev: '耳机ID' }, number: '' }] },
+  });
+});
+
+/** 逐路操作中，宿主可在首个设备的回调里替换下一路，甚至新增一路。旧批次不得控制这两台新设备。 */
+test.each(['setVolume_wrequst', 'muteMic_wrequst', 'unmuteGroup_wrequst'])(
+  '%s 只操作本次取得且仍在用的设备',
+  (method) => {
+    const { context, sdk, event } = devices();
+    const entries = context._mediaWssMap;
+    const changed = vi.fn();
+    const next = { volume: changed, pauseAudio: changed, pauseStatus: true, pause: changed };
+    const replace = () => {
+      entries.get(43).capture = entries.get(43).player = next;
+      entries.set(44, { player: next, capture: next, grpid: 12 });
+      first.pauseStatus = false;
+    };
+    const first = { volume: replace, pauseAudio: replace, pauseStatus: true, pause: replace };
+    entries.set(42, { player: first, capture: first, grpid: 12 });
+    entries.set(43, { player: {}, capture: {}, grpid: 12 });
+    sdk[method]({ cid: '-1', grpid: 12, volume: 0, funcId: 'result', callbackFuncId: 'response' });
+    expect(entries.has(44)).toBe(true);
+    expect(changed).not.toHaveBeenCalled();
+    expect(event).toHaveBeenCalledOnce();
+  },
+);
+
 /** 停止后的播放器可能仍暂存在连接表里，沿用缺播放器的旧回执及默认音量项。 */
 test.each(['stopped', 'absent', 'invalid', 'throws'])('音量操作跳过不可用播放器 %s，不把错误对象换算成音量', (kind) => {
   const { context, sdk, callback, event } = devices();

@@ -86,9 +86,26 @@ export function startSilentVideo(capture, reason) {
   }
 }
 
-/**
- * 停止视频静默帧并释放资源（幂等）。
- */
+/** 归还未交付或已摘下的静态帧。释放失败不能掩盖原始分配异常，也不允许按裸地址重复归还。 */
+function freePicture(wasm, ptr) {
+  if (!ptr) return;
+  try {
+    wasm._free(ptr);
+  } catch {
+    logSilentEncodeFailure(freePicture, '[Silent][video] free yuv ptr failed');
+  }
+}
+
+/** 先摘下指针和对应的分配器，避免同步 _free 触发的停流再次归还同一地址。 */
+function releasePicture(capture) {
+  const ptr = capture._silentVideoYuvPtr;
+  const owner = capture._silentVideoYuvOwner ?? capture.wasmInstance;
+  capture._silentVideoYuvPtr = null;
+  capture._silentVideoYuvOwner = null;
+  freePicture(owner, ptr);
+}
+
+/** 停止静态帧保活。先撤销本轮发送资格，再允许宿主释放或输出日志时同步重开。 */
 export function stopSilentVideo(capture, reason) {
   // 图片尚在加载时还没有周期编码器。立即摘下事件和三秒超时，避免停止后再记录回退或占用采集器。
   pendingSilentImages.get(capture)?.();
@@ -107,21 +124,13 @@ export function stopSilentVideo(capture, reason) {
   capture._silentCaptureFrames = [];
   capture._silentCaptureCur = [];
   capture._silentCaptureSawIdr = false;
-  if (capture._silentVideoYuvPtr != null) {
-    try {
-      capture.wasmInstance?._free(capture._silentVideoYuvPtr);
-    } catch (e) {
-      console.warn('[Silent][video] free yuv ptr failed:', e);
-    }
-    capture._silentVideoYuvPtr = null;
-  }
   // 递增会话号，丢弃尚未完成的异步图片加载
   capture._silentVideoSession++;
-  if (capture._videoSilentActive) {
-    capture._silentLogV('info', 'stop (' + (reason || '') + ')');
-  }
+  const wasActive = capture._videoSilentActive;
   capture._videoSilentActive = false;
   capture._videoSilentReason = null;
+  releasePicture(capture);
+  if (wasActive) capture._silentLogV('info', 'stop (' + (reason || '') + ')');
 }
 
 /** 仅当所有真实视频轨道都失效时进入静态图保活。 */
@@ -145,11 +154,6 @@ export function _fallbackToSilentVideo(capture, reason) {
   // 编码器尚未就绪或初始化失败时保留原画布。初始化成功后 startSilentVideo 会通过 camera.finish
   // 撤销已登记的旧输入，此后的图片等待和 YUV 分配失败都不能保证旧画布仍在发送。
   capture.startSilentVideo(reason || 'device-lost');
-}
-
-/** 构建纯黑 YUV420P 静态帧（RGB 全 0 → Y=16,U=V=128）。 */
-export function _buildBlackYUV(capture, width, height) {
-  return capture.rgbToYUV(new Uint8Array(width * height * 4), width, height);
 }
 
 /**
@@ -234,19 +238,30 @@ export function _beginSilentVideoLoop(capture, yuvData, width, height, session) 
   if (session !== capture._silentVideoSession || !capture._videoSilentActive) return;
   if (capture.silentVideoTimerId != null || !yuvData || !yuvData.length) return;
   const len = yuvData.length;
-  const ptr = capture.wasmInstance._malloc(len);
-  if (!ptr) {
-    // _malloc 失败返回 0，继续 HEAP8.set 会写坏 wasm 堆首地址；停止并允许后续重试
-    capture._silentLogV('warn', 'malloc silent YUV buffer failed, skip silent video');
-    capture._videoSilentActive = false;
-    capture._videoSilentReason = null;
-    return;
+  const wasm = capture.wasmInstance;
+  const current = () =>
+    session === capture._silentVideoSession && capture._videoSilentActive && capture.wasmInstance === wasm;
+  let ptr;
+  try {
+    ptr = wasm._malloc(len);
+    // 分配期间可能同步重开，旧申请仅向原堆归还，不能再写入当前会话。
+    if (!current()) return freePicture(wasm, ptr);
+    if (!ptr) {
+      stopSilentVideo(capture, 'allocation-failed');
+      capture._silentLogV('warn', 'malloc silent YUV buffer failed, skip silent video');
+      return;
+    }
+    wasm.HEAP8.set(yuvData, ptr);
+    // 画布任务撤销完成后才把地址交给定时器。若清理同步重开或抛错，本次申请仍由本层归还。
+    if (current()) capture._stopCanvasFallbackCapture();
+  } catch (error) {
+    freePicture(wasm, ptr);
+    if (current()) stopSilentVideo(capture, 'prepare-failed');
+    throw error;
   }
-  capture.wasmInstance.HEAP8.set(yuvData, ptr);
+  if (!current()) return freePicture(wasm, ptr);
   capture._silentVideoYuvPtr = ptr;
-  // 已登记的画布输入可能在编码器初始化成功时就已退出。发送前仍幂等清理残余画布任务，
-  // 避免冻结帧和静态帧同时通过 _YUVToRTP 送出。
-  capture._stopCanvasFallbackCapture();
+  capture._silentVideoYuvOwner = wasm;
   const fps = capture.silentConfig.video.fps;
   const interval = Math.max(MIN_CAPTURE_INTERVAL_MS, Math.round(1000 / fps));
   // RTP 时间戳按墙钟基准推进（90kHz）：门控暂停/定时器被节流后恢复，ts 仍与真实时间对齐，
@@ -283,8 +298,7 @@ export function _beginSilentVideoLoop(capture, yuvData, width, height, session) 
     }, captureTimeoutMs);
   };
   const tick = () => {
-    if (!capture._videoSilentActive || session !== capture._silentVideoSession) return;
-    if (!capture._canSendSilent() || session !== capture._silentVideoSession) return;
+    if (!current() || !capture._canSendSilent() || !current()) return;
     const tsNow = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
     capture._videoFrameTs = (tsBase + (tsNow - tsBaseAt) * 90) >>> 0;
     // 缓存就绪：每 tick 只重发一帧（整组循环），ts 每帧递增，保持与配置帧率一致的帧时序与码率
@@ -427,14 +441,7 @@ export function _captureSilentVideoPacket(capture, u8) {
     capture._silentCaptureTimer = null;
   }
   // 缓存建立后不再需要 YUV 源；释放以降低内存占用（stop 时判空）
-  if (capture._silentVideoYuvPtr != null) {
-    try {
-      capture.wasmInstance?._free(capture._silentVideoYuvPtr);
-    } catch (e) {
-      console.warn('[Silent][video] free yuv after cache failed:', e);
-    }
-    capture._silentVideoYuvPtr = null;
-  }
+  releasePicture(capture);
   capture._silentDbgV('cache built, frames=' + frames.length + ', packets=' + packets + ', bytes=' + bytes);
 }
 

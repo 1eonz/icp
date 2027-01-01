@@ -41,9 +41,11 @@ export class StartingAudio {
     for (const packet of earlier) {
       if (!packet || !(packet.bytes instanceof ArrayBuffer) || !Number.isFinite(packet.receivedMs)) continue;
       const { bytes, receivedMs } = packet;
+      // 已转移的缓冲区长度为零，直接构造视图会抛错并中断后面新包的归并。
+      if (bytes.byteLength < 12 || bytes.byteLength > 1500) continue;
       if (receivedMs > nowMs || nowMs - receivedMs > maxAudioAgeMs) continue;
-      const type = new Uint8Array(bytes)[1];
-      if (type === undefined || ![0, 8, 114].includes(type & 0x7f)) continue;
+      const type = new Uint8Array(bytes)[1]! & 0x7f;
+      if (type !== 0 && type !== 8 && type !== 114) continue;
       this.hold(bytes, receivedMs);
     }
     for (const packet of newer) this.hold(packet.bytes, packet.receivedMs);
@@ -57,7 +59,8 @@ export class StartingAudio {
 
 interface Frame {
   timestamp: number;
-  packets: Uint8Array<ArrayBuffer>[];
+  // 分片的头部只在入队时读取。仅持有之后要移交的独占缓冲区，避免队列额外保留每个分片的视图。
+  packets: ArrayBuffer[];
   size: number;
   complete: boolean;
   receivedMs: number;
@@ -112,20 +115,20 @@ export class VideoPackets {
     this.schedule();
   }
 
-  /** 仅处理 Worker 独占的完整缓冲区，避免转移子视图时意外送出其它包。 */
-  write(packet: Uint8Array<ArrayBuffer>) {
+  /** 仅处理 Worker 独占的完整缓冲区。复用收包入口的本地单调时刻，单位毫秒，独立调用时按需取时。 */
+  write(packet: Uint8Array<ArrayBuffer>, receivedMs?: number) {
     if (this.stopped || packet.length < 12 || packet.byteOffset || packet.byteLength !== packet.buffer.byteLength)
       return;
     const timestamp = videoTimestamp(packet);
     if (this.skippedTimestamp === timestamp) return;
     this.skippedTimestamp = undefined;
-    let current = this.frames.at(-1);
+    let current = this.frames[this.frames.length - 1];
     if (!current || current.timestamp !== timestamp || current.complete) {
       if (current) current.complete = true;
-      current = { timestamp, packets: [], size: 0, complete: false, receivedMs: performance.now() };
+      current = { timestamp, packets: [], size: 0, complete: false, receivedMs: receivedMs ?? performance.now() };
       this.frames.push(current);
     }
-    current.packets.push(packet);
+    current.packets.push(packet.buffer);
     current.size += packet.byteLength;
     current.complete = !!(packet[1]! & 0x80);
     this.bytes += packet.byteLength;
@@ -140,7 +143,8 @@ export class VideoPackets {
     const overdue =
       this.ready &&
       this.count > backlogPackets &&
-      (this.frames.length >= minBacklogFrames || performance.now() - this.frames[0]!.receivedMs >= backlogAgeMs);
+      (this.frames.length >= minBacklogFrames ||
+        (receivedMs ?? performance.now()) - this.frames[0]!.receivedMs >= backlogAgeMs);
     // 单个关键帧可以超过 400 包。刚出队就绪一刻跟随的一张 P 帧不能导致完整关键帧被提前丢弃。
     if (this.count > maxPackets || this.bytes > maxBytes || overdue) {
       while (this.frames.length > 1 && (this.count > catchupPackets || this.bytes > maxBytes)) {
@@ -186,8 +190,9 @@ export class VideoPackets {
         // 不同 Worker 的 performance.now() 原点不同。加回各自 timeOrigin，才能量到排队和跨线程调度。
         // 后续分片复用首片的决策，不能增加逐包消息或把时间写入 RTP 头。
         const receivedAtMs = performance.timeOrigin + frame.receivedMs;
-        for (let i = 0; i < frame.packets.length; i++) {
-          this.output.send(frame.packets[i]!.buffer, frame.timestamp, i === 0 ? receivedAtMs : undefined);
+        // 宿主可能在投递首片的同步调用栈内换端口。已摘下的旧帧也须立即停止，不能把尾片交给新解码器。
+        for (let i = 0; !this.stopped && i < frame.packets.length; i++) {
+          this.output.send(frame.packets[i]!, frame.timestamp, i === 0 ? receivedAtMs : undefined);
         }
       }
     } catch {

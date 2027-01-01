@@ -12,7 +12,8 @@ const quietPacketsToKeep = 6; // 至少保留 120 ms 语句间隔，避免连续
 
 /** G.711 零值可解出 ±8。只有整包都满足这一范围才允许用作静音间隔，弱声和短包都应保留。 */
 function silent(samples: Int16Array) {
-  for (const value of samples) if (Math.abs(value) > 8) return false;
+  // 静默保活每路每秒要读满 8000 个样本。按有效视图直接索引，跳过迭代器，首个超限样本即可认定有声。
+  for (let i = 0; i < samples.length; i++) if (Math.abs(samples[i]!) > 8) return false;
   return true;
 }
 

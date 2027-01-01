@@ -1,5 +1,37 @@
 /** 音频设备枚举、音量与静音。按原设备和通话类型更新播放实例，再通过旧回调表返回结果。 */
 /**
+ * 多窗口设备和音量事件共用出口。保留原参数对象、字符串结果和业务附加字段。各接口对 cid、
+ * callbackFuncId 等字段的省略规则不同，调用方只列出本次还要删除的字段。返回是否已交付，供日志判断。
+ * 单次操作回执由调用方在此之前独立发出，不能在这里捕获、重试或撤销持续订阅。
+ */
+function emitAudioEvent(param, method, rsp, value, removed = []) {
+  const funcId = param.funcId;
+  param.rsp = String(rsp);
+  param.value = value;
+  for (const field of removed) delete param[field];
+  delete param.reqId;
+  delete param.funcId;
+  if (typeof funcMap[funcId] !== 'function') {
+    cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: method + ' not find function.' });
+    return false;
+  }
+  funcMap[funcId](param);
+  return true;
+}
+
+/**
+ * 批量操作只取一次设备快照。播放器和采集器可以同步回调宿主，执行前核对原连接项与设备引用，
+ * 跳过已拆除、同号重开或中途被换掉的设备，避免在动态增长的 Map 上不断处理新加入的话路。
+ */
+function* audioTargets(kind) {
+  const targets = Array.from(_mediaWssMap, ([cid, entry]) => ({ cid, entry, device: entry?.[kind] }));
+  for (const target of targets) {
+    const { cid, entry, device } = target;
+    if (device && _mediaWssMap.get(cid) === entry && entry[kind] === device) yield target;
+  }
+}
+
+/**
  * 将同一次枚举结果转换为旧接口的输入和输出列表。历史接口交换设备标识和显示名，
  * 只有多窗口 39 号查询过滤中文默认设备别名，131077 保留全部。无效结果交给各自的失败出口。
  */
@@ -63,16 +95,7 @@ ICPSDK_Dispatch_NoPlugin.prototype.getSoundDevice_wrequst = async function (para
   }
 
   // 沿用本次请求传入的 funcId 和业务附加字段。上级可以在回调内再次查询，不能删除持续订阅。
-  const funcId = param.funcId;
-  param.rsp = rsp;
-  param.value = value;
-  delete param.reqId;
-  delete param.funcId;
-  if (typeof funcMap[funcId] === 'function') {
-    funcMap[funcId](param);
-  } else {
-    cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'getSoundDevice_wrequst not find function.' });
-  }
+  emitAudioEvent(param, 'getSoundDevice_wrequst', rsp, value);
 };
 
 /** 按通话或设备选择音量来源，保留上级响应原字段。 */
@@ -104,7 +127,7 @@ ICPSDK_Dispatch_NoPlugin.prototype.getVolume_wrequst = function (param) {
   if (param['cid'] == '-1') {
     // 全量查询保留首个默认项及后续有效话路顺序，单个已释放播放器不应中断其余话路。
     AudioVolume.push({ default: 0, number: '', resID: -1 });
-    _mediaWssMap.forEach((item) => appendVolume(item.player, item.cid));
+    for (const { entry, device } of audioTargets('player')) appendVolume(device, entry.cid);
   } else if (!appendVolume(_mediaWssMap.get(param['cid'])?.player, param['cid'])) {
     // 沿用单路找不到播放器时的操作失败回执，不新增历史事件。
     result.rsp = -1;
@@ -114,21 +137,7 @@ ICPSDK_Dispatch_NoPlugin.prototype.getVolume_wrequst = function (param) {
   }
 
   cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-  param.rsp = '0';
-  param.value = {};
-  param.value.VolumeDesc = AudioVolume;
-  param.value.cid = param.cid;
-  var funcId = param.funcId;
-  delete param.cid;
-  delete param.callbackFuncId;
-  delete param.reqId;
-  delete param.funcId;
-  if (typeof funcMap[funcId] != 'undefined') {
-    // 根据funcId调用缓存中的回调函数
-    funcMap[funcId](param);
-  } else {
-    cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'getVolume_wrequst not find function.' });
-  }
+  emitAudioEvent(param, 'getVolume_wrequst', 0, { VolumeDesc: AudioVolume, cid: param.cid }, ['cid', 'callbackFuncId']);
 };
 
 /** 为当前通话设置播放音量，保留单路和全局参数的原处理顺序。 */
@@ -148,49 +157,19 @@ ICPSDK_Dispatch_NoPlugin.prototype.setVolume_wrequst = function (param) {
   };
   if (param['cid'] === '-1') {
     // 和缺少播放器时一样跳过已退出的话路，全量操作的事件次数和值类型沿用原约定。
-    for (const value of _mediaWssMap.values()) applyVolume(value.player);
+    for (const { device } of audioTargets('player')) applyVolume(device);
   } else if (!applyVolume(_mediaWssMap.get(param['cid'])?.player)) {
     rsp = -1;
   }
-  param.rsp = rsp.toString();
-  param.value = {};
-  param.value.cid = param.cid;
-  param.value.Volume = param['volume'];
-  var funcId = param.funcId;
-  delete param.cid;
-  delete param.volume;
-  delete param.reqId;
-  delete param.funcId;
-  if (typeof funcMap[funcId] != 'undefined') {
-    // 根据funcId调用缓存中的回调函数
-    funcMap[funcId](param);
-  } else {
-    cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'setVolume_wrequst not find function.' });
-  }
+  emitAudioEvent(param, 'setVolume_wrequst', rsp, { cid: param.cid, Volume: param.volume }, ['cid', 'volume']);
 };
 
 /** 更新铃声音量，不改变其它话路的扬声器增益。 */
 ICPSDK_Dispatch_NoPlugin.prototype.setRingVolume_wrequst = function (param) {
-  if (param['volume'] > 100) {
-    param['volume'] = 100;
-  }
-
-  cloudICP.dispatch.noplugin.setStoneVolume(param['volume']);
-  cloudICP.ringVolume = param['volume'];
-
-  param.rsp = '0';
-  param.value = {};
-  param.value.volume = param.volume;
-  var funcId = param.funcId;
-  delete param.volume;
-  delete param.reqId;
-  delete param.funcId;
-  if (typeof funcMap[funcId] != 'undefined') {
-    // 根据funcId调用缓存中的回调函数
-    funcMap[funcId](param);
-  } else {
-    cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'setRingVolume_wrequst not find function.' });
-  }
+  if (param.volume > 100) param.volume = 100;
+  cloudICP.dispatch.noplugin.setStoneVolume(param.volume);
+  cloudICP.ringVolume = param.volume;
+  emitAudioEvent(param, 'setRingVolume_wrequst', 0, { volume: param.volume }, ['volume']);
 };
 
 /**
@@ -199,10 +178,8 @@ ICPSDK_Dispatch_NoPlugin.prototype.setRingVolume_wrequst = function (param) {
  * 返回值只汇总同步状态，声卡的异步完成仍归播放器处理，不能为其再发一次历史回执。
  */
 function setAllSpeakerMute(muted) {
-  const targets = Array.from(_mediaWssMap, ([cid, entry]) => ({ cid, entry, player: entry.player }));
   let success = true;
-  for (const { cid, entry, player } of targets) {
-    if (!player || _mediaWssMap.get(cid) !== entry || entry.player !== player) continue;
+  for (const { cid, device: player } of audioTargets('player')) {
     try {
       if (player.stopStatus === true || Boolean(player.pauseStatus) === muted) continue;
       const result = player.pause();
@@ -213,205 +190,116 @@ function setAllSpeakerMute(muted) {
       // 某路播放器已经失效时仍需处理余下的话路，异常正文中可能包含设备信息。
     }
     success = false;
-    console.warn('[speaker] 全量切换失败，cid=', cid, 'muted=', muted);
+    try {
+      console.warn('[speaker] 全量切换失败，cid=', cid, 'muted=', muted);
+    } catch {
+      // 宿主禁用控制台时继续下一路，最后仍然交付失败汇总。
+    }
   }
   return success;
 }
 
-/** 暂停指定通话的下行播放，字符串 -1 表示全部。单路失败只交付操作回执。 */
-ICPSDK_Dispatch_NoPlugin.prototype.muteSpeaker_wrequst = function (param) {
-  const result = { rsp: 0, desc: '' };
-  if (param['cid'] === '-1') {
-    if (!setAllSpeakerMute(true)) {
-      result.rsp = -1;
-      result.desc = 'muteSpeaker_wrequst: Failed to mute the speaker';
-    }
-  } else {
-    const player = _mediaWssMap.get(param.cid)?.player;
-    if (!player) {
-      result.rsp = -1;
-      result.desc = 'muteSpeaker_wrequst: Failed to mute the speaker (player not found)';
-      cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-      return;
-    }
-    if (!player.pauseStatus) {
-      player.pause();
-      if (!player.pauseStatus) {
-        result.rsp = -1;
-        result.desc = 'muteSpeaker_wrequst: Failed to mute the speaker';
-        cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-        return;
-      }
-    }
-  }
+/** 单路暂停是状态翻转，只在确需切换时调用。群组里没有播放器时由调用方跳过，指定扬声器缺失则失败。 */
+function setPlayerMute(player, muted) {
+  if (!player) return false;
+  if (Boolean(player.pauseStatus) !== muted) player.pause();
+  return Boolean(player.pauseStatus) === muted;
+}
 
-  // 操作回执使用数字，结果事件使用字符串。回调可改写 result，先保存本次汇总值。
+/** 扬声器与群组均通过 value.cid 回送原号。交付前保存标识，避免上级修改事件对象影响后续日志。 */
+function emitMuteEvent(param, method, muted, field, response) {
+  const id = param[field];
+  // 扬声器解除静音与群组静音保留 callbackFuncId，反向操作删除。历史差异独立于回执是否存在。
+  const removeCallback = field === 'cid' ? muted : !muted;
+  const removed = removeCallback ? [field, 'callbackFuncId'] : [field];
+  if (!emitAudioEvent(param, method, response, { cid: id }, removed)) return;
+  const action = muted ? '静音' : '解除静音';
+  console.log(
+    '[' + method + '] ' + action + '完成，' + field + ' =',
+    id,
+    ', result =',
+    response,
+    ', time =',
+    Date.now(),
+  );
+}
+
+/** 单路失败只给操作回执。全量即使部分失败，也要给订阅者单独交付字符串结果。 */
+function setSpeakerMute(param, muted) {
+  const method = muted ? 'muteSpeaker_wrequst' : 'unmuteSpeaker_wrequst';
+  const all = param.cid === '-1';
+  const player = all ? undefined : _mediaWssMap.get(param.cid)?.player;
+  const success = all ? setAllSpeakerMute(muted) : setPlayerMute(player, muted);
+  const result = { rsp: success ? 0 : -1, desc: '' };
+  if (!success) {
+    result.desc = method + ': Failed to ' + (muted ? 'mute' : 'unmute') + ' the speaker';
+    if (muted && !all && !player) result.desc += ' (player not found)';
+  }
+  // 宿主可以同步改写回执，不能用改写后的值覆盖实际结果。
   const response = String(result.rsp);
   cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-  param.rsp = response;
-  param.value = {};
-  // 事件会删除顶层 cid，宿主也能同步改写 value。固定本次标识和汇总值供回调后的日志使用。
-  const cid = param.cid;
-  param.value.cid = cid;
-  var funcId = param.funcId;
-  delete param.cid;
-  delete param.callbackFuncId;
-  delete param.reqId;
-  delete param.funcId;
-  if (typeof funcMap[funcId] != 'undefined') {
-    // 根据funcId调用缓存中的回调函数
-    funcMap[funcId](param);
-    console.log('[muteSpeaker_wrequst] 静音完成，cid =', cid, ', result =', response, ', time =', Date.now());
-  } else {
-    cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'muteSpeaker_wrequst not find function.' });
-  }
+  if (all || success) emitMuteEvent(param, method, muted, 'cid', response);
+}
+
+/** 暂停指定通话的下行播放，字符串 -1 表示全部。保留原同步异常。 */
+ICPSDK_Dispatch_NoPlugin.prototype.muteSpeaker_wrequst = function (param) {
+  setSpeakerMute(param, true);
 };
 
-/** 恢复指定通话或全部通话的下行播放，沿用原请求回执和持续通知入口。 */
+/** 解除静音沿用旧接口的异常边界，宿主抛错也不能重发回执。 */
 ICPSDK_Dispatch_NoPlugin.prototype.unmuteSpeaker_wrequst = function (param) {
-  const result = { rsp: 0, desc: '' };
   try {
-    if (param['cid'] === '-1') {
-      if (!setAllSpeakerMute(false)) {
-        result.rsp = -1;
-        result.desc = 'unmuteSpeaker_wrequst: Failed to unmute the speaker';
-      }
-    } else {
-      const player = _mediaWssMap.get(param.cid)?.player;
-      if (player?.pauseStatus) player.pause();
-      if (!player || player.pauseStatus) {
-        result.desc = 'unmuteSpeaker_wrequst: Failed to unmute the speaker';
-        result.rsp = -1;
-        cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-        return;
-      }
-    }
-
-    // 沿用解除静音事件原有的 callbackFuncId 字段，只有全量部分失败时改变结果值。
-    const response = String(result.rsp);
-    cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-    param.rsp = response;
-    param.value = {};
-    // 解除静音沿用相同的标识快照，避免从已交付的事件中回读日志字段。
-    const cid = param.cid;
-    param.value.cid = cid;
-    var funcId = param.funcId;
-    delete param.cid;
-    delete param.reqId;
-    delete param.funcId;
-    if (typeof funcMap[funcId] != 'undefined') {
-      // 根据funcId调用缓存中的回调函数
-      funcMap[funcId](param);
-      console.log('[unmuteSpeaker_wrequst] 解除静音完成，cid =', cid, ', result =', response, ', time =', Date.now());
-    } else {
-      cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'unmuteSpeaker_wrequst not find function.' });
-    }
-  } catch (e) {
+    setSpeakerMute(param, false);
+  } catch {
     cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'unmuteSpeaker_wrequst Exception occurred.' });
   }
 };
 
-/** 按群组范围暂停下行播放，保留原分组记录和回调约定。 */
+/** 群组静音失败时优先使用单窗口直接回调。多窗口只有事件登记，不得把 callback 发给共享线程。 */
+function reportGroupMuteFailure(param) {
+  const failure = { rsp: '-3', desc: 'muteGroup: Failed to mute the group speaker' };
+  if (typeof param.callback === 'function') param.callback(failure);
+  else if (typeof funcMap[param.funcId] === 'function') {
+    const { grpid, funcId, ...notice } = param;
+    delete notice.reqId;
+    funcMap[funcId]({ ...notice, ...failure, value: { cid: grpid } });
+  }
+}
+
+/** 按群组范围暂停下行播放。原入口只处理首个同组记录，一次遍历即可确定是否需要预先登记静音。 */
 ICPSDK_Dispatch_NoPlugin.prototype.muteGroup_wrequst = function (param) {
-  let rsp = 0;
   cloudICP.dispatch.noplugin.callCloudICP(
     'grpList',
     [{ logLevelNum: 1, logMsg: '来自页面的日志' }],
     async function (resp) {
-      // 组呼发起前静音
-      if (![..._mediaWssMap.values()].some((value) => value['grpid'] == param['grpid'])) {
-        cloudICP.dispatch.noplugin.setCloudICP('grpList', [...resp.data, param['grpid']]); // 将 grpid 添加到主线的 grpList
+      let remember = true;
+      for (const entry of _mediaWssMap.values()) {
+        if (entry.grpid != param.grpid) continue;
+        const player = entry.player;
+        remember = !!player && !player.pauseStatus;
+        if (remember && !setPlayerMute(player, true)) return reportGroupMuteFailure(param);
+        break;
       }
-
-      for (const value of _mediaWssMap.values()) {
-        // 组呼发起后静音
-        if (value['grpid'] == param['grpid']) {
-          if (value['player'] && !value['player'].pauseStatus) {
-            value['player'].pause();
-            if (!value['player'].pauseStatus) {
-              // 单窗口直接回调沿用设备模块的 -3。多窗口的 callback 不可跨线程克隆，按原事件登记回传失败。
-              const failure = { rsp: '-3', desc: 'muteGroup: Failed to mute the group speaker' };
-              if (typeof param.callback === 'function') param.callback(failure);
-              else if (typeof funcMap[param.funcId] === 'function') {
-                const { grpid, funcId, ...notice } = param;
-                delete notice.reqId;
-                funcMap[funcId]({ ...notice, ...failure, value: { cid: grpid } });
-              }
-              return;
-            }
-            // 使用 setCloudICP 修改主线的 grpList
-            cloudICP.dispatch.noplugin.setCloudICP('grpList', [...resp.data, param['grpid']]); // 将 grpid 添加到主线的 grpList
-          }
-          break;
-        }
-      }
-
-      // 群组事件继续以 value.cid 交付群组号，日志保留原类型的 grpid，不向事件补回已删除的字段。
-      const grpid = param.grpid;
-      const response = rsp.toString();
-      param.rsp = response;
-      param.value = {};
-      param.value.cid = grpid;
-      var funcId = param.funcId;
-      delete param.grpid;
-      delete param.reqId;
-      delete param.funcId;
-      if (typeof funcMap[funcId] != 'undefined') {
-        // 根据funcId调用缓存中的回调函数
-        funcMap[funcId](param);
-        console.log('[muteGroup_wrequst] 静音完成，grpid =', grpid, ', result =', response, ', time =', Date.now());
-      } else {
-        cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'muteGroup_wrequst not find function.' });
-      }
+      // 组呼未发起或刚刚成功静音时才写入。已静音、只有上行的记录不重复添加。
+      if (remember) cloudICP.dispatch.noplugin.setCloudICP('grpList', [...resp.data, param.grpid]);
+      emitMuteEvent(param, 'muteGroup_wrequst', true, 'grpid', '0');
     },
   );
 };
 
-/** 按群组范围解除静音，不改变其它分组对应的话路。 */
+/** 与静音不同，解除静音遍历本次所有同组播放器，首个失败只给一次操作回执。 */
 ICPSDK_Dispatch_NoPlugin.prototype.unmuteGroup_wrequst = function (param) {
-  let rsp = 0;
-  const result = {
-    rsp: 0,
-    desc: '',
-  };
-
-  for (const value of _mediaWssMap.values()) {
-    if (value['grpid'] == param['grpid']) {
-      if (value['player'] && value['player'].pauseStatus) {
-        value['player'].pause();
-        if (value['player'].pauseStatus) {
-          rsp = -1;
-          result['rsp'] = rsp;
-          result['desc'] = 'unmuteGroup_wrequst: Failed to unmute the group speaker';
-          cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-          return;
-        }
-      }
+  const result = { rsp: 0, desc: '' };
+  for (const { entry, device } of audioTargets('player')) {
+    if (entry.grpid == param.grpid && !setPlayerMute(device, false)) {
+      result.rsp = -1;
+      result.desc = 'unmuteGroup_wrequst: Failed to unmute the group speaker';
+      break;
     }
   }
-
-  if (0 == rsp) {
-    cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-  }
-
-  // 事件接收方可能复用或清空对象。群组标识和结果在交付前保留，日志仍在回调后记录。
-  const grpid = param.grpid;
-  const response = rsp.toString();
-  param.rsp = response;
-  param.value = {};
-  param.value.cid = grpid;
-  var funcId = param.funcId;
-  delete param.grpid;
-  delete param.reqId;
-  delete param.callbackFuncId;
-  delete param.funcId;
-  if (typeof funcMap[funcId] != 'undefined') {
-    // 根据funcId调用缓存中的回调函数
-    funcMap[funcId](param);
-    console.log('[unmuteGroup_wrequst] 解除静音完成，grpid =', grpid, ', result =', response, ', time =', Date.now());
-  } else {
-    cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'unmuteGroup_wrequst not find function.' });
-  }
+  const success = result.rsp === 0;
+  cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
+  if (success) emitMuteEvent(param, 'unmuteGroup_wrequst', false, 'grpid', '0');
 };
 
 /** 写入群组音量，并按原顺序通知已登记的调用方。 */
@@ -423,36 +311,20 @@ ICPSDK_Dispatch_NoPlugin.prototype.setGroupVolume_wrequst = function (param) {
       const updatedGrpVolumeList = { ...resp.data, [grpid]: volume.toString() };
       cloudICP.dispatch.noplugin.setCloudICP('grpVolumeList', updatedGrpVolumeList, function (result) {
         if (result.ret === 0) {
-          for (const value of _mediaWssMap.values()) {
-            if (value['grpid'] === grpid) {
-              if (value['player']) {
-                value['player'].volume(Number(volume) / 100);
-              }
-            }
+          // 群组音量要求严格匹配原编号，与静音的宽松匹配不同。
+          for (const { entry, device } of audioTargets('player')) {
+            if (entry.grpid === grpid) device.volume(Number(volume) / 100);
           }
         } else {
           console.error('Failed to update grpVolumeList:', result.msg);
         }
       });
 
-      param.rsp = '0';
-      param.value = {};
-      param.value.cid = param.grpid;
-      param.value.Volume = param['volume'];
-      var funcId = param.funcId;
-      delete param.grpid;
-      delete param.volume;
-      delete param.reqId;
-      delete param.funcId;
-      if (typeof funcMap[funcId] != 'undefined') {
-        // 根据funcId调用缓存中的回调函数
-        funcMap[funcId](param);
-      } else {
-        cloudICP.dispatch.util.log(undefined, {
-          logLevel: 'error',
-          logMsg: 'setGroupVolume_wrequst not find function.',
-        });
-      }
+      // 事件在提交写入后立即返回，不等待上面独立的共享线程回执。
+      emitAudioEvent(param, 'setGroupVolume_wrequst', 0, { cid: param.grpid, Volume: param.volume }, [
+        'grpid',
+        'volume',
+      ]);
     });
   } catch (e) {
     cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: 'setGroupVolume_wrequst Exception occurred.' });
@@ -488,8 +360,7 @@ const setMicrophoneState = (param, state) => {
   let rsp = 0;
   if (cid === '-1' || cid === -1) {
     // 全部操作允许其中一些连接只有下行或尚未取得设备，缺少采集器不影响其余连接。
-    for (const value of _mediaWssMap.values()) {
-      const capture = value?.capture;
+    for (const { device: capture } of audioTargets('capture')) {
       if (typeof capture?.pauseAudio === 'function') capture.pauseAudio(state);
     }
   } else {
@@ -500,18 +371,8 @@ const setMicrophoneState = (param, state) => {
   }
 
   // 保留事件对象的原地修改与一次同步通知，日志用本次快照，避免从上级已经清空的对象回读。
-  param.rsp = rsp.toString();
-  param.value = { cid };
-  const funcId = param.funcId;
-  delete param.cid;
-  delete param.reqId;
-  delete param.funcId;
   const method = state === 0 ? 'muteMic_wrequst' : 'unmuteMic_wrequst';
-  if (typeof funcMap[funcId] !== 'function') {
-    cloudICP.dispatch.util.log(undefined, { logLevel: 'error', logMsg: method + ' not find function.' });
-    return;
-  }
-  funcMap[funcId](param);
+  if (!emitAudioEvent(param, method, rsp, { cid }, ['cid'])) return;
   const operation = state === 0 ? '静音' : '取消静音';
   cloudICP.dispatch.util.log(undefined, {
     logLevel: 'info',

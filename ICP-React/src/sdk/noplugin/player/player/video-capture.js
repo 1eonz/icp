@@ -278,6 +278,7 @@ export class VideoCapture {
     this._videoSilentReason = null; // 启动原因：no-device
     this.silentVideoTimerId = null; // 静默帧发送定时器
     this._silentVideoYuvPtr = null; // wasm 侧静态YUV帧（复用，stop 时释放）
+    this._silentVideoYuvOwner = null; // 与地址一起保存分配它的模块，换堆后不能向新模块归还旧地址
     this._rtpCbPtr = null; // wasm 侧 handleRtpData 回调指针（init 注册后复用，避免重复注册）
     this._rtpCbOwner = null; // _rtpCbPtr 归属的 wasm 实例，实例变化时重建
     this._silentVideoSession = 0; // 会话号，丢弃过期的异步图片加载
@@ -416,9 +417,16 @@ export class VideoCapture {
     return silentPicture._fallbackToSilentVideo(this, reason);
   }
 
-  /** 创建对应宽高的黑色 I420 画面。 */
+  /** 纯黑 RGBA 经原整数公式转换，亮度固定 16，两块色度固定 128。仅分配最终 I420 缓冲。 */
   _buildBlackYUV(width, height) {
-    return silentPicture._buildBlackYUV(this, width, height);
+    const size = width * height;
+    // 自定义转换器可能使用其它范围。非标准尺寸也交回原转换流程，避免改变既有边缘像素取值。
+    if (this.rgbToYUV !== defaultRgbToYuv || width % 2 || height % 2)
+      return this.rgbToYUV(new Uint8Array(size * 4), width, height);
+    const black = new Uint8Array(size * 1.5);
+    black.fill(16, 0, size);
+    black.fill(128, size);
+    return black;
   }
 
   /** 图片加载完成后复核会话，原图不可用时沿用黑色保活策略。 */
@@ -1240,3 +1248,6 @@ export class VideoCapture {
     return switchInput(this, deviceId, standard);
   }
 }
+
+// 旧宿主可在实例或原型上改写像素转换。仅保留原函数身份用于选择等价的黑帧快速路径。
+const defaultRgbToYuv = VideoCapture.prototype.rgbToYUV;

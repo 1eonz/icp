@@ -14,58 +14,23 @@
     cloudICP.config.devInfo = { ...cloudICP.config.devInfo, [key]: deviceId };
   }
 
+  /** 先按话路顺序收集设备，追加最近的单路偏好。都没有时才返回全局设置，缺省号码为空串。 */
   ICPSDK_Dispatch_NoPlugin.prototype.querySoundDevice_wrequst = function (param) {
     console.log('免插件模式：查询声卡设备');
-    let rsp = 0;
     const devices = [];
-    const appendDevice = (value) => {
-      if (value.devInfo) {
-        devices.push({
-          mediaInfo: {
-            inputDev: value.devInfo.micId || [],
-            outputDev: value.devInfo.speakerId || [],
-          },
-          number: value.number,
-        });
-      }
+    const appendDevice = ({ devInfo, number }) => {
+      if (devInfo)
+        devices.push({ mediaInfo: { inputDev: devInfo.micId || [], outputDev: devInfo.speakerId || [] }, number });
     };
     _mediaWssMap.forEach(appendDevice);
     if (icpSoundSnapshot) appendDevice(icpSoundSnapshot);
-    if (devices.length === 0 && cloudICP.config['devInfo']) {
-      devices.push({
-        mediaInfo: {
-          inputDev: cloudICP.config['devInfo'].micId || [],
-          outputDev: cloudICP.config['devInfo'].speakerId || [],
-        },
-        number: '',
-      });
-    }
-
-    param.rsp = rsp.toString();
-    param.value = {};
-    param.value.devices = devices;
-    var funcId = param.funcId;
-    delete param.cid;
-    delete param.reqId;
-    delete param.funcId;
-
-    if (typeof funcMap[funcId] != 'undefined') {
-      // 根据funcId调用缓存中的回调函数
-      funcMap[funcId](param);
-    } else {
-      cloudICP.dispatch.util.log(undefined, {
-        logLevel: 'error',
-        logMsg: 'querySoundDevice_wrequst not find function.',
-      });
-    }
+    if (!devices.length) appendDevice({ devInfo: cloudICP.config.devInfo, number: '' });
+    emitAudioEvent(param, 'querySoundDevice_wrequst', 0, { devices }, ['cid']);
   };
 
+  /** 按设备显示名选择输入和输出。枚举异步返回后仍核对原实例，保留原先的回执、事件与切换顺序。 */
   ICPSDK_Dispatch_NoPlugin.prototype.switchAudioDevice_wrequst = async function (param) {
-    let rsp = 0;
-    const result = {
-      rsp: 0,
-      desc: '',
-    };
+    const result = { rsp: 0, desc: '' };
     const isActive = icpMediaLifecycle.observeDevices(_mediaWssMap, param['cid']);
     const request = ++sequence;
     let deviceList;
@@ -75,18 +40,13 @@
       // 外接的设备提供者也可能同步抛错。按旧的无设备路径返回一次失败，不增加事件通知。
       console.warn('[switchAudioDevice] 枚举设备失败', error?.name);
     }
-    var inputDeviceId = '';
-    var outputDeviceId = '';
-    const devices = Array.isArray(deviceList?.audioDevices) ? deviceList.audioDevices : [];
-    devices.forEach((device) => {
-      // 过滤以"默认 -"或"通讯 -"开头的设备
-      if (device.label == param['inputDev']) {
-        inputDeviceId = device.deviceId;
-      }
-      if (device.label == param['outputDev']) {
-        outputDeviceId = device.deviceId;
-      }
-    });
+    let inputDeviceId = '';
+    let outputDeviceId = '';
+    // 此入口按标签匹配最后一个同名设备。不要套用 39 号查询的别名过滤规则。
+    for (const device of Array.isArray(deviceList?.audioDevices) ? deviceList.audioDevices : []) {
+      if (device?.label == param.inputDev) inputDeviceId = device?.deviceId ?? '';
+      if (device?.label == param.outputDev) outputDeviceId = device?.deviceId ?? '';
+    }
     if (inputDeviceId == '') {
       result.desc += ' switchAudioDevice_wrequst: inputDev is invalid.';
       result.rsp = -1;
@@ -99,7 +59,8 @@
       cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
       return;
     }
-    if (param['cid'] != -1) {
+    const global = param.cid == -1;
+    if (!global) {
       const mediaWssMap = _mediaWssMap.get(param['cid']);
       // 第一次回执表示是否找到目标对象，事件表示本次请求已处理。硬件操作沿用 100 ms 延时，
       // 不能等浏览器授权后再通知，也不能把设备实际失败改写成第二次业务回执。
@@ -134,58 +95,19 @@
       // 全局设置无需实际打开设备，仍同步生效。慢枚举不得覆盖另一路已成功选中的新设置。
       if (request >= saved.capture && request >= saved.player) {
         saved.capture = saved.player = request;
-        cloudICP.config['devInfo'] = { micId: inputDeviceId, speakerId: outputDeviceId };
+        cloudICP.config.devInfo = { micId: inputDeviceId, speakerId: outputDeviceId };
+        // 单路快照优先于全局配置查询。全局切换成功后清掉旧值，避免继续向上级显示已经替换的偏好。
+        icpSoundSnapshot = undefined;
       }
-      cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
-      param.rsp = rsp.toString();
-      param.value = {};
-      param.value.inputDev = param.inputDev;
-      param.value.outputDev = param.outputDev;
-      param.value.number = param.number;
-      const funcId = param.funcId;
-      delete param.cid;
-      delete param.number;
-      delete param.inputDev;
-      delete param.outputDev;
-      delete param.reqId;
-      delete param.funcId;
-      delete param.callbackFuncId;
-
-      if (typeof funcMap[funcId] != 'undefined') {
-        // 根据funcId调用缓存中的回调函数
-        funcMap[funcId](param);
-      } else {
-        cloudICP.dispatch.util.log(undefined, {
-          logLevel: 'error',
-          logMsg: 'switchAudioDevice_wrequst not find function.',
-        });
-      }
-      return;
     }
-
-    if (0 == rsp) {
-      cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
+    // 有效设备名均先给数值操作回执，再发字符串成功事件，即使单路缺少采集器也保留这两次通知。
+    cloudICP.dispatch.noplugin.funcMap_callback(param.callbackFuncId, result);
+    const value = { inputDev: param.inputDev, outputDev: param.outputDev };
+    const removed = ['cid', 'number', 'inputDev', 'outputDev'];
+    if (global) {
+      value.number = param.number;
+      removed.push('callbackFuncId');
     }
-
-    param.rsp = rsp.toString();
-    param.value = {};
-    param.value.inputDev = param.inputDev;
-    param.value.outputDev = param.outputDev;
-    const funcId = param.funcId;
-    delete param.cid;
-    delete param.number;
-    delete param.inputDev;
-    delete param.outputDev;
-    delete param.reqId;
-    delete param.funcId;
-    if (typeof funcMap[funcId] != 'undefined') {
-      // 根据funcId调用缓存中的回调函数
-      funcMap[funcId](param);
-    } else {
-      cloudICP.dispatch.util.log(undefined, {
-        logLevel: 'error',
-        logMsg: 'switchAudioDevice_wrequst not find function.',
-      });
-    }
+    emitAudioEvent(param, 'switchAudioDevice_wrequst', 0, value, removed);
   };
 })();

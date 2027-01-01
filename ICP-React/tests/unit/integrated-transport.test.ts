@@ -490,6 +490,64 @@ test.each(['接续', '普通降档', '确认抛错'])('原收包线程只接收�
   expect(vi.getTimerCount()).toBe(0);
 });
 
+/** 首次收到 11 时先补送语音。宿主可能拒收某个 110，或在包装的 postMessage 里同步换到下一代。 */
+test.each(['音频投递失败', '音频中换代', '视频中换代'])('补送时%s，只交付当前端口持有的数据', async (scenario) => {
+  const source = modules.rtp.map((name) => readFileSync('src/sdk/noplugin/rtp/' + name + '.js', 'utf8')).join('\n;\n');
+  const self = { onmessage: undefined as unknown as (event: object) => Promise<void> };
+  const receive = runInNewContext(source + '\nreceiveMediaPacket', {
+    self,
+    performance,
+    Uint8Array,
+    ArrayBuffer,
+    console: { log: vi.fn(), error: vi.fn() },
+    icpTransportLifecycle: transport,
+  });
+  const delivered: number[] = [];
+  const next = {
+    onmessage: null as null | ((event: { data: object }) => void),
+    start: vi.fn(),
+    close: vi.fn(),
+    postMessage: vi.fn(),
+  };
+  const old = {
+    ...next,
+    postMessage({ data }: { data: ArrayBuffer }, transfer: ArrayBuffer[]) {
+      const id = new Uint8Array(data)[12]!;
+      if (scenario === '音频投递失败' && id === 1) throw new Error('首包拒收');
+      if ((scenario === '音频中换代' && id === 1) || (scenario === '视频中换代' && id === 3)) {
+        void self.onmessage({ data: { type: 3, port: next } });
+      }
+      structuredClone(data, { transfer });
+      delivered.push(id);
+    },
+  };
+  await self.onmessage({ data: { type: 3, port: old } });
+  // 1、2 是启动期语音，3、4 是同一张图的两片。末包投递前一律复核代次。
+  for (const id of [1, 2, 3, 4]) {
+    const bytes = packet(900, id === 4);
+    if (id < 3) bytes[1] = 8;
+    bytes[12] = id;
+    receive({ data: bytes.buffer });
+  }
+  old.onmessage!({ data: { type: 11 } });
+  vi.runAllTimers();
+  expect(next.postMessage).not.toHaveBeenCalled();
+  const expected = { 音频投递失败: [2, 3, 4], 音频中换代: [1], 视频中换代: [1, 2, 3] };
+  expect(delivered).toEqual(expected[scenario as keyof typeof expected]);
+  await self.onmessage({ data: { type: 101 } });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+/** 已转移的 ArrayBuffer 不能再构造视图。忽略这条坏数据仍须保留本端新收到的声音。 */
+test('交回的语音已被转移时不丢本端新包', () => {
+  const audio = new StartingAudio();
+  const bytes = packet(10).buffer;
+  structuredClone(bytes, { transfer: [bytes] });
+  audio.hold(packet(11).buffer, 100);
+  audio.prependReturned([{ bytes, receivedMs: 88 }], 110);
+  expect(audio.takeFresh(110).map(({ bytes }) => videoTimestamp(new Uint8Array(bytes)))).toEqual([11]);
+});
+
 /** 交回和暂停后新收两批合计仍按十包限制，超过协议预算的交回列表不应挤掉新输入。 */
 test('交回包和本端新到包共享一个启动队列上限', () => {
   const queue = new StartingAudio();
