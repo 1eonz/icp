@@ -3,7 +3,7 @@
  * 不读取视频帧，不创建定时器，不以模拟接通时间推断出图或替上级补发请求。
  */
 import { isActive, type Monitor, type Snapshot } from '@/session';
-import { containers } from '@/services/monitor';
+import { containers, findCamera } from '@/services/monitor';
 import styles from '../index.module.less';
 
 interface Props {
@@ -45,7 +45,7 @@ function MediaStatus({ state, slot, target, preview, source, onLocate }: Props) 
   const previous = selected && matches(selected) && selected.target === target ? selected : undefined;
   const call = active ?? previous;
   const index = call ? containers.indexOf(call.container) : slot;
-  const camera = !preview && state.cameras.find((row) => row.target === target);
+  const camera = !preview && findCamera(state.cameras, target);
   let text = camera ? camera.name + ' → 窗口 ' + (slot + 1) : '已选窗口 ' + (slot + 1);
   if (call) {
     const name = preview === 'conference' ? '会议' : preview === 'video' ? '电话' : camera && camera.name;

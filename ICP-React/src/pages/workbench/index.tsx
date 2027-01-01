@@ -564,7 +564,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
             {entry && !showPoll && (
               <ResponsePanel
                 key={'response-' + entry.id + (advanced ? '-json' : '')}
-                state={state}
+                session={session}
                 entry={entry}
                 compact={mediaEntry && !advanced}
                 onInspect={inspect}
@@ -590,7 +590,7 @@ export default function Workbench({ session, runtime, demo }: Props) {
         </div>
         <LogPanel
           key={operation ?? 'all'}
-          logs={state.logs}
+          session={session}
           operation={operation}
           onShowAll={() => setInspection(undefined)}
           onClear={session.clear}

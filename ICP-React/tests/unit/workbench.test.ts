@@ -5,8 +5,41 @@
 import { expect, test } from 'vitest';
 import { menuGroups, menuTitle, searchMenu } from '@/pages/workbench/menu-titles';
 import { readOutput } from '@/pages/workbench/read-output';
-import { getAction } from '@/services/monitor';
+import { findCamera, getAction } from '@/services/monitor';
 import { entries, harness } from './fixture';
+
+/** 索引与本次设备查询同寿命。同号以首条为准，重复查询不能复用旧名称。 */
+test('设备查询保留同号第一项、前导零和整批换代', () => {
+  const list = [
+    { target: '001', name: '首项' },
+    { target: '1', name: '短号' },
+    { target: '001', name: '重复' },
+  ];
+  expect(findCamera(list, '001')).toBe(list[0]);
+  expect(findCamera(list, '1')).toBe(list[1]);
+  expect(findCamera(list, '01')).toBeUndefined();
+  expect(findCamera(list.slice(1), '001')).toBe(list[2]);
+});
+
+/** 时间线和业务快照同步可读。无关持续事件不能让目录重画，有关通话进度仍须触发业务更新。 */
+test('日志订阅保留每条事件，只有业务变化才更换主视图引用', () => {
+  const { services, session, notify, answer, snapshot } = harness('original');
+  services.video.monitor('8801001', 0, '1080P', 'normal');
+  answer(0, { rsp: '0' });
+  const accepted = session.getView();
+  const previous = session.getLogs();
+  for (let i = 0; i < 20; i++) notify(0, 'OnDisConnection');
+  expect(session.getLogs()).toHaveLength(previous.length + 20);
+  expect(session.getView()).toBe(accepted);
+  notify(0, 'OnCallConnect');
+  expect(session.getView()).not.toBe(accepted);
+  expect(session.getView().calls[0]?.status).toBe('connected');
+  expect(session.getLogs()).toBe(snapshot().logs);
+  session.clear();
+  expect(session.getLogs()).toEqual([]);
+  expect(session.getView().latestOperations).toEqual({});
+  session.close();
+});
 
 test('十组中文旧菜单覆盖 209 条样例，跨域查询使用原 dispatch 名并支持中英文搜索', () => {
   expect(Object.keys(menuGroups)).toEqual([

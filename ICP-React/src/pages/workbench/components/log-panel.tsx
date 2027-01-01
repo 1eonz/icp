@@ -1,5 +1,6 @@
 /** 分类型查看请求、回执和持续事件。按记录唯一序号选中，查看历史时不被新到的事件抢走焦点。 */
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
+import type { PageSession } from '@/session';
 import { ClearOutlined, CodeOutlined, CopyOutlined } from '@ant-design/icons';
 import { Button } from 'antd';
 import type { LogEntry } from '@/diagnostics/safe-log';
@@ -15,7 +16,7 @@ const kinds: Record<string, string> = {
 };
 
 interface Props {
-  logs: LogEntry[];
+  session: PageSession;
   operation?: string;
   onShowAll: () => void;
   onClear: () => void;
@@ -79,13 +80,34 @@ function CopyDetail({ row, detail }: { row: LogEntry; detail: RefObject<HTMLPreE
   );
 }
 
+/** 历史行不可变。追加日志只需要渲染新行和选中状态变化的行，选择记录仍用本地序号。 */
+const LogRow = memo(function LogRow({
+  row,
+  selected,
+  onSelect,
+}: {
+  row: LogEntry;
+  selected: boolean;
+  onSelect: (key: number) => void;
+}) {
+  return (
+    <button type="button" data-phase={row.phase} aria-pressed={selected} onClick={() => onSelect(row.key)}>
+      <span>
+        <time>{row.time}</time> <em>{kinds[row.phase]}</em> <small>{row.id}</small>
+      </span>
+      <b>{row.title}</b>
+    </button>
+  );
+});
+
 /** 默认保留全部事件。按操作号查看时只筛选本地已有的关联记录，不为原 SDK 的全局事件补造编号。 */
-export default function LogPanel({ logs, operation, onShowAll, onClear }: Props) {
+export default function LogPanel({ session, operation, onShowAll, onClear }: Props) {
+  const logs = useSyncExternalStore(session.subscribe, session.getLogs);
   const [kind, setKind] = useState('all');
   const [pinned, setPinned] = useState<number>();
   const detail = useRef<HTMLPreElement>(null);
   const scoped = operation ? logs.filter((row) => row.id === operation) : logs;
-  const list = scoped.filter((row) => kind === 'all' || row.phase === kind);
+  const list = kind === 'all' ? scoped : scoped.filter((row) => row.phase === kind);
   const current = list.find((row) => row.key === pinned) ?? list[0];
   return (
     <aside id="debug-log" tabIndex={-1} className={styles.logPanel} aria-label="事件日志">
@@ -130,17 +152,7 @@ export default function LogPanel({ logs, operation, onShowAll, onClear }: Props)
       </div>
       <div className={styles.feed} data-testid="event-feed">
         {list.map((row) => (
-          <button
-            key={row.key}
-            data-phase={row.phase}
-            aria-pressed={current === row}
-            onClick={() => setPinned(row.key)}
-          >
-            <span>
-              <time>{row.time}</time> <em>{kinds[row.phase]}</em> <small>{row.id}</small>
-            </span>
-            <b>{row.title}</b>
-          </button>
+          <LogRow key={row.key} row={row} selected={current === row} onSelect={setPinned} />
         ))}
         {!list.length && (
           <p className={styles.empty}>

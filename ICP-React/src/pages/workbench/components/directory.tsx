@@ -1,5 +1,5 @@
 /** 查询结果与接口目录共用侧栏，筛选只改变列表，不干扰通话与消息订阅。 */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, Input, type InputRef } from 'antd';
 import { SearchOutlined, VideoCameraOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons';
 import type { ApiEntry } from '@/contracts/mock';
@@ -53,7 +53,14 @@ export default function Directory({
     document.addEventListener('keydown', focusSearch);
     return () => document.removeEventListener('keydown', focusSearch);
   }, [state.source]);
-  const cameras = state.cameras.filter((row) => row.name.includes(search) || row.target.includes(search));
+  // 接口搜索和设备筛选相互独立。只有正在查看设备且输入了关键字才需要遍历当前结果。
+  const cameras = useMemo(
+    () =>
+      api || !deviceSearch
+        ? state.cameras
+        : state.cameras.filter((row) => row.name.includes(deviceSearch) || row.target.includes(deviceSearch)),
+    [api, deviceSearch, state.cameras],
+  );
   // 查询后的默认号码还没有被用户选作监控目标，避免让第一行看起来像已经选中或已经在播。
   const choosingCamera = selected?.domain === 'video' && selected.method === 'monitorVideo';
   const locate = canLocateCamera(state);

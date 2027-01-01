@@ -9,7 +9,8 @@ import { loadCatalog } from '@/runtime/mock/catalog';
 import { createServices } from '@/services';
 
 export function useWorkbench(session: PageSession) {
-  const state = useSyncExternalStore(session.subscribe, session.getSnapshot);
+  // 纯事件由日志和输出区消费，只有业务变化才更新目录和播放墙。
+  const state = useSyncExternalStore(session.subscribe, session.getView);
   const [catalog, setCatalog] = useState<ApiEntry[]>([]);
   const [error, setError] = useState('');
   const [revision, retry] = useState(0);

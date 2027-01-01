@@ -95,6 +95,57 @@ test('原 SDK 接通后只展示本次登录的媒体摘要，退出和重新进
   }
 });
 
+/** 超时不会取消原 SDK 回调。第二次手动登录已发出时，旧结果只能进时间线，不能代替最新回执。 */
+test.each(['0', '4100'])('登录超时重试后忽略过期状态 %s，保留两次回执和原操作号', async (rsp) => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', { SharedWorker: class {}, isSecureContext: true, setTimeout, clearTimeout });
+  const replies: ((data: Fields) => void)[] = [];
+  legacy.ICPSDK = class {
+    dispatch = {
+      event: { register: vi.fn() },
+      auth: { unifiedLogin: ({ callback }: Fields) => replies.push(callback as (data: Fields) => void) },
+    };
+    constructor(config: Fields) {
+      queueMicrotask(() => (config.sdkStatusNotify as (data: Fields) => void)({ status: '0' }));
+    }
+  };
+  const runtime = createOriginalRuntime('sdk');
+  const session = new PageSession('sdk', 'original', runtime);
+  try {
+    session.start();
+    await runtime.load!();
+    runtime.connect!({
+      mode: 'explore_more',
+      serverAddress: 'localhost',
+      serverDomain: 'localhost',
+      serverHttpPort: '8002',
+      serverWSPort: '8002',
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const { entry } = command('auth.unifiedLogin');
+    session.invoke(entry, { user: 'first' });
+    vi.advanceTimersByTime(65000);
+    expect(session.getView().authBusy).toBe(false);
+    session.invoke(entry, { user: 'second' });
+    replies[0]!({ rsp });
+    expect(session.getView()).toMatchObject({ isLoggedIn: false, authBusy: true, error: '' });
+    replies[1]!({ rsp: '0' });
+    expect(session.getView()).toMatchObject({ isLoggedIn: true, authBusy: false, error: '' });
+    expect(
+      session
+        .getLogs()
+        .filter((row) => row.phase === 'callback')
+        .map((row) => row.id),
+    ).toEqual(['op-2', 'op-1']);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    session.close();
+    delete legacy.ICPSDK;
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 /** 插件请求先返回受理，再由 65561 和 655611 各发通知。两次操作共用登记，不能把持续事件当成回执。 */
 test.each(['window', 'wssflow'] as const)('%s 在调用透传前完成登记，开关结果与媒体摘要独立', async (mode) => {
   vi.useFakeTimers();

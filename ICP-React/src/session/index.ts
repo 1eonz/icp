@@ -44,10 +44,10 @@ export interface Monitor {
   /** 仅显示演练中本次会议通知的成员条目数，不将样例当成实际会议总人数。 */
   memberRows?: number;
 }
+/** 主工作台只订阅业务状态。日志和输出面板单独订阅完整快照，避免持续事件重画全部设备。 */
 export interface Snapshot extends RuntimeState {
   dispatch: DispatchProgress;
   poll: PollState;
-  logs: LogEntry[];
   /** 每条目录记录仅保留最近一次发起的本页操作号，不缓存账号、参数、返回对象或持续通知。 */
   latestOperations: Readonly<Record<string, string>>;
   cameras: Camera[];
@@ -59,6 +59,10 @@ export interface Snapshot extends RuntimeState {
   calls: Monitor[];
   error: string;
   authBusy: boolean;
+}
+/** 服务与测试仍从 getSnapshot 同步读取同一次更新内的业务字段和有界脱敏日志。 */
+export interface SessionSnapshot extends Snapshot {
+  logs: LogEntry[];
 }
 export const isActive = (call: Monitor) => call.status !== 'released' && call.status !== 'failed';
 
@@ -81,7 +85,8 @@ function errorDetail(message: Trace, real: boolean, sdk: boolean) {
 
 /** 服务通过一次操作描述调用运行时，事件与回执各自保留原始到达次序。 */
 export class PageSession {
-  private snapshot: Snapshot;
+  private snapshot: SessionSnapshot;
+  private view: Snapshot;
   private readonly runtime: Runtime;
   private readonly listeners = new Set<() => void>();
   private nextId = 0;
@@ -103,11 +108,10 @@ export class PageSession {
       (poll) => this.update({ poll }),
       (hosts) => !this.disposed && (source === 'mock' || runtime.pollHostsFree?.(hosts) === true),
     );
-    this.snapshot = {
+    this.view = {
       ...initialState(profile, source),
       dispatch: {},
       poll: idlePoll,
-      logs: [],
       latestOperations: {},
       cameras: [],
       total: 0,
@@ -116,6 +120,7 @@ export class PageSession {
       error: '',
       authBusy: false,
     };
+    this.snapshot = { ...this.view, logs: [] };
   }
 
   /** 仅由页面启动函数调用。Hooks 的反复挂载不会再开一个端口。 */
@@ -126,6 +131,10 @@ export class PageSession {
   }
   /** 外部订阅者拿同一个不可变快照，避免 React 在没有实际更新时反复渲染。 */
   getSnapshot = () => this.snapshot;
+  /** 仅日志发生变化时沿用原引用，供 useSyncExternalStore 跳过主视图更新。 */
+  getView = () => this.view;
+  /** 每次追加或清空都会产生新数组；普通业务状态变化不会触发日志列表重绘。 */
+  getLogs = () => this.snapshot.logs;
   /** 返回的取消函数只移除这一位观察者，原 SDK 注册在整个页面存活期间保留。 */
   subscribe = (listener: () => void) => {
     if (this.disposed) return () => undefined;
@@ -135,9 +144,13 @@ export class PageSession {
     };
   };
   /** 批量替换本次变化的字段，关闭后丢弃迟到的回调。 */
-  private update(changes: Partial<Snapshot>) {
+  private update({ logs = this.snapshot.logs, ...changes }: Partial<SessionSnapshot>) {
     if (this.disposed) return;
-    this.snapshot = { ...this.snapshot, ...changes };
+    // 同一事件可能附带未变化的调度对象。只对真实变化的业务字段换引用，先更新两份视图再同步通知。
+    if ((Object.keys(changes) as (keyof Snapshot)[]).some((key) => !Object.is(this.view[key], changes[key]))) {
+      this.view = { ...this.view, ...changes };
+    }
+    this.snapshot = { ...this.view, logs };
     for (const listener of this.listeners) listener();
   }
 
@@ -191,6 +204,8 @@ export class PageSession {
       // 过期请求仍可在时间线检查，不能覆盖最新的设备明细或把旧失败显示为当前错误。
       const cameraQuery = isCameraQuery(method);
       if (cameraQuery && id !== this.snapshot.queryId) return;
+      // 上一轮登录、登出超时后仍可能回包。先记日志，再阻止过期错误覆盖新表单或提前撤下新计时器。
+      if ((method === 'auth.unifiedLogin' || method === 'auth.unifiedLogout') && id !== this.authId) return;
       if (this.authId === id) {
         clearTimeout(this.authTimer);
         this.update({ authBusy: false });

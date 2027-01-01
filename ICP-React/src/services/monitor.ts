@@ -4,11 +4,25 @@
  */
 import type { ApiEntry } from '@/contracts/mock';
 import { fields, type Fields, type Mode } from '@/contracts/runtime';
-import { isActive, type Snapshot } from '@/session';
+import { isActive, type Camera, type Snapshot } from '@/session';
 
 // 前四个 ID 与旧演示完全一致。普通监控与轮巡使用不同的宿主，切换布局不会移走播放器持有的 DOM。
 export const containers = Array.from({ length: 16 }, (_, index) => 'playerDiv' + (index + 1));
 const standard = containers.slice(0, 4);
+
+// 摄像头查询整批替换数组，旧快照不再被引用后索引可一并回收。按需建立，空窗口无需扫描目录。
+const directories = new WeakMap<Camera[], Map<string, Camera>>();
+
+/** 同一批设备供画面、目标和占用提示查询。保持字符串原貌和 Array.find 仅取首个同号设备的语义。 */
+export function findCamera(cameras: Camera[], target: string) {
+  let byTarget = directories.get(cameras);
+  if (!byTarget) {
+    byTarget = new Map();
+    for (const camera of cameras) if (!byTarget.has(camera.target)) byTarget.set(camera.target, camera);
+    directories.set(cameras, byTarget);
+  }
+  return byTarget.get(target);
+}
 
 /** 只扩展多窗口免插件的普通监控。插件与 UMP 的容器、校验范围保持原状。 */
 export function monitorHosts(state: Pick<Snapshot, 'profile' | 'mode'>) {

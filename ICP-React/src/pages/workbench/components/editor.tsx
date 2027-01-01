@@ -7,7 +7,7 @@ import { eventsFor } from '@/contracts/events';
 import type { Action, Fields } from '@/contracts/runtime';
 import { isActive, isCameraQuery, type Snapshot } from '@/session';
 import type { Services } from '@/services';
-import { methodOf, monitorHosts, monitorInput, parseInput } from '@/services/monitor';
+import { findCamera, methodOf, monitorHosts, monitorInput, parseInput } from '@/services/monitor';
 import { dispatchDraft, dispatchInput, dispatchKind, type DispatchDraft, type DispatchKind } from '@/services/dispatch';
 import { latestDispatch } from '@/session/dispatch-progress';
 import DispatchFields, { dispatchLabels } from './dispatch-fields';
@@ -377,7 +377,7 @@ export default function Editor({
         <div id="monitor-occupant" className={styles.windowNotice} role="status">
           <span>
             窗口 {slot + 1} 已被占用。「停止监控」会关闭
-            {state.cameras.find((camera) => camera.target === current.target)?.name || '当前画面'}。
+            {findCamera(state.cameras, current.target)?.name || '当前画面'}。
             {availableSlot < 0 && '暂无空闲窗口，请先释放一路。'}
           </span>
           {availableSlot >= 0 && (

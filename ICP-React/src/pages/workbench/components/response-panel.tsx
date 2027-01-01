@@ -2,26 +2,28 @@
  * 对应旧版 Input 下方的 Response 区。常规接口直接展示结果，监控等有画面的业务
  * 先展示结果摘要，展开查看完整的脱敏回执，保持首屏能看见播放器和释放入口。
  */
-import { useState } from 'react';
+import { useState, useSyncExternalStore } from 'react';
 import { CheckCircleOutlined, CloseCircleOutlined, DownOutlined } from '@ant-design/icons';
 import type { ApiEntry } from '@/contracts/mock';
 import { methodOf } from '@/services/monitor';
-import type { Snapshot } from '@/session';
-import { readOutput } from '../read-output';
+import type { PageSession } from '@/session';
+import { outputRow } from '../read-output';
 import styles from '../index.module.less';
 
 interface Props {
-  state: Snapshot;
+  session: PageSession;
   entry: ApiEntry;
   compact: boolean;
   onInspect: (id: string) => void;
 }
 
 /** 展开状态按当前接口保存，迟到的事件不抢焦点，只有用户点击“查看记录”才定位右栏。 */
-function ResponsePanel({ state, entry, compact, onInspect }: Props) {
+function ResponsePanel({ session, entry, compact, onInspect }: Props) {
+  // 只在当前操作的请求、回执或历史淘汰时重绘。其他事件不会改写该行的不可变引用。
+  const result = useSyncExternalStore(session.subscribe, () => outputRow(session.getSnapshot(), entry.id));
+  const state = session.getView();
   const [open, setOpen] = useState(!compact);
-  const result = readOutput(state, entry.id);
-  const row = result?.output;
+  const row = result?.phase === 'request' ? undefined : result;
   // 原 UMP 的 dial、dialCloseAll、logout 没有传入单次回调。只说明本页记录了请求，不能伪造成功或一直等待。
   const eventOnly =
     state.profile === 'ump' &&

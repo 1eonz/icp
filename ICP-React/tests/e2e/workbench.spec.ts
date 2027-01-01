@@ -350,6 +350,60 @@ test('多窗口登录前 DNS、强制登录和模拟摄像头', async ({ page })
   expect(flags).toEqual(['false', 'true', 'true']);
 });
 
+/**
+ * 在同一个真实工作台测量设备目录已展开时的逐条通知。常规回归用小样本；指定规模后可跨版本复测。
+ * 起点为内存端口发出通知，终点为对应日志插入 DOM，不含网络、视频解码或显示器扫描时间。
+ */
+test('设备目录接收连续事件仍能搜索并选中末项', async ({ page, browser }) => {
+  const count = Number(process.env.ICP_DIRECTORY_ROWS ?? 64);
+  expect(Number.isInteger(count) && count >= 2 && count <= 10000).toBe(true);
+  test.setTimeout(120000);
+  await page.addInitScript(installPort);
+  await setLocalSdk(page);
+  await page.goto(sdk + '?runtime=original');
+  await page.getByLabel('登录账号').fill('local-test-user');
+  await page.getByLabel('登录密码').fill('local-test-value');
+  await page.getByRole('button', { name: '登录真实环境' }).click();
+  await expect(page.getByText('已登录', { exact: true })).toBeVisible();
+  // 仅替换设备查询返回值，复用真实会话、事件订阅与工作台。编号保留前导零。
+  await page.evaluate((length) => {
+    const query = (window as LegacyWindow).cloudICP!.dispatch.query!;
+    const list = Array.from({ length }, (_, i) => ({ isdn: '00' + i, name: '设备-' + i }));
+    query.queryCameras = ({ callback }) => (callback as (reply: object) => void)({ rsp: '0', list });
+  }, count);
+  await page.getByRole('button', { name: '查询摄像头' }).click();
+  const rows = page.getByTestId('camera-list').locator('button');
+  await expect(rows).toHaveCount(count);
+  const timing = await page.evaluate(async () => {
+    const host = window as unknown as TestWindow;
+    const feed = document.querySelector('[data-testid="event-feed"]')!;
+    const samples: number[] = [];
+    const before = feed.childElementCount;
+    // 一次只投递一个事件。等上一条落入 DOM 再继续，避免 React 批处理把多条算成一次更新。
+    for (let i = 0; i < 24; i++) {
+      await new Promise<void>((resolve) => {
+        const observer = new MutationObserver(() => {
+          if (feed.childElementCount !== before + i + 1) return;
+          samples.push(performance.now() - start);
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(feed, { childList: true });
+        const start = performance.now();
+        host.deliverModule('OnDisConnection', '1');
+      });
+    }
+    const ordered = samples.slice(4).sort((a, b) => a - b);
+    return { medianMs: (ordered[9]! + ordered[10]!) / 2, p95Ms: ordered[18]!, samples: ordered.length };
+  });
+  console.log('设备目录通知', { browser: browser.version(), count, ...timing });
+  await expect(page.getByTestId('event-feed').getByText('OnDisConnection', { exact: true })).toHaveCount(24);
+  await page.getByLabel('目录搜索').fill('设备-' + (count - 1));
+  await expect(rows).toHaveCount(1);
+  await rows.press('Enter');
+  await expect(page.getByLabel('目标号码')).toHaveValue('00' + (count - 1));
+});
+
 /** 只加载独立 UMP 的原脚本，不登录。用旧宿主的标记验证实际翻译，避免文件返回 200 但词典没有生效。 */
 test('UMP 原版词典按宿主语言切换，刷新后保留选择', async ({ page }) => {
   const language = page.locator('#langSelect');

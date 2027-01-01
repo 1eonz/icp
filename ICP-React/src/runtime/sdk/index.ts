@@ -38,6 +38,8 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
   let env: Environment | undefined;
   let observeApi: ReturnType<typeof subscribeEvents> | undefined;
   let guard: number | undefined;
+  // 认证超时后用户可以重试。只持有操作号，旧回执仍需原样交付给时间线，不再改写后一次登录状态。
+  let latestAuth = '';
   let disposed = false;
   const releases = createUmpReleases();
   const camera = createFakeCamera();
@@ -146,14 +148,15 @@ export function createOriginalRuntime(profile: DemoProfile): Runtime {
     if (state.status !== 'ready' || !env) throw new Error('请先完成初始化');
     const method = action.entry.domain + '.' + action.entry.method;
     const id = action.id;
+    const auth = method === 'auth.unifiedLogin' || method === 'auth.unifiedLogout';
+    if (auth) latestAuth = id;
     const callback = (data: unknown) => {
       if (disposed) return;
-      if (String(fields(data).rsp) === '0') {
-        if (method === 'auth.unifiedLogin') publish({ isLoggedIn: true });
-        if (method === 'auth.unifiedLogout') publish({ isLoggedIn: false });
-      } else if (profile === 'ump' && method === 'auth.unifiedLogin') {
-        // UMP 的 loginStatusNotified 在失败后仍为 true。保留原内部状态，提示重新进入，避免重试按钮无响应。
-        publish({ status: 'failed', isLoggedIn: false });
+      if (auth && latestAuth === id) {
+        const login = method === 'auth.unifiedLogin';
+        if (String(fields(data).rsp) === '0') publish({ isLoggedIn: login });
+        // UMP 在失败后不再响应同一实例的 loginUdc，保留旧提示和整页重入流程。
+        else if (profile === 'ump' && login) publish({ status: 'failed', isLoggedIn: false });
       }
       report?.({ kind: 'trace', phase: 'callback', method, id, data });
     };

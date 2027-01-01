@@ -9,7 +9,7 @@ import {
   FullscreenExitOutlined,
 } from '@ant-design/icons';
 import { Button } from 'antd';
-import { monitorHosts } from '@/services/monitor';
+import { findCamera, monitorHosts } from '@/services/monitor';
 import { pollHosts } from '@/session/video-polling';
 import { startPreview, type SampleStats } from '@/runtime/media/preview';
 import { isActive, type Monitor, type Snapshot } from '@/session';
@@ -235,7 +235,8 @@ function MonitorWall({
           const call = state.calls.find((c) => c.container === id);
           const running = call && isActive(call);
           const draw = call?.status === 'connected' && !original && call.scenario !== 'no-frame';
-          const camera = state.cameras.find((c) => c.target === call?.target);
+          // 未播放的格子和会议、电话都有独立标题，不查询设备目录。
+          const camera = call && !call.preview ? findCamera(state.cameras, call.target) : undefined;
           const label =
             call?.preview === 'conference'
               ? '视频会议'
