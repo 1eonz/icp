@@ -36,6 +36,18 @@ test('上级自定义的转换器仍接收零填充 RGBA 并返回自定义结�
   expect(rgbToYUV).toHaveBeenCalledExactlyOnceWith(new Uint8Array(16), 2, 2);
 });
 
+/** 旧版分别按像素总数的四分之一向下取整写入 U、V。输出多出的末字节必须保留初始零值。 */
+test('641×482 旋转 180 度时仅复制三个平面，不把输入尾字节写进输出', () => {
+  const width = 641;
+  const height = 482;
+  const frame = new Uint8Array(width * height * 1.5).fill(122);
+  const output = rotateYUV420P(frame, width, height, 180);
+  expect(output.length).toBe(frame.length);
+  expect(output.at(-2)).toBe(122);
+  expect(output.at(-1)).toBe(0);
+  expect(frame.at(-1)).toBe(122);
+});
+
 /** 各平面以不同区间的序号标记。逐点推导目标位置，防止旋转方向相反或混入邻接色度。 */
 // 亮度平面按偶数高度，色度平面为其一半。覆盖整组、末尾 1 到 3 行及不足一组的小图。
 test.each([2, 4, 6, 8, 38, 70].flatMap((height) => [0, 90, 180, 270, 360].map((angle) => ({ height, angle }))))(

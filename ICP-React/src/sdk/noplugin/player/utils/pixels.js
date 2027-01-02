@@ -38,14 +38,16 @@ export function rotateYUV420P(yuvData, width, height, angle) {
   if (angle !== 90 && angle !== 180 && angle !== 270) return yuvData;
   const size = width * height;
   const vOffset = size + (size >> 2);
+  // 旧实现的 U、V 各占向下取整的四分之一像素数。非常规尺寸的尾部填充不属于任何平面。
+  const planeEnd = vOffset + (size >> 2);
   const result = new Uint8Array(size * 1.5);
   const y = result.subarray(0, size);
   const u = result.subarray(size, vOffset);
-  const v = result.subarray(vOffset, vOffset + (size >> 2));
+  const v = result.subarray(vOffset, planeEnd);
 
   if (angle === 180) {
     // 每个平面应单独逆序。先复制到自有缓冲再反转，绝不能改写解码线程交出的原图或交换 U、V。
-    result.set(yuvData.subarray(0, result.length));
+    result.set(yuvData.subarray(0, planeEnd));
     y.reverse();
     u.reverse();
     v.reverse();
